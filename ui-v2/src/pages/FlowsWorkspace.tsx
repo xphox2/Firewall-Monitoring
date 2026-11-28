@@ -107,7 +107,7 @@ export function FlowsWorkspace() {
         stats={stats.displayStats}
         statsIsError={stats.isError}
         onHoursChange={(nextHours) => patchUrl({ hours: nextHours })}
-        onClearChip={(field) => patchUrl({ filters: { [field]: '' } })}
+        onClearChip={urlActions.clearChip}
         onRefresh={handleRefresh}
       />
 
@@ -156,6 +156,7 @@ export function FlowsWorkspace() {
         filters={filters}
         locationSearch={urlActions.search}
         clearSeq={urlActions.clearSeq}
+        fieldResetSeq={urlActions.fieldResetSeq}
         activeFilterCount={activeFilterCount}
         lookups={lookups}
         stats={stats.displayStats}

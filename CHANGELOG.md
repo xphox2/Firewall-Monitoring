@@ -3,7 +3,7 @@ All notable changes to this project are documented in this file.
 
 ## [0.11.465] - 2026-11-28
 
-### Fixed — Admin UI v2 Flows page is now a 1:1 mirror of classic `/admin/flows`
+### Fixed — Admin UI v2 Flows page brought to parity with classic `/admin/flows`
 
 - Rebuilt `/admin/v2/flows` in classic section order with URL-synced state across
   all 16 filter/view keys (`hours` 1–2160 defaulting to `24`, `tab` defaulting to
@@ -23,9 +23,20 @@ All notable changes to this project are documented in this file.
   flag rendering onto `<Flag>`.
 - Added clickable ranking cards (no client-side row cap), time-bounded unacknowledged
   detections (`unacked=true&hours=H`) with detail drawer and acknowledge action,
-  explicit Flow Samples pagination (`Load more`), and 22-column CSV export with
-  protocol/source/event labels, formula-injection protection, and `-recent-`
-  filenames.
+  explicit Flow Samples pagination (`Load more`), and CSV export with classic's 22
+  columns in order plus 3 v2 extras (`app_category`, `direction`, `tcp_flags`),
+  protocol/source/event labels, trailing CRLF, formula-injection protection, and
+  `-recent-` filenames.
+- **Differences from v1 (`/admin/flows`):**
+  - The Detections card is hidden on a time-range change until the new range answers
+    (v1 keeps the previous range's rows dimmed).
+  - Flow Samples load when the **Flow Samples** tab is shown, not while hidden.
+  - **Load more** is disabled after a failed or cancelled new-filter load over
+    previous rows until **Retry** or **Refresh** succeeds for the active filter.
+  - **Top ASNs** organisation names are filled best-effort from page GeoIP lookups
+    and loaded samples (the stats endpoint returns bare `AS<n>`; v1 shows bare `AS<n>`).
+  - Exported CSV appends three extra v2 columns (`app_category`, `direction`,
+    `tcp_flags`) after v1's 22 columns.
 
 ## [0.11.464] - 2026-11-27
 

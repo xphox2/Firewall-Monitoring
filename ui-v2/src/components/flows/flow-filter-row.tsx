@@ -14,6 +14,8 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input, Select } from '@/components/ui/input';
 
+import type { FlowFieldResetSeq } from './use-flow-url-state';
+
 type DraftField = 'src' | 'dst' | 'dstPort' | 'servicePort';
 
 interface DebouncedFlowInputProps {
@@ -21,6 +23,7 @@ interface DebouncedFlowInputProps {
   urlValue: string;
   locationSearch: string;
   clearSeq: number;
+  resetSeq: number;
   placeholder: string;
   ariaLabel: string;
   title?: string;
@@ -35,6 +38,7 @@ function DebouncedFlowInput({
   urlValue,
   locationSearch,
   clearSeq,
+  resetSeq,
   placeholder,
   ariaLabel,
   title,
@@ -45,6 +49,7 @@ function DebouncedFlowInput({
 }: DebouncedFlowInputProps) {
   const [draft, setDraft] = useState(urlValue);
   const syncedValueRef = useRef(urlValue);
+  const lastResetSeqRef = useRef(resetSeq);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearTimer = useCallback(() => {
@@ -64,8 +69,8 @@ function DebouncedFlowInput({
     [clearTimer, field, onCommit],
   );
 
-  // External URL changes (chip ×, ranking-row click, conversation drill, back/forward)
-  // reset this field ONLY when its parsed URL value differs from `syncedValueRef`.
+  // External URL changes (back/forward or another control) reset this field
+  // when its parsed URL value differs from `syncedValueRef`.
   useEffect(() => {
     if (urlValue !== syncedValueRef.current) {
       clearTimer();
@@ -74,6 +79,18 @@ function DebouncedFlowInput({
       onDraftChange(field, urlValue);
     }
   }, [locationSearch, urlValue, field, clearTimer, onDraftChange]);
+
+  // Explicit external writes to this key (ranking-row click, conversation drill,
+  // or chip ×) reset its draft even when the parsed URL value is unchanged
+  // (e.g. invalid text in Dst port followed by a port-0 conversation drill).
+  useEffect(() => {
+    if (resetSeq === lastResetSeqRef.current) return;
+    lastResetSeqRef.current = resetSeq;
+    clearTimer();
+    syncedValueRef.current = urlValue;
+    setDraft(urlValue);
+    onDraftChange(field, urlValue);
+  }, [resetSeq, urlValue, field, clearTimer, onDraftChange]);
 
   // Explicit Clear cancels pending timers, empties drafts, and resets `syncedValueRef`.
   useEffect(() => {
@@ -127,6 +144,7 @@ export interface FlowFilterRowProps {
   filters: FlowFilters;
   locationSearch: string;
   clearSeq: number;
+  fieldResetSeq: FlowFieldResetSeq;
   activeFilterCount: number;
   lookups: FlowEntityLookups;
   onPatchFilters: (patch: Partial<FlowFilters>) => void;
@@ -137,6 +155,7 @@ export function FlowFilterRow({
   filters,
   locationSearch,
   clearSeq,
+  fieldResetSeq,
   activeFilterCount,
   lookups,
   onPatchFilters,
@@ -307,6 +326,7 @@ export function FlowFilterRow({
           urlValue={filters.src}
           locationSearch={locationSearch}
           clearSeq={clearSeq}
+          resetSeq={fieldResetSeq.src}
           placeholder="src IP or CIDR"
           ariaLabel="Filter by source address"
           widthClass="w-36"
@@ -319,6 +339,7 @@ export function FlowFilterRow({
           urlValue={filters.dst}
           locationSearch={locationSearch}
           clearSeq={clearSeq}
+          resetSeq={fieldResetSeq.dst}
           placeholder="dst IP or CIDR"
           ariaLabel="Filter by destination address"
           widthClass="w-36"
@@ -331,6 +352,7 @@ export function FlowFilterRow({
           urlValue={filters.dstPort}
           locationSearch={locationSearch}
           clearSeq={clearSeq}
+          resetSeq={fieldResetSeq.dstPort}
           placeholder="dst port"
           ariaLabel="Filter by destination port"
           inputMode="numeric"
@@ -344,6 +366,7 @@ export function FlowFilterRow({
           urlValue={filters.servicePort}
           locationSearch={locationSearch}
           clearSeq={clearSeq}
+          resetSeq={fieldResetSeq.servicePort}
           placeholder="service port"
           ariaLabel="Filter by service port"
           title="The service side of the conversation, either direction"

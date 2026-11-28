@@ -12,6 +12,8 @@ export interface ProgressBarProps {
 }
 
 /**
+ * The progress bar itself.
+ *
  * Ports V1's `.fwmon-flows-progress` / `.fwmon-flows-progress-bar`
  * (cmd/api/static/css/admin-flows.css:957-969): a 6px track with an accent
  * fill that eases to its new width.
@@ -73,7 +75,17 @@ export interface LongOpStatusProps {
 }
 
 /**
- * Long-running operation status panel.
+ * The long-running-operation row.
+ *
+ * Ports V1's `showLoading()` / `updateLoading()` (cmd/api/static/js/admin-flows.js:
+ * 720-758) and the block it drove (admin-flows.css:919-1010).
+ *
+ * V1's version was a title, a step, an elapsed counter, a bar and a note that
+ * appeared after a minute. The bar alone loses the point: the operator needs
+ * to know WHAT is taking time, not just that something is.
+ *
+ * The note after a minute matters because the report has no time limit - a
+ * long wait should read as working, not as stuck.
  *
  * `role="status"` sits ONLY on the step line so screen readers announce step
  * transitions without announcing the 1-second elapsed timer tick on every second.
@@ -137,6 +149,12 @@ export function LongOpStatus({
         ) : null}
       </div>
 
+      {/*
+        The bar is always rendered. V1's showLoading() set the bar to 0% and
+        left it there until the first progress event, so the row showed its
+        shape from the start rather than appearing when the first tick
+        arrived.
+        */}
       <ProgressBar value={progress ?? 0} ariaHidden />
 
       <div className="mt-1 text-xs text-text-faint" role="status" aria-live="polite">

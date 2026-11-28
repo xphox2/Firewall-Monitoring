@@ -41,6 +41,18 @@ function cssVar(name: string, fallback: string): string {
   }
 }
 
+/**
+ * Resolve a colour that may be a CSS-variable reference.
+ *
+ * A series colour can be written as `var(--fwmon-series-1)` instead of a
+ * hardcoded hex. The canvas cannot resolve a `var()`, so it is resolved
+ * here — and this component already re-reads the variables when the theme
+ * changes, so the canvas follows the theme too.
+ *
+ * The theme defines eight series colours for exactly this purpose
+ * (`--fwmon-series-1..8`), and the charts were ignoring them in favour of
+ * hardcoded hex values, so a chart looked the same in both themes.
+ */
 function resolveColour(value: string, fallback: string): string {
   const match = /^var\(\s*(--[\w-]+)\s*\)$/.exec(String(value ?? '').trim());
   if (!match) return value;
@@ -48,7 +60,9 @@ function resolveColour(value: string, fallback: string): string {
 }
 
 /**
- * uPlot wrapper used by every V2 time-series chart, supporting line and bar
+ * uPlot wrapper used by every V2 time-series chart. The classic console uses
+ * uPlot too, so the axis/grid palette and interaction model stay identical
+ * without adding a second charting engine to the bundle. Supports line and bar
  * series, secondary right-hand scales, per-series units, zero-anchored bar
  * scales, and an opt-in cursor hover readout.
  */
@@ -161,6 +175,8 @@ export function TimeSeriesChart({
           padding: [8, 8, 0, 0],
           legend: { show: false },
           cursor: {
+            // No drag-zoom yet: a local zoom with no refetch would look like a
+            // date-range change and silently stop following the pills.
             drag: { x: false, y: false },
             points: { show: showHoverReadout },
           },
@@ -197,7 +213,7 @@ export function TimeSeriesChart({
                 scale: sc,
                 stroke: resolved,
                 width: 1.5,
-                points: { show: showHoverReadout },
+                points: { show: false },
                 spanGaps,
               };
             }),
@@ -208,14 +224,19 @@ export function TimeSeriesChart({
       );
     };
 
+    // Defer the first paint by a frame: ThemeProvider applies data-theme in its
+    // own effect (parent effects run after child effects), so reading the CSS
+    // variables synchronously here would pick up the previous theme's colors.
     let frame = requestAnimationFrame(() => draw());
     const observer = new ResizeObserver(() => {
       const width = host.clientWidth;
-      if (width < 40) return;
+      if (width < 40) return; // hidden tab
       if (chartRef.current) {
         chartRef.current.setSize({ width, height });
         return;
       }
+      // First visible layout: schedule (never draw inline) so the parent
+      // ThemeProvider effect has applied data-theme before colors are read.
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => draw());
     });
@@ -274,6 +295,15 @@ export function TimeSeriesChart({
         </div>
       )}
 
+      {/*
+        * The host is the overlay's mount point: `fwmon-load-host` makes it
+        * position-relative and gives it a min-height only while the overlay
+        * is actually shown, so a fast load never jumps the layout.
+        *
+        * A REFETCH (data already on screen, new range loading) keeps the old
+        * chart and dims it under the overlay, which is what V1 did: swapping
+        * it for a spinner would lose the operator's place.
+        */}
       <div className="fwmon-load-host" ref={loadHostRef}>
         {isLoading && !hasData ? (
           <div className="chart-loading" style={{ height }}>

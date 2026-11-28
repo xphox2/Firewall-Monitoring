@@ -9,11 +9,32 @@ import {
 } from '@/lib/flow-url';
 import { conversationDrill, toggleFilter } from '@/lib/flow-view';
 
+export type FlowFieldResetSeq = Record<keyof FlowFilters, number>;
+
+const INITIAL_FIELD_RESET_SEQ: FlowFieldResetSeq = {
+  deviceId: 0,
+  probeId: 0,
+  siteId: 0,
+  protocol: 0,
+  src: 0,
+  dst: 0,
+  dstPort: 0,
+  servicePort: 0,
+  appCategory: 0,
+  direction: 0,
+  dstCountry: 0,
+  dstAsn: 0,
+  flowSource: 0,
+  firewallEvent: 0,
+};
+
 export interface FlowUrlActions {
   search: string;
   clearSeq: number;
+  fieldResetSeq: FlowFieldResetSeq;
   toggle: (field: keyof FlowFilters, value: string) => void;
   drill: (conv: Pick<FlowConversation, 'src_addr' | 'dst_addr' | 'dst_port'>) => void;
+  clearChip: (field: keyof FlowFilters) => void;
   clearAll: () => void;
 }
 
@@ -32,8 +53,19 @@ export function useFlowUrlState(): readonly [
   const location = useLocation();
   const [, setSearchParams] = useSearchParams();
   const [clearSeq, setClearSeq] = useState(0);
+  const [fieldResetSeq, setFieldResetSeq] = useState<FlowFieldResetSeq>(INITIAL_FIELD_RESET_SEQ);
 
   const state = useMemo(() => parseFlowUrl(location.search), [location.search]);
+
+  const bumpFieldReset = useCallback((fields: ReadonlyArray<keyof FlowFilters>) => {
+    setFieldResetSeq((prev) => {
+      const next = { ...prev };
+      for (const f of fields) {
+        next[f] = (prev[f] ?? 0) + 1;
+      }
+      return next;
+    });
+  }, []);
 
   const patch = useCallback(
     (next: FlowUrlPatch) => {
@@ -45,22 +77,33 @@ export function useFlowUrlState(): readonly [
 
   const toggle = useCallback(
     (field: keyof FlowFilters, value: string) => {
+      bumpFieldReset([field]);
       const live = parseFlowUrl(window.location.search);
       const nextFilters = toggleFilter(live.filters, field, value);
       const nextSearch = writeFlowUrl(window.location.search, { filters: nextFilters });
       setSearchParams(nextSearch, { replace: true });
     },
-    [setSearchParams],
+    [bumpFieldReset, setSearchParams],
   );
 
   const drill = useCallback(
     (conv: Pick<FlowConversation, 'src_addr' | 'dst_addr' | 'dst_port'>) => {
+      bumpFieldReset(['src', 'dst', 'dstPort']);
       const live = parseFlowUrl(window.location.search);
       const next = conversationDrill(live.filters, conv);
       const nextSearch = writeFlowUrl(window.location.search, next);
       setSearchParams(nextSearch, { replace: true });
     },
-    [setSearchParams],
+    [bumpFieldReset, setSearchParams],
+  );
+
+  const clearChip = useCallback(
+    (field: keyof FlowFilters) => {
+      bumpFieldReset([field]);
+      const nextSearch = writeFlowUrl(window.location.search, { filters: { [field]: '' } });
+      setSearchParams(nextSearch, { replace: true });
+    },
+    [bumpFieldReset, setSearchParams],
   );
 
   const clearAll = useCallback(() => {
@@ -73,11 +116,13 @@ export function useFlowUrlState(): readonly [
     () => ({
       search: location.search,
       clearSeq,
+      fieldResetSeq,
       toggle,
       drill,
+      clearChip,
       clearAll,
     }),
-    [location.search, clearSeq, toggle, drill, clearAll],
+    [location.search, clearSeq, fieldResetSeq, toggle, drill, clearChip, clearAll],
   );
 
   return [state, patch, actions] as const;

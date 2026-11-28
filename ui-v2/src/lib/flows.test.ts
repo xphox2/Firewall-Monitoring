@@ -65,6 +65,7 @@ describe('buildFlowQuery', () => {
     expect(q.get('service_port')).toBe('500');
     expect(q.get('app_category')).toBe('0');
     expect(q.get('direction')).toBe('0');
+    // The country is upper-cased: the server stores it upper-case.
     expect(q.get('dst_country')).toBe('US');
     expect(q.get('dst_asn')).toBe('64500');
     expect(q.get('limit')).toBe('200');
@@ -241,7 +242,10 @@ describe('exportFlowsCsv', () => {
       },
       { src_addr: 'a,b', dst_addr: 'say "hi"', service_port: 0, app_category: 'line1\nline2' },
     ]);
+    expect(csv.endsWith('\r\n')).toBe(true);
     const lines = csv.split('\r\n');
+    expect(lines).toHaveLength(4);
+    expect(lines.at(-1)).toBe('');
     expect(lines[0]).toBe(FLOW_CSV_HEADERS.join(','));
     expect(lines[0]).toContain('src_addr,src_port,dst_addr,dst_port');
     const firstRow = lines[1]!.split(',');
@@ -335,6 +339,9 @@ describe('buildFlowQuery — the new filters', () => {
 
 describe('buildFlowQuery — the app category is a numeric id', () => {
   it('OMITS a category NAME — the server parses it with ParseUint', () => {
+    // The handler does `strconv.ParseUint(cat, 10, 8)`, so "web" is
+    // silently dropped and the filter never applies. A control that accepts
+    // a name is a control that does nothing.
     const base = { ...EMPTY_FLOW_FILTERS };
     const q = new URLSearchParams(buildFlowQuery({ ...base, appCategory: 'web' }, 24));
     expect(q.has('app_category')).toBe(false);
@@ -342,6 +349,7 @@ describe('buildFlowQuery — the app category is a numeric id', () => {
   });
 
   it('OMITS a direction that is not one of the five ids', () => {
+    // The ids are 0..4 (classify.Direction). 5 is not a direction.
     const base = { ...EMPTY_FLOW_FILTERS };
     expect(new URLSearchParams(buildFlowQuery({ ...base, direction: '5' }, 24)).has('direction')).toBe(false);
     expect(new URLSearchParams(buildFlowQuery({ ...base, direction: '4' }, 24)).get('direction')).toBe('4');

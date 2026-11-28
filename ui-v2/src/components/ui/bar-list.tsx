@@ -80,7 +80,7 @@ export function BarList<T extends BarRow = BarRow>({
       {items.length === 0 ? (
         <p className="py-1 text-[11px] text-text-faint">{empty}</p>
       ) : (
-        <div className="space-y-1">
+        <div className={onSelect ? 'space-y-1' : 'space-y-1.5'}>
           {items.map((row, idx) => {
             const clickable = Boolean(onSelect && (isClickable ? isClickable(row) : true));
             const active = clickable && Boolean(isActive?.(row));

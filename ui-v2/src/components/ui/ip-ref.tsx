@@ -55,11 +55,13 @@ export function AsnChip({
       <span className="shrink-0">AS{bare}</span>
       {cleanOrg ? (
         showOrg === 'always' ? (
-          <span className="ml-1 min-w-0 truncate text-text-faint">· {cleanOrg}</span>
+          <span className="ml-1 min-w-0 max-w-48 truncate text-text-faint">· {cleanOrg}</span>
         ) : showOrg === 'xl' ? (
-          <span className="sr-only xl:not-sr-only xl:ml-1 xl:inline xl:max-w-40 xl:truncate xl:text-text-faint">
+          <span className="sr-only xl:not-sr-only">
             {' '}
-            · {cleanOrg}
+            <span className="ml-1 inline-block max-w-40 truncate align-bottom text-text-faint">
+              · {cleanOrg}
+            </span>
           </span>
         ) : (
           <span className="sr-only"> · {cleanOrg}</span>

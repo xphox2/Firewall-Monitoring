@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildFlowQuery } from './flows';
+import {
+  APP_CATEGORY_OPTIONS,
+  FIREWALL_EVENT_OPTIONS,
+  FLOW_DIRECTIONS,
+  FLOW_SOURCE_OPTIONS,
+  buildFlowQuery,
+} from './flows';
 import {
   DEFAULT_FLOW_HOURS,
   DEFAULT_FLOW_TAB,
@@ -108,5 +114,24 @@ describe('flow-url', () => {
     );
     expect(Object.values(parsed.filters).every((v) => v === '')).toBe(true);
     expect(sanitizeFlowFilterField('src', '10.0.0.')).toBe('');
+  });
+
+  it('derives allowed category, direction, source, and event ids from their option lists', () => {
+    for (const o of APP_CATEGORY_OPTIONS) {
+      expect(sanitizeFlowFilterField('appCategory', o.value)).toBe(o.value);
+    }
+    for (const o of FLOW_DIRECTIONS) {
+      expect(sanitizeFlowFilterField('direction', o.value)).toBe(o.value);
+    }
+    for (const o of FLOW_SOURCE_OPTIONS) {
+      expect(sanitizeFlowFilterField('flowSource', o.value)).toBe(o.value);
+    }
+    for (const o of FIREWALL_EVENT_OPTIONS) {
+      expect(sanitizeFlowFilterField('firewallEvent', o.value)).toBe(o.value);
+    }
+    expect(sanitizeFlowFilterField('appCategory', String(APP_CATEGORY_OPTIONS.length))).toBe('');
+    expect(sanitizeFlowFilterField('direction', String(FLOW_DIRECTIONS.length))).toBe('');
+    expect(sanitizeFlowFilterField('flowSource', String(FLOW_SOURCE_OPTIONS.length))).toBe('');
+    expect(sanitizeFlowFilterField('firewallEvent', String(FIREWALL_EVENT_OPTIONS.length))).toBe('');
   });
 });

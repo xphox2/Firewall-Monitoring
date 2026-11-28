@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { FlowConversations } from './flow-conversations';
 import { FlowFilterRow } from './flow-filter-row';
 import { FlowSamples } from './flow-samples';
+import type { FlowFieldResetSeq } from './use-flow-url-state';
 
 const DATA_TABS: Array<{ id: FlowDataTab; label: string }> = [
   { id: 'conversations', label: 'Top Conversations' },
@@ -18,6 +19,7 @@ export interface FlowDataCardProps {
   filters: FlowFilters;
   locationSearch: string;
   clearSeq: number;
+  fieldResetSeq: FlowFieldResetSeq;
   activeFilterCount: number;
   lookups: FlowEntityLookups;
   stats: FlowStats | undefined;
@@ -39,6 +41,7 @@ export function FlowDataCard({
   filters,
   locationSearch,
   clearSeq,
+  fieldResetSeq,
   activeFilterCount,
   lookups,
   stats,
@@ -135,6 +138,7 @@ export function FlowDataCard({
         filters={filters}
         locationSearch={locationSearch}
         clearSeq={clearSeq}
+        fieldResetSeq={fieldResetSeq}
         activeFilterCount={activeFilterCount}
         lookups={lookups}
         onPatchFilters={onPatchFilters}

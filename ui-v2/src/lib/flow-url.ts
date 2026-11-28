@@ -1,5 +1,9 @@
 import {
+  APP_CATEGORY_OPTIONS,
   EMPTY_FLOW_FILTERS,
+  FIREWALL_EVENT_OPTIONS,
+  FLOW_DIRECTIONS,
+  FLOW_SOURCE_OPTIONS,
   isLikelyAddress,
   isValidPort,
   type FlowFilters,
@@ -60,6 +64,11 @@ export const FLOW_FILTER_URL_MAP: Array<{
   { urlKey: 'event', field: 'firewallEvent' },
 ];
 
+const VALID_CATEGORY_IDS = new Set(APP_CATEGORY_OPTIONS.map((o) => o.value));
+const VALID_DIRECTION_IDS = new Set(FLOW_DIRECTIONS.map((o) => o.value));
+const VALID_SOURCE_IDS = new Set(FLOW_SOURCE_OPTIONS.map((o) => o.value));
+const VALID_EVENT_IDS = new Set(FIREWALL_EVENT_OPTIONS.map((o) => o.value));
+
 function parsePositiveUint32(raw: string): string {
   if (!/^\d{1,10}$/.test(raw)) return '';
   const n = Number(raw);
@@ -70,6 +79,12 @@ function parseBoundedUint(raw: string, min: number, max: number): string {
   if (!/^\d+$/.test(raw)) return '';
   const n = Number(raw);
   return Number.isInteger(n) && n >= min && n <= max ? String(n) : '';
+}
+
+function parseOptionId(raw: string, allowed: ReadonlySet<string>): string {
+  if (!/^\d+$/.test(raw)) return '';
+  const canonical = String(Number(raw));
+  return allowed.has(canonical) ? canonical : '';
 }
 
 /**
@@ -94,17 +109,17 @@ export function sanitizeFlowFilterField(field: keyof FlowFilters, raw: string | 
     case 'servicePort':
       return isValidPort(trimmed) ? String(Number(trimmed)) : '';
     case 'appCategory':
-      return parseBoundedUint(trimmed, 0, 13);
+      return parseOptionId(trimmed, VALID_CATEGORY_IDS);
     case 'direction':
-      return parseBoundedUint(trimmed, 0, 4);
+      return parseOptionId(trimmed, VALID_DIRECTION_IDS);
     case 'dstCountry': {
       const upper = trimmed.toUpperCase();
       return /^[A-Z]{2}$/.test(upper) ? upper : '';
     }
     case 'flowSource':
-      return parseBoundedUint(trimmed, 0, 3);
+      return parseOptionId(trimmed, VALID_SOURCE_IDS);
     case 'firewallEvent':
-      return parseBoundedUint(trimmed, 0, 5);
+      return parseOptionId(trimmed, VALID_EVENT_IDS);
   }
 }
 

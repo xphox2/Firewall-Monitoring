@@ -63,7 +63,7 @@ export function FlowHeader({
         return;
       }
 
-      const csv = exportFlowsCsv(samples as unknown as Array<Record<string, unknown>>);
+      const csv = exportFlowsCsv(samples);
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');

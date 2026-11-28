@@ -106,6 +106,7 @@ export interface FlowSample {
   dst_port?: number;
   service_port?: number;
   protocol?: number | string;
+  protocol_name?: string;
   bytes?: number;
   packets?: number;
   input_if_index?: number;
@@ -168,8 +169,11 @@ export interface FlowReclassStatus {
 }
 
 /**
- * Flow directions, mirroring `classify.Direction` on the server:
- * 0 Unknown, 1 Inbound, 2 Outbound, 3 Internal, 4 External.
+ * The flow directions, as the server numbers them.
+ *
+ * `classify.Direction`: 0 unknown, 1 inbound (external → internal),
+ * 2 outbound (internal → external), 3 internal (both endpoints internal),
+ * 4 external (both endpoints external).
  */
 export const FLOW_DIRECTIONS = [
   { value: '1', label: 'Inbound' },
@@ -184,9 +188,12 @@ export const FLOW_DIRECTION_LABELS: Record<string, string> = Object.fromEntries(
 );
 
 /**
- * Application categories, mirroring `classify.Category` on the server.
- * Ranking rows arrive keyed by these exact display names, while the filter
- * endpoint parses the numeric id with `ParseUint(cat, 10, 8)`.
+ * The application categories, as the server numbers them.
+ *
+ * The column is `classify.Category` (a uint8) and the server parses the
+ * filter with `ParseUint(cat, 10, 8)` — so a category NAME is silently
+ * dropped and the filter never applies. Ranking rows arrive keyed by these
+ * exact display names, while the filter control offers the numeric ids.
  */
 export const APP_CATEGORY_OPTIONS = [
   { value: '0', label: 'Unknown' },
@@ -334,6 +341,8 @@ export function isLikelyAddress(value: string): boolean {
   if (maskText !== undefined) {
     if (!/^\d+$/.test(maskText)) return false;
     const mask = Number(maskText);
+    // A mask the server cannot parse becomes a literal string comparison and
+    // silently matches nothing.
     if (v4 && mask > 32) return false;
     if (v6 && mask > 128) return false;
   }
@@ -373,29 +382,43 @@ export function buildFlowQuery(
     const proto = Number(filters.protocol.trim());
     if (proto >= 0 && proto <= 255) params.set('protocol', String(proto));
   }
+  // Only send values the server will actually honour; otherwise the filter
+  // row would claim a constraint that is not applied.
   if (filters.src.trim() && isLikelyAddress(filters.src)) params.set('src_addr', filters.src.trim());
   if (filters.dst.trim() && isLikelyAddress(filters.dst)) params.set('dst_addr', filters.dst.trim());
   if (filters.dstPort.trim() && isValidDstPort(filters.dstPort)) {
     params.set('dst_port', filters.dstPort.trim());
   }
-  if (filters.flowSource.trim() !== '' && /^[0-3]$/.test(filters.flowSource.trim())) {
-    params.set('flow_source', filters.flowSource.trim());
+  if (filters.flowSource.trim() !== '' && /^\d+$/.test(filters.flowSource.trim())) {
+    const id = String(Number(filters.flowSource.trim()));
+    if (Object.hasOwn(FLOW_SOURCE_LABELS, id)) params.set('flow_source', id);
   }
-  if (filters.firewallEvent.trim() !== '' && /^[0-5]$/.test(filters.firewallEvent.trim())) {
-    params.set('firewall_event', filters.firewallEvent.trim());
+  if (filters.firewallEvent.trim() !== '' && /^\d+$/.test(filters.firewallEvent.trim())) {
+    const id = String(Number(filters.firewallEvent.trim()));
+    if (Object.hasOwn(FIREWALL_EVENT_LABELS, id)) params.set('firewall_event', id);
   }
+  // The service port: a uint16, so 0 and 65536 are not ports.
   if (filters.servicePort.trim() && isValidPort(filters.servicePort)) {
     params.set('service_port', filters.servicePort.trim());
   }
-  if (filters.appCategory.trim() !== '' && /^\d{1,3}$/.test(filters.appCategory.trim())) {
-    const cat = Number(filters.appCategory.trim());
-    if (cat >= 0 && cat <= 255) params.set('app_category', String(cat));
+  // The app category is the server's NUMERIC id, not a name: the handler
+  // parses it with ParseUint, so a name is silently dropped and the filter
+  // never applies.
+  if (filters.appCategory.trim() !== '' && /^\d+$/.test(filters.appCategory.trim())) {
+    const id = String(Number(filters.appCategory.trim()));
+    if (Object.hasOwn(APP_CATEGORY_LABELS, id)) params.set('app_category', id);
   }
-  if (filters.direction.trim() !== '' && /^[0-4]$/.test(filters.direction.trim())) {
-    params.set('direction', filters.direction.trim());
+  // The direction is the server's numeric id, not its name. The ids come from
+  // classify.Direction, so anything outside FLOW_DIRECTIONS is not sent.
+  if (filters.direction.trim() !== '' && /^\d+$/.test(filters.direction.trim())) {
+    const id = String(Number(filters.direction.trim()));
+    if (Object.hasOwn(FLOW_DIRECTION_LABELS, id)) params.set('direction', id);
   }
+  // The country is an ISO alpha-2 code.
   const country = filters.dstCountry.trim().toUpperCase();
   if (/^[A-Z]{2}$/.test(country)) params.set('dst_country', country);
+  // The ASN is a uint32, so anything above 4,294,967,295 is out of range
+  // and the server would silently ignore it.
   if (filters.dstAsn.trim() && /^\d{1,10}$/.test(filters.dstAsn.trim())) {
     const asn = Number(filters.dstAsn.trim());
     if (asn >= 1 && asn <= 4294967295) params.set('dst_asn', String(asn));
@@ -483,14 +506,14 @@ function formatEventCsvValue(raw: unknown): unknown {
 }
 
 /** RFC-4180 CSV for the current (filtered) sample set, capped by the caller. */
-export function exportFlowsCsv(rows: Array<Record<string, unknown>>): string {
+export function exportFlowsCsv(rows: FlowSample[]): string {
   const lines = [FLOW_CSV_HEADERS.join(',')];
   for (const row of rows) {
     const protocolVal = row.protocol;
     const protocolNameVal =
       row.protocol_name != null && row.protocol_name !== ''
         ? row.protocol_name
-        : flowProtocolName(protocolVal as number | string | null | undefined);
+        : flowProtocolName(protocolVal);
     const servicePortVal = row.service_port ? row.service_port : '';
     const cells: unknown[] = [
       row.timestamp,
@@ -521,7 +544,7 @@ export function exportFlowsCsv(rows: Array<Record<string, unknown>>): string {
     ];
     lines.push(cells.map(csvCell).join(','));
   }
-  return lines.join('\r\n');
+  return `${lines.join('\r\n')}\r\n`;
 }
 
 /** GET /admin/api/flows/summary/status — the poller's last judgement of the flow summary. */
@@ -590,8 +613,10 @@ function summaryWhen(ts?: string): string {
 
 /**
  * One line describing the flow summary's health, or '' when there is nothing
- * to say (every tier healthy, or not judged yet). Mirrors AC.flowSummaryStatusText
- * in the classic console.
+ * to say (every tier healthy, or not judged yet). The worst tier speaks:
+ * stalled, then failing, then rebuilding. Whether long ranges are read live is
+ * a property of the whole summary (long_windows_live), not of the tier that
+ * speaks. Mirrors AC.flowSummaryStatusText in the classic console.
  */
 export function flowSummaryStatusText(v?: FlowSummaryHealth | null): string {
   if (!v || Array.isArray(v) || !v.tiers) return '';
@@ -611,6 +636,7 @@ export function flowSummaryStatusText(v?: FlowSummaryHealth | null): string {
     }
   }
   if (!worst) return '';
+  // long_windows_live is absent when the server could not tell.
   const live =
     v.long_windows_live === true
       ? ' Long ranges are read live meanwhile and may be slow or incomplete.'
@@ -620,6 +646,8 @@ export function flowSummaryStatusText(v?: FlowSummaryHealth | null): string {
   const ok = summaryWhen(worst.last_ok_at);
   switch (worst.verdict) {
     case 'stalled': {
+      // Why it is stalled changes what is true to say: a rebuild that makes
+      // no progress has passes that SUCCEED.
       if (worst.stall_class === 'no_progress') {
         const moved = summaryWhen(worst.progress_at);
         return `The ${worstName} flow summary is rebuilding but has made no progress${moved ? ` since ${moved}` : ''}.${live} See the poller log.`;
