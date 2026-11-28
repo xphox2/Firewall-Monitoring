@@ -183,10 +183,10 @@ export function FlowFilterRow({
   // Computed from live input drafts rather than URL state so invalid partials warn immediately.
   const warnings = [
     drafts.dstPort.trim() !== '' && !isValidPort(drafts.dstPort)
-      ? 'dst port must be 1–65535'
+      ? 'dst port must be 0–65535'
       : null,
     drafts.servicePort.trim() !== '' && !isValidPort(drafts.servicePort)
-      ? 'service port must be 1–65535'
+      ? 'service port must be 0–65535'
       : null,
     !isLikelyAddress(drafts.src) ? 'source must be an IP or CIDR' : null,
     !isLikelyAddress(drafts.dst) ? 'destination must be an IP or CIDR' : null,

@@ -169,6 +169,8 @@ None.
   shows bare `AS<n>` only).
 - **CSV columns:** exported CSV appends three extra v2 columns (`app_category`,
   `direction`, `tcp_flags`) after classic's 22 columns.
+- **Refresh while running:** Refresh is disabled while a refreshed report is still
+  running; Cancel in the loading panel stops it.
 
 The interactive map covers sites, connections, IPSec tunnels, filters,
 zoom/fit, device drill-through, alert rings, and click-to-expand link/tunnel

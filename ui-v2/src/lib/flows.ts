@@ -312,13 +312,13 @@ export function flowProtocolName(p: number | string | null | undefined): string 
   return FLOW_PROTOCOLS[s] ?? s;
 }
 
-/** The server silently ignores an out-of-range/malformed dst_port. */
+/** The server parses `dst_port` with `ParseUint(..., 10, 16)`: 0..65535 are honoured. */
 export function isValidDstPort(value: string): boolean {
   const text = value.trim();
   if (!text) return true;
   if (!/^\d+$/.test(text)) return false;
   const port = Number(text);
-  return port >= 1 && port <= 65535;
+  return port >= 0 && port <= 65535;
 }
 
 /**
@@ -349,12 +349,12 @@ export function isLikelyAddress(value: string): boolean {
   return true;
 }
 
-/** A TCP/UDP port: 1..65535. */
+/** A uint16 port filter (0..65535, matching server `ParseUint(..., 10, 16)`). */
 export function isValidPort(value: string): boolean {
   const trimmed = String(value ?? '').trim();
   if (!/^\d{1,5}$/.test(trimmed)) return false;
   const n = Number(trimmed);
-  return n >= 1 && n <= 65535;
+  return n >= 0 && n <= 65535;
 }
 
 /** Query string shared by /flows/stats, /flows/stats/stream and /flows (samples). */
@@ -386,8 +386,8 @@ export function buildFlowQuery(
   // row would claim a constraint that is not applied.
   if (filters.src.trim() && isLikelyAddress(filters.src)) params.set('src_addr', filters.src.trim());
   if (filters.dst.trim() && isLikelyAddress(filters.dst)) params.set('dst_addr', filters.dst.trim());
-  if (filters.dstPort.trim() && isValidDstPort(filters.dstPort)) {
-    params.set('dst_port', filters.dstPort.trim());
+  if (filters.dstPort.trim() !== '' && isValidDstPort(filters.dstPort)) {
+    params.set('dst_port', String(Number(filters.dstPort.trim())));
   }
   if (filters.flowSource.trim() !== '' && /^\d+$/.test(filters.flowSource.trim())) {
     const id = String(Number(filters.flowSource.trim()));
@@ -397,9 +397,9 @@ export function buildFlowQuery(
     const id = String(Number(filters.firewallEvent.trim()));
     if (Object.hasOwn(FIREWALL_EVENT_LABELS, id)) params.set('firewall_event', id);
   }
-  // The service port: a uint16, so 0 and 65536 are not ports.
-  if (filters.servicePort.trim() && isValidPort(filters.servicePort)) {
-    params.set('service_port', filters.servicePort.trim());
+  // The service port: a uint16 (0..65535); 65536 is out of range.
+  if (filters.servicePort.trim() !== '' && isValidPort(filters.servicePort)) {
+    params.set('service_port', String(Number(filters.servicePort.trim())));
   }
   // The app category is the server's NUMERIC id, not a name: the handler
   // parses it with ParseUint, so a name is silently dropped and the filter
@@ -488,7 +488,8 @@ export function csvCell(value: unknown): string {
   let text = String(value);
   // Spreadsheet formula injection: Excel and Sheets strip leading tabs/newlines
   // before evaluating = + - @, so prefix with an apostrophe to force literal text.
-  if (/^[\t\r\n]*[=+\-@]/.test(text)) text = `'${text}`;
+  // A leading '-' followed by a digit is a negative number, not a formula.
+  if (/^[\t\r\n]*(?:[=+@]|-(?!\d))/.test(text)) text = `'${text}`;
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }

@@ -173,6 +173,9 @@ export function FlowHeader({
           <span className="font-mono font-medium text-text tabular-nums">{samplingText}</span>
         </div>
 
+        {/* Deliberately stays disabled while the refreshed stats stream is running:
+            a second Refresh mid-stream would cancel and restart the report while the
+            server still holds the first report's slot, and the loading panel offers Cancel. */}
         <RefreshButton
           queryKeys={[['flow-stats'], ['flow-detections']]}
           onRefresh={onRefresh}

@@ -178,7 +178,24 @@ export function TimeSeriesChart({
             // No drag-zoom yet: a local zoom with no refetch would look like a
             // date-range change and silently stop following the pills.
             drag: { x: false, y: false },
-            points: { show: showHoverReadout },
+            // In uPlot's runtime (`initCursorPt`), `cursor.points.show` must return
+            // an `HTMLElement` to mount `.u-cursor-pt`; passing boolean `true`
+            // replaces uPlot's default `cursorPointShow` with `() => true` and
+            // creates no marker. Returning a `div` only for line series mounts a
+            // hover-only marker on lines while `series[i].points.show: false`
+            // suppresses static markers on every bucket.
+            points: showHoverReadout
+              ? {
+                  show: (_u, seriesIdx) => {
+                    const cfg = series[seriesIdx - 1];
+                    if (!cfg || cfg.draw === 'bars') {
+                      return false as unknown as HTMLElement;
+                    }
+                    return document.createElement('div');
+                  },
+                  size: 7,
+                }
+              : { show: false },
           },
           hooks: showHoverReadout
             ? {

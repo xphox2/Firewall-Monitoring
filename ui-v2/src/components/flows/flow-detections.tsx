@@ -153,6 +153,9 @@ export function FlowDetections({ hours, detections }: FlowDetectionsProps) {
     if (selected.dst_port && selected.dst_port > 0) {
       params.set('dst_port', String(selected.dst_port));
     }
+    if (selected.protocol && selected.protocol > 0) {
+      params.set('protocol', String(selected.protocol));
+    }
     return `/admin/api/flows?${params.toString()}`;
   }, [selected, hours]);
 

@@ -37,6 +37,8 @@ All notable changes to this project are documented in this file.
     and loaded samples (the stats endpoint returns bare `AS<n>`; v1 shows bare `AS<n>`).
   - Exported CSV appends three extra v2 columns (`app_category`, `direction`,
     `tcp_flags`) after v1's 22 columns.
+  - Refresh is disabled while a refreshed report is still running; Cancel in the
+    loading panel stops it.
 
 ## [0.11.464] - 2026-11-27
 

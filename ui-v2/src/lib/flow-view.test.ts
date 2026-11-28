@@ -25,14 +25,17 @@ import {
 } from './flow-view';
 
 describe('flow-view — chips, labels and toggles', () => {
-  it('renders category=4 from URL as chip "File Share" and keeps zero-valued chips', () => {
-    const state = parseFlowUrl('?category=4&source=0&event=0');
+  it('renders category=4 from URL as chip "File Share" and keeps zero-valued chips including dport=0 and svc=0', () => {
+    const state = parseFlowUrl('?dport=0&svc=0&category=4&source=0&event=0');
     const chips = activeFlowChips(state.filters);
     expect(chips).toEqual([
+      { field: 'dstPort', key: 'dport', value: '0' },
+      { field: 'servicePort', key: 'service', value: '0' },
       { field: 'appCategory', key: 'app', value: 'File Share' },
       { field: 'flowSource', key: 'source', value: 'sFlow' },
       { field: 'firewallEvent', key: 'event', value: 'None' },
     ]);
+    expect(csvFilterSignature(state.filters)).toBe('recent-port0-svc0-cat4-src0-evt0');
   });
 
   it('toggles a filter on and off and ignores empty values', () => {

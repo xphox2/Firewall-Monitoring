@@ -435,8 +435,8 @@ export function loadingTitle(hours: number, filters: FlowFilters): string {
   const parts = ['Loading flows', RANGE_NAMES[String(hours)] ?? `last ${hours} h`];
   if (filters.src) parts.push(`source ${filters.src}`);
   if (filters.dst) parts.push(`destination ${filters.dst}`);
-  if (filters.dstPort) parts.push(`port ${filters.dstPort}`);
-  if (filters.servicePort) parts.push(`service ${filters.servicePort}`);
+  if (filters.dstPort !== '') parts.push(`port ${filters.dstPort}`);
+  if (filters.servicePort !== '') parts.push(`service ${filters.servicePort}`);
   if (filters.dstAsn) parts.push(`AS${filters.dstAsn.replace(/^AS/i, '')}`);
   return parts.join(' · ');
 }
@@ -700,8 +700,8 @@ export function csvFilterSignature(filters: FlowFilters): string {
   if (filters.protocol !== '') push('proto', filters.protocol);
   if (filters.src) push('src-', filters.src);
   if (filters.dst) push('dst-', filters.dst);
-  if (filters.dstPort) push('port', filters.dstPort);
-  if (filters.servicePort) push('svc', filters.servicePort);
+  if (filters.dstPort !== '') push('port', filters.dstPort);
+  if (filters.servicePort !== '') push('svc', filters.servicePort);
   if (filters.appCategory !== '') push('cat', filters.appCategory);
   if (filters.direction !== '') push('dir', filters.direction);
   if (filters.dstCountry) push('cc-', filters.dstCountry);

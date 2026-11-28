@@ -62,9 +62,11 @@ describe('flow-url', () => {
     expect(params.get('keep')).toBe('1');
   });
 
-  it("keeps '0' for zero-valued enum filters (source, event, category, direction, protocol)", () => {
+  it("keeps '0' for zero-valued filters (dport, svc, source, event, category, direction, protocol)", () => {
     const qs = writeFlowUrl('', {
       filters: {
+        dstPort: '0',
+        servicePort: '0',
         protocol: '0',
         appCategory: '0',
         direction: '0',
@@ -72,12 +74,20 @@ describe('flow-url', () => {
         firewallEvent: '0',
       },
     });
+    expect(qs).toContain('dport=0');
+    expect(qs).toContain('svc=0');
     const parsed = parseFlowUrl(qs);
+    expect(parsed.filters.dstPort).toBe('0');
+    expect(parsed.filters.servicePort).toBe('0');
     expect(parsed.filters.protocol).toBe('0');
     expect(parsed.filters.appCategory).toBe('0');
     expect(parsed.filters.direction).toBe('0');
     expect(parsed.filters.flowSource).toBe('0');
     expect(parsed.filters.firewallEvent).toBe('0');
+
+    const apiQuery = new URLSearchParams(buildFlowQuery(parsed.filters, parsed.hours));
+    expect(apiQuery.get('dst_port')).toBe('0');
+    expect(apiQuery.get('service_port')).toBe('0');
   });
 
   it('accepts non-preset integer hours 1..2160 and falls back to 24 otherwise', () => {
@@ -110,7 +120,7 @@ describe('flow-url', () => {
 
   it('drops invalid or out-of-range values so crafted links never render bogus chips', () => {
     const parsed = parseFlowUrl(
-      '?site_id=0&device_id=abc&probe_id=99999999999&protocol=256&src=10.0.0.&dst=bad&dport=70000&svc=0&category=99&direction=5&country=USA&asn=AS15169&source=9&event=9',
+      '?site_id=0&device_id=abc&probe_id=99999999999&protocol=256&src=10.0.0.&dst=bad&dport=70000&svc=70000&category=99&direction=5&country=USA&asn=AS15169&source=9&event=9',
     );
     expect(Object.values(parsed.filters).every((v) => v === '')).toBe(true);
     expect(sanitizeFlowFilterField('src', '10.0.0.')).toBe('');

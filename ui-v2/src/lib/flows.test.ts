@@ -1,18 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APP_CATEGORY_LABELS,
   APP_CATEGORY_OPTIONS,
   EMPTY_FLOW_FILTERS,
+  FIREWALL_EVENT_LABELS,
   FIREWALL_EVENT_OPTIONS,
   FLOW_CSV_HEADERS,
+  FLOW_DIRECTION_LABELS,
   FLOW_DIRECTIONS,
   FLOW_PROTOCOLS,
+  FLOW_SOURCE_LABELS,
   FLOW_SOURCE_OPTIONS,
   bucketToMs,
   buildFlowQuery,
   bytesToBpsPoints,
+  csvCell,
   exportFlowsCsv,
   isLikelyAddress,
   isValidDstPort,
+  isValidPort,
   parseFlowDetections,
   parseFlowReclassStatus,
   parseFlowSamples,
@@ -117,13 +123,20 @@ describe('filter validators', () => {
     expect(isLikelyAddress('AS64500')).toBe(false);
   });
 
-  it('accepts ports 1..65535 only', () => {
+  it('accepts ports 0..65535 only', () => {
     expect(isValidDstPort('')).toBe(true);
+    expect(isValidDstPort('0')).toBe(true);
     expect(isValidDstPort('443')).toBe(true);
     expect(isValidDstPort('65535')).toBe(true);
-    expect(isValidDstPort('0')).toBe(false);
+    expect(isValidDstPort('-1')).toBe(false);
     expect(isValidDstPort('65536')).toBe(false);
     expect(isValidDstPort('443x')).toBe(false);
+
+    expect(isValidPort('0')).toBe(true);
+    expect(isValidPort('65535')).toBe(true);
+    expect(isValidPort('')).toBe(false);
+    expect(isValidPort('-1')).toBe(false);
+    expect(isValidPort('65536')).toBe(false);
   });
 });
 
@@ -266,7 +279,14 @@ describe('exportFlowsCsv', () => {
     expect(csv).toContain('"line1\nline2"');
   });
 
-  it('neutralises spreadsheet formula injection across all cells including ASN org names', () => {
+  it('neutralises spreadsheet formula injection while keeping negative numbers intact', () => {
+    expect(csvCell('-5')).toBe('-5');
+    expect(csvCell(-5)).toBe('-5');
+    expect(csvCell('-cmd')).toBe("'-cmd");
+    expect(csvCell('=1+1')).toBe("'=1+1");
+    expect(csvCell('+1')).toBe("'+1");
+    expect(csvCell('@x')).toBe("'@x");
+
     const csv = exportFlowsCsv([
       {
         src_addr: '=HYPERLINK("http://x")',
@@ -285,14 +305,48 @@ describe('exportFlowsCsv', () => {
 });
 
 describe('label parity & response parsers', () => {
-  it('matches server category, direction, source, event and protocol names', () => {
-    const catLabels = Object.fromEntries(APP_CATEGORY_OPTIONS.map((c) => [c.value, c.label]));
-    expect(catLabels['4']).toBe('File Share');
-    expect(catLabels['7']).toBe('Remote Access');
-    expect(Object.keys(catLabels)).toHaveLength(14);
+  it('pins the full server id -> label tables for categories, directions, sources, events and protocols', () => {
+    expect(APP_CATEGORY_LABELS).toEqual({
+      '0': 'Unknown',
+      '1': 'Web',
+      '2': 'DNS',
+      '3': 'Email',
+      '4': 'File Share',
+      '5': 'VPN',
+      '6': 'Database',
+      '7': 'Remote Access',
+      '8': 'Streaming',
+      '9': 'VoIP',
+      '10': 'Backup',
+      '11': 'Management',
+      '12': 'P2P',
+      '13': 'ICMP',
+    });
+    expect(FLOW_DIRECTION_LABELS).toEqual({
+      '0': 'Unknown',
+      '1': 'Inbound',
+      '2': 'Outbound',
+      '3': 'Internal',
+      '4': 'External',
+    });
+    expect(FLOW_SOURCE_LABELS).toEqual({
+      '0': 'sFlow',
+      '1': 'NetFlow v5',
+      '2': 'NetFlow v9',
+      '3': 'IPFIX',
+    });
+    expect(FIREWALL_EVENT_LABELS).toEqual({
+      '0': 'None',
+      '1': 'Created',
+      '2': 'Deleted',
+      '3': 'Denied',
+      '4': 'Alert',
+      '5': 'Update',
+    });
+    expect(APP_CATEGORY_OPTIONS).toHaveLength(14);
     expect(FLOW_DIRECTIONS).toHaveLength(5);
     expect(FLOW_SOURCE_OPTIONS).toHaveLength(4);
-    expect(FIREWALL_EVENT_OPTIONS.some((e) => e.value === '0' && e.label === 'None')).toBe(true);
+    expect(FIREWALL_EVENT_OPTIONS).toHaveLength(6);
     expect(Object.keys(FLOW_PROTOCOLS)).toHaveLength(22);
     expect(FLOW_PROTOCOLS['41']).toBe('IPv6');
     expect(FLOW_PROTOCOLS['137']).toBe('MPLS-in-IP');
@@ -311,9 +365,11 @@ describe('label parity & response parsers', () => {
 });
 
 describe('buildFlowQuery — the new filters', () => {
-  it('OMITS a service port that is not a port', () => {
+  it('accepts port 0 and OMITS a service/dst port outside 0..65535', () => {
     const base = { ...EMPTY_FLOW_FILTERS };
-    expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '0' }, 24)).has('service_port')).toBe(false);
+    expect(new URLSearchParams(buildFlowQuery({ ...base, dstPort: '0' }, 24)).get('dst_port')).toBe('0');
+    expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '0' }, 24)).get('service_port')).toBe('0');
+    expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '-1' }, 24)).has('service_port')).toBe(false);
     expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '65536' }, 24)).has('service_port')).toBe(false);
     expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '443' }, 24)).get('service_port')).toBe('443');
   });
