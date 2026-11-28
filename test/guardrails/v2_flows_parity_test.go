@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -90,51 +91,113 @@ func TestV2FlowsStreamRunnerClosesEventSourceOnEveryExit(t *testing.T) {
 	}
 }
 
+func parseTSOptionList(t *testing.T, name, body string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	re := regexp.MustCompile(`\{\s*value:\s*'([^']+)',\s*label:\s*'([^']+)'\s*\}`)
+	for _, m := range re.FindAllStringSubmatch(body, -1) {
+		if prev, dup := out[m[1]]; dup {
+			t.Errorf("lib/flows.ts %s has duplicate value %q (%q and %q)", name, m[1], prev, m[2])
+		}
+		out[m[1]] = m[2]
+	}
+	if len(out) == 0 {
+		t.Fatalf("lib/flows.ts %s: parsed zero { value, label } entries", name)
+	}
+	return out
+}
+
 // TestV2FlowsLabelMapsMatchServer parses the server's Go category, direction,
-// and protocol maps and verifies that lib/flows.ts covers every entry with the
-// exact label the server emits.
+// and protocol id -> label maps and verifies that lib/flows.ts binds every
+// numeric id to the exact label the server emits.
 func TestV2FlowsLabelMapsMatchServer(t *testing.T) {
 	flowsLib := stripComments(readV2(t, "lib/flows.ts"))
 	classifyGo := stripComments(readRepoFile(t, "internal/classify/classify.go"))
 	dbFlowsGo := stripComments(readRepoFile(t, "internal/database/flows.go"))
 
-	// 1. Categories: parse categoryNames values from internal/classify/classify.go.
+	// 1. Categories: resolve Category iota constants + categoryNames id -> label.
+	catConstBlock := regexp.MustCompile(`(?s)const\s*\(\s*(\w+\s+Category\s*=\s*iota\b.*?)\n\)`).FindStringSubmatch(classifyGo)
+	if catConstBlock == nil {
+		t.Fatal("internal/classify/classify.go: Category iota const block not found")
+	}
+	catConstIDs := map[string]string{}
+	iotaIdx := 0
+	for _, line := range strings.Split(catConstBlock[1], "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		catConstIDs[fields[0]] = strconv.Itoa(iotaIdx)
+		iotaIdx++
+	}
+
 	catBlock := regexp.MustCompile(`(?s)var categoryNames = map\[Category\]string\{(.*?)\n\}`).FindStringSubmatch(classifyGo)
 	if catBlock == nil {
 		t.Fatal("internal/classify/classify.go: categoryNames map not found")
 	}
+	serverCats := map[string]string{}
+	for _, m := range regexp.MustCompile(`(\w+):\s*"([^"]+)"`).FindAllStringSubmatch(catBlock[1], -1) {
+		id, ok := catConstIDs[m[1]]
+		if !ok {
+			t.Fatalf("internal/classify/classify.go: categoryNames references unknown Category const %q", m[1])
+		}
+		serverCats[id] = m[2]
+	}
+	if len(serverCats) == 0 || len(serverCats) != len(catConstIDs) {
+		t.Fatalf("parsed %d categoryNames entries vs %d Category constants", len(serverCats), len(catConstIDs))
+	}
+
 	catOptionsBlock := regexp.MustCompile(`(?s)APP_CATEGORY_OPTIONS\s*=\s*\[(.*?)\];`).FindStringSubmatch(flowsLib)
 	if catOptionsBlock == nil {
 		t.Fatal("lib/flows.ts: APP_CATEGORY_OPTIONS not found")
 	}
-	serverCats := regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(catBlock[1], -1)
-	if len(serverCats) == 0 {
-		t.Fatal("parsed zero categories from classify.go")
+	tsCats := parseTSOptionList(t, "APP_CATEGORY_OPTIONS", catOptionsBlock[1])
+	if len(tsCats) != len(serverCats) {
+		t.Errorf("lib/flows.ts APP_CATEGORY_OPTIONS has %d entries, server has %d", len(tsCats), len(serverCats))
 	}
-	for _, m := range serverCats {
-		label := m[1]
-		if !strings.Contains(catOptionsBlock[1], `label: '`+label+`'`) {
-			t.Errorf("lib/flows.ts APP_CATEGORY_OPTIONS is missing server category label %q", label)
+	for id, label := range serverCats {
+		if got, ok := tsCats[id]; !ok || got != label {
+			t.Errorf("lib/flows.ts APP_CATEGORY_OPTIONS[%q] = %q, server classify.go has %q", id, got, label)
 		}
 	}
 
-	// 2. Directions: parse directionNames values from internal/classify/classify.go.
+	// 2. Directions: resolve Dir* uint8 constants + directionNames id -> label.
+	dirConstBlock := regexp.MustCompile(`(?s)const\s*\(\s*(Dir\w+\s+uint8\s*=\s*\d+.*?)\n\)`).FindStringSubmatch(classifyGo)
+	if dirConstBlock == nil {
+		t.Fatal("internal/classify/classify.go: Dir* const block not found")
+	}
+	dirConstIDs := map[string]string{}
+	for _, m := range regexp.MustCompile(`(Dir\w+)\s+uint8\s*=\s*(\d+)`).FindAllStringSubmatch(dirConstBlock[1], -1) {
+		dirConstIDs[m[1]] = m[2]
+	}
+
 	dirBlock := regexp.MustCompile(`(?s)var directionNames = map\[uint8\]string\{(.*?)\n\}`).FindStringSubmatch(classifyGo)
 	if dirBlock == nil {
 		t.Fatal("internal/classify/classify.go: directionNames map not found")
 	}
+	serverDirs := map[string]string{}
+	for _, m := range regexp.MustCompile(`(Dir\w+):\s*"([^"]+)"`).FindAllStringSubmatch(dirBlock[1], -1) {
+		id, ok := dirConstIDs[m[1]]
+		if !ok {
+			t.Fatalf("internal/classify/classify.go: directionNames references unknown Dir const %q", m[1])
+		}
+		serverDirs[id] = m[2]
+	}
+	if len(serverDirs) == 0 || len(serverDirs) != len(dirConstIDs) {
+		t.Fatalf("parsed %d directionNames entries vs %d Dir constants", len(serverDirs), len(dirConstIDs))
+	}
+
 	dirOptionsBlock := regexp.MustCompile(`(?s)FLOW_DIRECTIONS\s*=\s*\[(.*?)\];`).FindStringSubmatch(flowsLib)
 	if dirOptionsBlock == nil {
 		t.Fatal("lib/flows.ts: FLOW_DIRECTIONS not found")
 	}
-	serverDirs := regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(dirBlock[1], -1)
-	if len(serverDirs) == 0 {
-		t.Fatal("parsed zero directions from classify.go")
+	tsDirs := parseTSOptionList(t, "FLOW_DIRECTIONS", dirOptionsBlock[1])
+	if len(tsDirs) != len(serverDirs) {
+		t.Errorf("lib/flows.ts FLOW_DIRECTIONS has %d entries, server has %d", len(tsDirs), len(serverDirs))
 	}
-	for _, m := range serverDirs {
-		label := m[1]
-		if !strings.Contains(dirOptionsBlock[1], `label: '`+label+`'`) {
-			t.Errorf("lib/flows.ts FLOW_DIRECTIONS is missing server direction label %q", label)
+	for id, label := range serverDirs {
+		if got, ok := tsDirs[id]; !ok || got != label {
+			t.Errorf("lib/flows.ts FLOW_DIRECTIONS[%q] = %q, server classify.go has %q", id, got, label)
 		}
 	}
 
@@ -186,16 +249,55 @@ func TestV2FlowUrlCoversEveryV1UrlKey(t *testing.T) {
 	}
 }
 
-// TestV2OnlyFlagPrimitiveCallsCountryCodeToFlag ensures no non-test .tsx file
-// renders raw regional-indicator glyphs without the shared <Flag> primitive
-// (which applies .fwmon-flag for Windows browsers).
+// v2NonTestCodeFiles returns every non-test `.ts` and `.tsx` file under `ui-v2/src`.
+func v2NonTestCodeFiles(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	err := filepath.Walk(v2Src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			if info.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := info.Name()
+		if strings.HasSuffix(name, ".d.ts") ||
+			strings.HasSuffix(name, ".test.ts") ||
+			strings.HasSuffix(name, ".test.tsx") {
+			return nil
+		}
+		if !strings.HasSuffix(name, ".ts") && !strings.HasSuffix(name, ".tsx") {
+			return nil
+		}
+		rel, err := filepath.Rel(v2Src, path)
+		if err != nil {
+			return err
+		}
+		out = append(out, rel)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk v2 non-test code files: %v", err)
+	}
+	if len(out) == 0 {
+		t.Fatal("no v2 non-test code files found")
+	}
+	return out
+}
+
+// TestV2OnlyFlagPrimitiveCallsCountryCodeToFlag ensures no non-test .ts or .tsx
+// file references countryCodeToFlag outside its definition in lib/utils.ts and
+// the shared <Flag> primitive in components/ui/flag.tsx (which applies .fwmon-flag
+// for Windows browsers).
 func TestV2OnlyFlagPrimitiveCallsCountryCodeToFlag(t *testing.T) {
 	flagPath := filepath.Join("components", "ui", "flag.tsx")
+	utilsPath := filepath.Join("lib", "utils.ts")
 	seenFlag := false
-	for _, rel := range v2SourceFiles(t) {
-		if strings.HasSuffix(rel, ".test.tsx") {
-			continue
-		}
+	seenUtils := false
+	for _, rel := range v2NonTestCodeFiles(t) {
 		src := stripComments(readV2(t, rel))
 		if rel == flagPath {
 			seenFlag = true
@@ -204,12 +306,22 @@ func TestV2OnlyFlagPrimitiveCallsCountryCodeToFlag(t *testing.T) {
 			}
 			continue
 		}
+		if rel == utilsPath {
+			seenUtils = true
+			if !strings.Contains(src, "export function countryCodeToFlag") {
+				t.Errorf("%s must define export function countryCodeToFlag", rel)
+			}
+			continue
+		}
 		if strings.Contains(src, "countryCodeToFlag") {
-			t.Errorf("%s calls countryCodeToFlag directly — use <Flag code={...} /> so .fwmon-flag is always applied", rel)
+			t.Errorf("%s references countryCodeToFlag directly — use <Flag code={...} /> so .fwmon-flag is always applied", rel)
 		}
 	}
 	if !seenFlag {
 		t.Fatalf("did not find %s during source scan", flagPath)
+	}
+	if !seenUtils {
+		t.Fatalf("did not find %s during source scan", utilsPath)
 	}
 }
 
