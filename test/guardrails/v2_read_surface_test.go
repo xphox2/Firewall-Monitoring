@@ -153,9 +153,9 @@ func TestV2TheFlowFiltersAreComplete(t *testing.T) {
 	}
 	// The export cap: the server's ceiling is 10,000 and the legacy console
 	// exported the whole thing. The console exported half.
-	page := readV2(t, "pages/FlowsWorkspace.tsx")
-	if !strings.Contains(page, "FLOW_EXPORT_LIMIT") {
-		t.Error("FlowsWorkspace.tsx does not use the shared export limit")
+	ui := readV2FlowsUI(t)
+	if !strings.Contains(ui, "FLOW_EXPORT_LIMIT") {
+		t.Error("Flows UI does not use the shared export limit")
 	}
 	if !strings.Contains(lib, "FLOW_EXPORT_LIMIT = 10000") {
 		t.Error("lib/flows.ts does not define FLOW_EXPORT_LIMIT as the server's 10,000 ceiling")
@@ -222,11 +222,13 @@ func TestV2ThereIsAManualRefresh(t *testing.T) {
 		"pages/EventsWorkspace.tsx",
 		"pages/SyslogWorkspace.tsx",
 		"pages/TrapsWorkspace.tsx",
-		"pages/FlowsWorkspace.tsx",
 	} {
 		src := readV2(t, path)
 		if !strings.Contains(src, "<RefreshButton") {
 			t.Errorf("%s has no manual refresh — the page polls, but an operator cannot ask for a fresh reading", path)
 		}
+	}
+	if !strings.Contains(readV2FlowsSurface(t), "<RefreshButton") {
+		t.Error("FlowsWorkspace surface has no manual refresh — an operator cannot ask for a fresh reading")
 	}
 }
