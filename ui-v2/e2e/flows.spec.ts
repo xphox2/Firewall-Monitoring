@@ -43,6 +43,8 @@ test.describe('v2 Flows parity', () => {
       'true',
     );
     await expect(dataRow(page, '198.51.100.25')).toBeVisible();
+    // Detections card is hidden when the unacknowledged list is empty.
+    await expect(page.getByTestId('flows-detections-card')).toHaveCount(0);
     // Plain /flows/stats is never called when the SSE stream succeeds.
     expect(plainStatsCalls).toBe(0);
     expect(streamQueries[0]).toContain('hours=24');
@@ -195,6 +197,24 @@ test.describe('v2 Flows parity', () => {
     await expect(srcInput).toHaveValue('10.0.0.');
     await expect(page.getByText(/Ignored by the server:.*source must be an IP or CIDR/)).toBeVisible();
     await expect(page.getByTestId('flows-active-chips')).toHaveCount(0);
+
+    // 6. Invalid partial in Dst port (syncedValue '') is cleared when drilling into a port-0 conversation.
+    const dportInput = page.getByLabel('Filter by destination port');
+    await dportInput.fill('99999');
+    await page.waitForTimeout(460);
+    await expect(dportInput).toHaveValue('99999');
+    await expect(page.getByText(/Ignored by the server:.*dst port must be 1–65535/)).toBeVisible();
+
+    await dataRow(page, '203.0.113.42').click();
+    await expect(page.getByRole('tab', { name: 'Flow Samples' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(page.url()).toContain('src=192.0.2.10');
+    expect(page.url()).toContain('dst=203.0.113.42');
+    expect(page.url()).not.toContain('dport=');
+    await expect(dportInput).toHaveValue('');
+    await expect(page.getByText(/dst port must be 1–65535/)).toHaveCount(0);
   });
 
   test('samples Load more, tab round-trips without re-sending on ready/cancelled/error, and Refresh recovery', async ({
@@ -202,24 +222,32 @@ test.describe('v2 Flows parity', () => {
   }) => {
     const sampleQueries: string[] = [];
     let mode: 'pages' | 'hold' | 'fail' = 'pages';
-    let heldSample = createDeferred<unknown>();
+    let heldSample = createDeferred<RawResponse>();
 
     await installStrictFlowsMocks(page, [
       {
         match: (u) => u.pathname === '/admin/api/flows',
-        onRequest: async (req) => {
+        raw: async (req) => {
           const url = new URL(req.url());
           sampleQueries.push(url.search);
           if (mode === 'hold') {
             return heldSample.promise;
           }
           if (mode === 'fail') {
-            throw new Error('500');
+            return {
+              status: 500,
+              contentType: 'application/json',
+              body: JSON.stringify({ success: false, error: 'samples query timed out' }),
+            };
           }
           const offset = Number(url.searchParams.get('offset') || '0');
-          return offset === 0 ? makePageOfSamples(1, 100) : makePageOfSamples(101, 25);
+          const rows = offset === 0 ? makePageOfSamples(1, 100) : makePageOfSamples(101, 25);
+          return {
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, data: rows }),
+          };
         },
-        status: 200,
       },
     ]);
 
@@ -239,7 +267,7 @@ test.describe('v2 Flows parity', () => {
 
     // Cancelled samples load on new filter -> Conversations -> Samples sends no new request and keeps notice.
     mode = 'hold';
-    heldSample = createDeferred<unknown>();
+    heldSample = createDeferred<RawResponse>();
     await page.getByRole('button', { name: '6h' }).click();
     await expect(page.getByTestId('flows-samples-loading')).toBeVisible();
     await page.getByTestId('flows-samples-loading').getByRole('button', { name: 'Cancel' }).click();
@@ -253,6 +281,24 @@ test.describe('v2 Flows parity', () => {
     await expect(
       page.getByTestId('flows-samples-cancelled').getByRole('button', { name: 'Retry' }),
     ).toBeVisible();
+
+    // Refresh recovers from cancelled samples state, and a subsequent Load more failure recovers on Refresh too.
+    mode = 'pages';
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    await expect.poll(() => sampleQueries.length).toBeGreaterThan(afterCancel);
+    await expect(page.getByTestId('flows-samples-cancelled')).toHaveCount(0);
+    await expect(page.getByText('100 loaded (recent samples only)')).toBeVisible();
+
+    mode = 'fail';
+    await page.getByRole('button', { name: 'Load more' }).click();
+    await expect(page.getByTestId('flows-samples-error')).toContainText('Could not load');
+    await expect(page.getByText('100 loaded (recent samples only)')).toBeVisible();
+    const afterLoadMoreFail = sampleQueries.length;
+
+    mode = 'pages';
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    await expect.poll(() => sampleQueries.length).toBeGreaterThan(afterLoadMoreFail);
+    await expect(page.getByTestId('flows-samples-error')).toHaveCount(0);
   });
 
   test('samples failure keeps notice across tab switch and reloads on Refresh; exports 10,000 CSV with -recent- filename', async ({
@@ -264,42 +310,31 @@ test.describe('v2 Flows parity', () => {
     await installStrictFlowsMocks(page, [
       {
         match: (u) => u.pathname === '/admin/api/flows',
-        onRequest: (req) => {
-          const search = new URL(req.url()).search;
-          sampleQueries.push(search);
-          if (search.includes('limit=10000')) {
-            return FLOW_SAMPLES_FIXTURE;
+        raw: (req) => {
+          const url = new URL(req.url());
+          sampleQueries.push(url.search);
+          if (url.searchParams.get('limit') === '10000') {
+            return {
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({ success: true, data: FLOW_SAMPLES_FIXTURE }),
+            };
           }
-          return shouldFailSamples ? { error: 'boom' } : FLOW_SAMPLES_FIXTURE;
+          if (shouldFailSamples) {
+            return {
+              status: 500,
+              contentType: 'application/json',
+              body: JSON.stringify({ success: false, error: 'database unavailable' }),
+            };
+          }
+          return {
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, data: FLOW_SAMPLES_FIXTURE }),
+          };
         },
-        status: undefined,
       },
     ]);
-
-    // Override with dynamic 500 when shouldFailSamples is true on non-export calls.
-    await page.route('**/admin/api/flows?*', async (route) => {
-      const url = new URL(route.request().url());
-      sampleQueries.push(url.search);
-      if (url.searchParams.get('limit') === '10000') {
-        return route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ success: true, data: FLOW_SAMPLES_FIXTURE }),
-        });
-      }
-      if (shouldFailSamples) {
-        return route.fulfill({
-          status: 500,
-          contentType: 'application/json',
-          body: JSON.stringify({ success: false, error: 'database unavailable' }),
-        });
-      }
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ success: true, data: FLOW_SAMPLES_FIXTURE }),
-      });
-    });
 
     await page.goto('/admin/v2/flows?tab=samples&src=10.0.0.5');
     await expect(page.getByTestId('flows-samples-error')).toContainText('Could not load');
@@ -331,6 +366,7 @@ test.describe('v2 Flows parity', () => {
     page,
   }) => {
     let streamMode: 'fallback' | 'ok' | 'fail' | 'hold' = 'fallback';
+    let streamCalls = 0;
     let heldStream = createDeferred<RawResponse>();
     let heldDetections = createDeferred<unknown>();
     let holdDetections = true;
@@ -340,6 +376,7 @@ test.describe('v2 Flows parity', () => {
       {
         match: (u) => u.pathname === '/admin/api/flows/stats/stream',
         raw: async () => {
+          streamCalls += 1;
           if (streamMode === 'fallback') {
             return { status: 502, contentType: 'text/plain', body: 'bad gateway' };
           }
@@ -392,7 +429,7 @@ test.describe('v2 Flows parity', () => {
     await page.getByTestId('flows-stats-cancelled').getByRole('button', { name: 'Retry' }).click();
     await expect(page.getByText('14,250')).toBeVisible();
 
-    // 3. Slow filter change -> Cancel keeps previous figures (NOT '--'), then Refresh clears cancelled notice.
+    // 3a. Slow filter change -> Cancel button keeps previous figures (NOT '--'), then Refresh clears cancelled notice.
     streamMode = 'hold';
     heldStream = createDeferred<RawResponse>();
     await page.getByRole('button', { name: '6h' }).click();
@@ -401,18 +438,57 @@ test.describe('v2 Flows parity', () => {
     await expect(page.getByTestId('flows-stats-cancelled')).toContainText(
       'Cancelled — showing the previous figures',
     );
-    // Previous figures ('14,250') remain shown!
     await expect(page.getByText('14,250')).toBeVisible();
 
     // Refresh clears the cancelled notice and loads fresh figures.
+    const callsBeforeRefresh = streamCalls;
     streamMode = 'ok';
     await page.getByRole('button', { name: 'Refresh' }).click();
+    await expect.poll(() => streamCalls).toBeGreaterThan(callsBeforeRefresh);
     await expect(page.getByTestId('flows-stats-cancelled')).toHaveCount(0);
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
     await expect(page.getByText('14,250')).toBeVisible();
 
-    // 4. ok -> failed -> new filter shows NO stale figures from two filters ago.
+    // 3b. Escape during a reload with previous figures also keeps previous figures (never '--').
+    streamMode = 'hold';
+    heldStream = createDeferred<RawResponse>();
+    await page.getByRole('button', { name: '1h' }).click();
+    await expect(page.getByTestId('long-op-status')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('flows-stats-cancelled')).toContainText(
+      'Cancelled — showing the previous figures',
+    );
+    await expect(page.getByText('14,250')).toBeVisible();
+
+    const callsBeforeEscRetry = streamCalls;
+    streamMode = 'ok';
+    await page.getByTestId('flows-stats-cancelled').getByRole('button', { name: 'Retry' }).click();
+    await expect.poll(() => streamCalls).toBeGreaterThan(callsBeforeEscRetry);
+    await expect(page.getByTestId('flows-stats-cancelled')).toHaveCount(0);
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+    await expect(page.getByText('14,250')).toBeVisible();
+
+    // 4a. SSE `fail` event shows error + Retry; clicking Retry sends a new request and recovers figures.
+    const callsBeforeFail = streamCalls;
     streamMode = 'fail';
     await page.getByRole('button', { name: '12h' }).click();
+    await expect.poll(() => streamCalls).toBeGreaterThan(callsBeforeFail);
+    await expect(page.getByTestId('flows-stats-error')).toContainText(
+      'Another long Flows report is running',
+    );
+    await expect(page.getByText('14,250')).toHaveCount(0);
+
+    const callsBeforeFailRetry = streamCalls;
+    streamMode = 'ok';
+    await page.getByTestId('flows-stats-error').getByRole('button', { name: 'Retry' }).click();
+    await expect.poll(() => streamCalls).toBeGreaterThan(callsBeforeFailRetry);
+    await expect(page.getByTestId('flows-stats-error')).toHaveCount(0);
+    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+    await expect(page.getByText('14,250')).toBeVisible();
+
+    // 4b. ok -> failed -> new filter shows NO stale figures from two filters ago.
+    streamMode = 'fail';
+    await page.getByRole('button', { name: '30d' }).click();
     await expect(page.getByTestId('flows-stats-error')).toContainText(
       'Another long Flows report is running',
     );

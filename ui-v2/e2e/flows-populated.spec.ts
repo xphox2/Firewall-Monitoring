@@ -76,9 +76,7 @@ for (const theme of ['dark', 'light'] as const) {
     const heldStream = createDeferred<RawResponse>();
 
     await page.addInitScript((initialTheme: string) => {
-      localStorage.setItem('fwmon-v2-theme', initialTheme);
-      localStorage.setItem('theme', initialTheme);
-      document.documentElement.setAttribute('data-theme', initialTheme);
+      localStorage.setItem('fwmon-theme', initialTheme);
     }, theme);
 
     await installStrictFlowsMocks(page, [
@@ -118,14 +116,40 @@ for (const theme of ['dark', 'light'] as const) {
     await page.goto(
       '/admin/v2/flows?src=2001%3Adb8%3A%3Aabcd%3A1234&country=DE&category=4&source=0',
     );
-    await page.evaluate((t: string) => {
-      document.documentElement.setAttribute('data-theme', t);
-    }, theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 
     await expect(page.getByText('14,250')).toBeVisible();
     await expect(page.locator('.fwmon-flag').first()).toBeVisible();
     await ensureFilterRowVisible(page);
     await page.waitForTimeout(200);
+
+    // Long ASN organisation names are truncated with ellipsis rather than overflowing.
+    const viewportWidth = page.viewportSize()?.width ?? 1440;
+    const topAsnClipped = await page
+      .locator('button span.truncate.font-sans', {
+        hasText: 'Example Global Telecommunications',
+      })
+      .evaluate((el) => ({
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+      }));
+    expect(topAsnClipped.clientWidth).toBeGreaterThan(0);
+    expect(topAsnClipped.scrollWidth).toBeGreaterThan(topAsnClipped.clientWidth);
+
+    if (viewportWidth < 768 || viewportWidth >= 1280) {
+      const chipOrgClipped = await page
+        .getByTestId('flows-data-card')
+        .locator('.fwmon-asn:visible', { hasText: 'AS64512' })
+        .first()
+        .locator('span.truncate')
+        .evaluate((el) => ({
+          clientWidth: el.clientWidth,
+          scrollWidth: el.scrollWidth,
+        }));
+      expect(chipOrgClipped.clientWidth).toBeGreaterThan(0);
+      expect(chipOrgClipped.clientWidth).toBeLessThanOrEqual(viewportWidth >= 1280 ? 160 : 192);
+      expect(chipOrgClipped.scrollWidth).toBeGreaterThan(chipOrgClipped.clientWidth);
+    }
 
     // 1. Conversations view + open mobile Filters panel + active row + chips
     await assertAccessibleAndNoOverflow(page, `${theme}: conversations + filters`);

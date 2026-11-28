@@ -141,6 +141,15 @@ export const FLOW_STATS_FIXTURE = {
       bytes: 4_194_304,
       packets: 6100,
     },
+    {
+      src_addr: '192.0.2.10',
+      dst_addr: '203.0.113.42',
+      src_port: 0,
+      dst_port: 0,
+      protocol: 'ICMP',
+      bytes: 1_048_576,
+      packets: 800,
+    },
   ],
 };
 
