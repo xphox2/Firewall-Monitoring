@@ -201,6 +201,54 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.getByText('100 loaded (recent samples only)')).toBeVisible();
     await assertAccessibleAndNoOverflow(page, `${theme}: samples tab`);
 
+    // At 1440px (and 1280px), the 11-column Flow Samples table fits the card with no horizontal
+    // scroll and the last (Rate) cell's right edge inside the data card, even on dual-IPv6 rows.
+    if (viewportWidth >= 1440) {
+      for (const checkWidth of [1440, 1280] as const) {
+        if (checkWidth !== 1440) {
+          await page.setViewportSize({ width: checkWidth, height: 900 });
+        }
+        const samplesGeometry = await page.getByTestId('flows-data-card').evaluate((card) => {
+          const cardRect = card.getBoundingClientRect();
+          const scroller = card.querySelector<HTMLElement>('.overflow-x-auto');
+          const rows = Array.from(card.querySelectorAll('tbody tr'));
+          const ipv6Row = rows.find((tr) => tr.textContent?.includes('2001:db8:85a3'));
+          if (!ipv6Row || !scroller) {
+            return null;
+          }
+          const cells = Array.from(ipv6Row.querySelectorAll('td'));
+          const bytesSpan = cells[8]?.querySelector('span');
+          const rateCell = cells[10];
+          const rateSpan = rateCell?.querySelector('span');
+          const rateRect = rateCell?.getBoundingClientRect();
+          return {
+            cardRight: Math.round(cardRect.right),
+            scrollerClientWidth: scroller.clientWidth,
+            scrollerScrollWidth: scroller.scrollWidth,
+            bytesText: bytesSpan?.textContent ?? '',
+            bytesLineCount: bytesSpan ? bytesSpan.getClientRects().length : 0,
+            rateText: rateSpan?.textContent ?? '',
+            rateRight: rateRect ? Math.round(rateRect.right) : 99999,
+            rateClipped: rateSpan ? rateSpan.scrollWidth > rateSpan.clientWidth + 1 : true,
+          };
+        });
+        expect(samplesGeometry, `${theme} samples @ ${checkWidth}px`).not.toBeNull();
+        expect(samplesGeometry!.bytesText).toBe('37.5 MiB');
+        expect(samplesGeometry!.bytesLineCount).toBe(1);
+        expect(samplesGeometry!.rateText).toBe('1:1024');
+        expect(
+          samplesGeometry!.scrollerScrollWidth,
+          `${theme} samples scroller @ ${checkWidth}px`,
+        ).toBeLessThanOrEqual(samplesGeometry!.scrollerClientWidth);
+        expect(
+          samplesGeometry!.rateRight,
+          `${theme} samples Rate right edge @ ${checkWidth}px`,
+        ).toBeLessThanOrEqual(samplesGeometry!.cardRight);
+        expect(samplesGeometry!.rateClipped).toBe(false);
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
+
     // 3. Held loading panel (LongOpStatus visible over dimmed figures)
     holdStats = true;
     await page.getByRole('button', { name: '7d' }).click();

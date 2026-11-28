@@ -57,8 +57,8 @@ export function FlowSamples({
         accessorKey: 'timestamp',
         header: 'Time',
         meta: {
-          headerClassName: 'w-px',
-          cellClassName: 'w-px whitespace-nowrap',
+          headerClassName: 'w-px px-2',
+          cellClassName: 'w-px px-2 whitespace-nowrap',
         },
         cell: ({ row }) => (
           <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
@@ -69,6 +69,10 @@ export function FlowSamples({
       {
         id: 'src',
         header: 'Src IP:Port',
+        meta: {
+          headerClassName: 'px-2 lg:w-1/2',
+          cellClassName: 'px-2 lg:w-1/2 lg:max-w-0 lg:overflow-hidden',
+        },
         cell: ({ row }) => {
           const f = row.original;
           return (
@@ -79,8 +83,8 @@ export function FlowSamples({
               asn={f.src_asn}
               asnOrg={f.src_asn_org}
               geo={lookupGeoEntry(geoMap, f.src_addr)}
-              showAsnOrg="xl"
-              className="min-w-0"
+              showAsnOrg="2xl"
+              className="w-full min-w-0"
             />
           );
         },
@@ -89,8 +93,8 @@ export function FlowSamples({
         id: 'arrow',
         header: '',
         meta: {
-          headerClassName: 'w-px px-1.5',
-          cellClassName: 'w-px px-1.5 whitespace-nowrap',
+          headerClassName: 'w-px px-1',
+          cellClassName: 'w-px px-1 whitespace-nowrap',
         },
         cell: () => (
           <span className="font-mono text-text-faint whitespace-nowrap" aria-hidden="true">
@@ -101,6 +105,10 @@ export function FlowSamples({
       {
         id: 'dst',
         header: 'Dst IP:Port',
+        meta: {
+          headerClassName: 'px-2 lg:w-1/2',
+          cellClassName: 'px-2 lg:w-1/2 lg:max-w-0 lg:overflow-hidden',
+        },
         cell: ({ row }) => {
           const f = row.original;
           return (
@@ -111,8 +119,8 @@ export function FlowSamples({
               asn={f.dst_asn}
               asnOrg={f.dst_asn_org}
               geo={lookupGeoEntry(geoMap, f.dst_addr)}
-              showAsnOrg="xl"
-              className="min-w-0"
+              showAsnOrg="2xl"
+              className="w-full min-w-0"
             />
           );
         },
@@ -121,8 +129,8 @@ export function FlowSamples({
         id: 'protocol',
         header: 'Protocol',
         meta: {
-          headerClassName: 'w-px',
-          cellClassName: 'w-px whitespace-nowrap',
+          headerClassName: 'w-px px-2',
+          cellClassName: 'w-px px-2 whitespace-nowrap',
         },
         cell: ({ row }) => (
           <span className="font-mono text-xs text-text-dim whitespace-nowrap">
@@ -134,8 +142,8 @@ export function FlowSamples({
         id: 'service',
         header: 'Service',
         meta: {
-          headerClassName: 'w-px',
-          cellClassName: 'w-px whitespace-nowrap',
+          headerClassName: 'w-px px-2',
+          cellClassName: 'w-px px-2 whitespace-nowrap',
         },
         cell: ({ row }) => (
           <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
@@ -147,8 +155,8 @@ export function FlowSamples({
         id: 'source',
         header: 'Source',
         meta: {
-          headerClassName: 'w-px',
-          cellClassName: 'w-px whitespace-nowrap',
+          headerClassName: 'w-px px-2',
+          cellClassName: 'w-px px-2 whitespace-nowrap',
         },
         cell: ({ row }) => (
           <span className="text-xs text-text-dim whitespace-nowrap">
@@ -160,8 +168,8 @@ export function FlowSamples({
         id: 'event',
         header: 'Event',
         meta: {
-          headerClassName: 'w-px',
-          cellClassName: 'w-px whitespace-nowrap',
+          headerClassName: 'w-px px-2',
+          cellClassName: 'w-px px-2 whitespace-nowrap',
         },
         cell: ({ row }) => {
           const ev = row.original.firewall_event;
@@ -176,8 +184,8 @@ export function FlowSamples({
         accessorKey: 'bytes',
         header: 'Bytes',
         meta: {
-          headerClassName: 'w-px',
-          cellClassName: 'w-px whitespace-nowrap',
+          headerClassName: 'w-px px-2',
+          cellClassName: 'w-px px-2 whitespace-nowrap',
         },
         cell: ({ row }) => (
           <span className="font-mono text-xs text-text whitespace-nowrap tabular-nums">
@@ -189,8 +197,8 @@ export function FlowSamples({
         accessorKey: 'packets',
         header: 'Packets',
         meta: {
-          headerClassName: 'w-px',
-          cellClassName: 'w-px whitespace-nowrap',
+          headerClassName: 'w-px px-2',
+          cellClassName: 'w-px px-2 whitespace-nowrap',
         },
         cell: ({ row }) => (
           <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
@@ -202,8 +210,8 @@ export function FlowSamples({
         id: 'rate',
         header: 'Rate',
         meta: {
-          headerClassName: 'w-px',
-          cellClassName: 'w-px whitespace-nowrap',
+          headerClassName: 'w-px px-2',
+          cellClassName: 'w-px px-2 whitespace-nowrap',
         },
         cell: ({ row }) => (
           <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">

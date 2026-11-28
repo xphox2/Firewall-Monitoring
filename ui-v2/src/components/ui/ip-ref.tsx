@@ -2,7 +2,7 @@ import type { GeoInfo } from '@/lib/geo';
 import { cn } from '@/lib/utils';
 import { Flag } from './flag';
 
-export type AsnOrgVisibility = 'sr-only' | 'always' | 'xl';
+export type AsnOrgVisibility = 'sr-only' | 'always' | 'xl' | '2xl';
 
 export interface AsnChipProps {
   asn: number | string | null | undefined;
@@ -60,6 +60,13 @@ export function AsnChip({
           <span className="sr-only xl:not-sr-only xl:ml-1 xl:inline-flex xl:min-w-0">
             {' '}
             <span className="min-w-0 max-w-24 truncate text-text-faint 2xl:max-w-40">
+              · {cleanOrg}
+            </span>
+          </span>
+        ) : showOrg === '2xl' ? (
+          <span className="sr-only 2xl:not-sr-only 2xl:ml-1 2xl:inline-flex 2xl:min-w-0">
+            {' '}
+            <span className="min-w-0 max-w-36 truncate text-text-faint">
               · {cleanOrg}
             </span>
           </span>
@@ -132,9 +139,11 @@ export function IpRef({
             'ml-1.5',
             showAsnOrg === 'xl'
               ? 'shrink-0 xl:min-w-14 xl:shrink-[99]'
-              : showAsnOrg === 'always'
-                ? 'min-w-14 shrink-[99]'
-                : 'shrink-0',
+              : showAsnOrg === '2xl'
+                ? 'shrink-0 2xl:min-w-14 2xl:shrink-[99]'
+                : showAsnOrg === 'always'
+                  ? 'min-w-14 shrink-[99]'
+                  : 'shrink-0',
           )}
         />
       ) : null}
