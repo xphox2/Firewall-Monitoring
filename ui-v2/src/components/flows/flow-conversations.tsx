@@ -37,19 +37,28 @@ export function FlowConversations({
       {
         id: 'source',
         header: 'Source',
+        meta: {
+          headerClassName: 'md:w-1/2',
+          cellClassName: 'md:w-1/2 md:max-w-0',
+        },
         cell: ({ row }) => (
           <IpRef
             ip={row.original.src_addr}
             geo={lookupGeoEntry(geoMap, row.original.src_addr)}
             showAsnOrg="xl"
+            className="w-full min-w-0"
           />
         ),
       },
       {
         id: 'arrow',
         header: '',
+        meta: {
+          headerClassName: 'w-px px-1.5',
+          cellClassName: 'w-px px-1.5 whitespace-nowrap',
+        },
         cell: () => (
-          <span className="font-mono text-text-faint" aria-hidden="true">
+          <span className="font-mono text-text-faint whitespace-nowrap" aria-hidden="true">
             →
           </span>
         ),
@@ -57,20 +66,29 @@ export function FlowConversations({
       {
         id: 'destination',
         header: 'Destination',
+        meta: {
+          headerClassName: 'md:w-1/2',
+          cellClassName: 'md:w-1/2 md:max-w-0',
+        },
         cell: ({ row }) => (
           <IpRef
             ip={row.original.dst_addr}
             port={row.original.dst_port}
             geo={lookupGeoEntry(geoMap, row.original.dst_addr)}
             showAsnOrg="xl"
+            className="w-full min-w-0"
           />
         ),
       },
       {
         id: 'protocol',
         header: 'Protocol',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim">
+          <span className="font-mono text-xs text-text-dim whitespace-nowrap">
             {protocolName(row.original.protocol) || '—'}
           </span>
         ),
@@ -78,8 +96,12 @@ export function FlowConversations({
       {
         accessorKey: 'bytes',
         header: 'Bytes',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text tabular-nums">
+          <span className="font-mono text-xs text-text whitespace-nowrap tabular-nums">
             {formatBytes(row.original.bytes ?? 0)}
           </span>
         ),
@@ -87,8 +109,12 @@ export function FlowConversations({
       {
         accessorKey: 'packets',
         header: 'Packets',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim tabular-nums">
+          <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
             {formatNumber(row.original.packets ?? 0)}
           </span>
         ),
@@ -96,10 +122,14 @@ export function FlowConversations({
       {
         id: 'pct',
         header: '%',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => {
           const pct = ((row.original.bytes ?? 0) / denom) * 100;
           return (
-            <span className="font-mono text-xs text-text-dim tabular-nums">
+            <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
               {pct.toFixed(1)}%
             </span>
           );

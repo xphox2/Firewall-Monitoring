@@ -49,8 +49,14 @@ export const GEO_LOOKUP_FIXTURE: Record<
   '2001:db8::abcd:1234': {
     country: 'CA',
     asn: 64514,
-    asn_org: 'Example IPv6 Backbone Corp.',
+    asn_org: 'Example International IPv6 Backbone and Routing Holdings Corporation',
     asn_prefix: '2001:db8::/32',
+  },
+  '198.51.100.77': {
+    country: 'NL',
+    asn: 64515,
+    asn_org: 'Example European Cloud Interconnect and Content Delivery Network B.V.',
+    asn_prefix: '198.51.100.0/24',
   },
   '8.8.8.8': {
     country: 'US',
@@ -134,12 +140,12 @@ export const FLOW_STATS_FIXTURE = {
     },
     {
       src_addr: '2001:db8::abcd:1234',
-      dst_addr: '8.8.8.8',
+      dst_addr: '198.51.100.77',
       src_port: 54111,
-      dst_port: 53,
-      protocol: 'UDP',
-      bytes: 4_194_304,
-      packets: 6100,
+      dst_port: 8443,
+      protocol: 'TCP',
+      bytes: 39_321_600,
+      packets: 128_450,
     },
     {
       src_addr: '192.0.2.10',

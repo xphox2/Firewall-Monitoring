@@ -57,9 +57,9 @@ export function AsnChip({
         showOrg === 'always' ? (
           <span className="ml-1 min-w-0 max-w-48 truncate text-text-faint">· {cleanOrg}</span>
         ) : showOrg === 'xl' ? (
-          <span className="sr-only xl:not-sr-only">
+          <span className="sr-only xl:not-sr-only xl:ml-1 xl:inline-flex xl:min-w-0">
             {' '}
-            <span className="ml-1 inline-block max-w-40 truncate align-bottom text-text-faint">
+            <span className="min-w-0 max-w-24 truncate text-text-faint 2xl:max-w-40">
               · {cleanOrg}
             </span>
           </span>
@@ -128,7 +128,14 @@ export function IpRef({
           org={effectiveOrg}
           prefix={effectivePrefix}
           showOrg={showAsnOrg}
-          className="ml-1.5 shrink-0"
+          className={cn(
+            'ml-1.5',
+            showAsnOrg === 'xl'
+              ? 'shrink-0 xl:min-w-14 xl:shrink-[99]'
+              : showAsnOrg === 'always'
+                ? 'min-w-14 shrink-[99]'
+                : 'shrink-0',
+          )}
         />
       ) : null}
     </span>

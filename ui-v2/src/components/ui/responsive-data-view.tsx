@@ -131,6 +131,11 @@ export function columnHiddenClass(meta: unknown): string | undefined {
   return undefined;
 }
 
+function columnPartClass(meta: unknown, part: 'header' | 'cell'): string | undefined {
+  const m = meta as { headerClassName?: string; cellClassName?: string } | undefined;
+  return part === 'header' ? m?.headerClassName : m?.cellClassName;
+}
+
 export function ResponsiveDataView<TData>({
   data,
   columns,
@@ -369,6 +374,7 @@ export function ResponsiveDataView<TData>({
                           'px-3.5 py-2.5 select-none whitespace-nowrap',
                           canSort && 'hover:text-text',
                           hidden,
+                          columnPartClass(header.column.columnDef.meta, 'header'),
                         )}
                       >
                         <div className="inline-flex items-center gap-1">
@@ -468,6 +474,7 @@ export function ResponsiveDataView<TData>({
                               // shown under a hidden header shifts every
                               // later column under the wrong heading.
                               columnHiddenClass(cell.column.columnDef.meta),
+                              columnPartClass(cell.column.columnDef.meta, 'cell'),
                             )}
                           >
                             {flexRender(cell.column.columnDef.cell, cell.getContext())}

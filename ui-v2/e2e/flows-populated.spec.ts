@@ -86,6 +86,7 @@ for (const theme of ['dark', 'light'] as const) {
           if (holdStats) return heldStream.promise;
           return sseResult({
             ...FLOW_STATS_FIXTURE,
+            total_bytes: 39_321_600,
             degraded: true,
             degraded_blocks: ['top_conversations'],
           });
@@ -147,8 +148,49 @@ for (const theme of ['dark', 'light'] as const) {
           scrollWidth: el.scrollWidth,
         }));
       expect(chipOrgClipped.clientWidth).toBeGreaterThan(0);
-      expect(chipOrgClipped.clientWidth).toBeLessThanOrEqual(viewportWidth >= 1280 ? 160 : 192);
+      expect(chipOrgClipped.clientWidth).toBeLessThanOrEqual(
+        viewportWidth >= 1536 ? 160 : viewportWidth >= 1280 ? 96 : 192,
+      );
       expect(chipOrgClipped.scrollWidth).toBeGreaterThan(chipOrgClipped.clientWidth);
+    }
+
+    // At 1440px, Top Conversations fits the card without horizontal scroll:
+    // Bytes ('37.5 MiB') stays on one line and the last (%) cell ('100.0%') sits inside the card.
+    if (viewportWidth >= 1440) {
+      const convGeometry = await page.getByTestId('flows-data-card').evaluate((card) => {
+        const cardRect = card.getBoundingClientRect();
+        const scroller = card.querySelector<HTMLElement>('.overflow-x-auto');
+        const rows = Array.from(card.querySelectorAll('tbody tr'));
+        const dualLongRow = rows.find((tr) => tr.textContent?.includes('198.51.100.77'));
+        if (!dualLongRow || !scroller) {
+          return null;
+        }
+        const cells = Array.from(dualLongRow.querySelectorAll('td'));
+        const bytesCell = cells[4];
+        const pctCell = cells[6];
+        const bytesSpan = bytesCell?.querySelector('span');
+        const pctSpan = pctCell?.querySelector('span');
+        const pctRect = pctCell?.getBoundingClientRect();
+        return {
+          cardRight: Math.round(cardRect.right),
+          scrollerClientWidth: scroller.clientWidth,
+          scrollerScrollWidth: scroller.scrollWidth,
+          bytesText: bytesSpan?.textContent ?? '',
+          bytesLineCount: bytesSpan ? bytesSpan.getClientRects().length : 0,
+          pctText: pctSpan?.textContent ?? '',
+          pctRight: pctRect ? Math.round(pctRect.right) : 99999,
+          pctClipped: pctSpan ? pctSpan.scrollWidth > pctSpan.clientWidth + 1 : true,
+        };
+      });
+      expect(convGeometry).not.toBeNull();
+      expect(convGeometry!.bytesText).toBe('37.5 MiB');
+      expect(convGeometry!.bytesLineCount).toBe(1);
+      expect(convGeometry!.pctText).toBe('100.0%');
+      expect(convGeometry!.pctRight).toBeLessThanOrEqual(convGeometry!.cardRight);
+      expect(convGeometry!.pctClipped).toBe(false);
+      expect(convGeometry!.scrollerScrollWidth).toBeLessThanOrEqual(
+        convGeometry!.scrollerClientWidth,
+      );
     }
 
     // 1. Conversations view + open mobile Filters panel + active row + chips

@@ -56,6 +56,10 @@ export function FlowSamples({
       {
         accessorKey: 'timestamp',
         header: 'Time',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
           <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
             {formatShortDateTime(row.original.timestamp)}
@@ -76,6 +80,7 @@ export function FlowSamples({
               asnOrg={f.src_asn_org}
               geo={lookupGeoEntry(geoMap, f.src_addr)}
               showAsnOrg="xl"
+              className="min-w-0"
             />
           );
         },
@@ -83,8 +88,12 @@ export function FlowSamples({
       {
         id: 'arrow',
         header: '',
+        meta: {
+          headerClassName: 'w-px px-1.5',
+          cellClassName: 'w-px px-1.5 whitespace-nowrap',
+        },
         cell: () => (
-          <span className="font-mono text-text-faint" aria-hidden="true">
+          <span className="font-mono text-text-faint whitespace-nowrap" aria-hidden="true">
             →
           </span>
         ),
@@ -103,6 +112,7 @@ export function FlowSamples({
               asnOrg={f.dst_asn_org}
               geo={lookupGeoEntry(geoMap, f.dst_addr)}
               showAsnOrg="xl"
+              className="min-w-0"
             />
           );
         },
@@ -110,8 +120,12 @@ export function FlowSamples({
       {
         id: 'protocol',
         header: 'Protocol',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim">
+          <span className="font-mono text-xs text-text-dim whitespace-nowrap">
             {protocolName(row.original.protocol) || '—'}
           </span>
         ),
@@ -119,8 +133,12 @@ export function FlowSamples({
       {
         id: 'service',
         header: 'Service',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim tabular-nums">
+          <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
             {row.original.service_port ? String(row.original.service_port) : '—'}
           </span>
         ),
@@ -128,6 +146,10 @@ export function FlowSamples({
       {
         id: 'source',
         header: 'Source',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
           <span className="text-xs text-text-dim whitespace-nowrap">
             {sourceLabel(row.original.flow_source ?? 0) || '—'}
@@ -137,6 +159,10 @@ export function FlowSamples({
       {
         id: 'event',
         header: 'Event',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => {
           const ev = row.original.firewall_event;
           return (
@@ -149,8 +175,12 @@ export function FlowSamples({
       {
         accessorKey: 'bytes',
         header: 'Bytes',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text tabular-nums">
+          <span className="font-mono text-xs text-text whitespace-nowrap tabular-nums">
             {formatBytes(row.original.bytes ?? 0)}
           </span>
         ),
@@ -158,8 +188,12 @@ export function FlowSamples({
       {
         accessorKey: 'packets',
         header: 'Packets',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim tabular-nums">
+          <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
             {formatNumber(row.original.packets ?? 0)}
           </span>
         ),
@@ -167,8 +201,12 @@ export function FlowSamples({
       {
         id: 'rate',
         header: 'Rate',
+        meta: {
+          headerClassName: 'w-px',
+          cellClassName: 'w-px whitespace-nowrap',
+        },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim tabular-nums">
+          <span className="font-mono text-xs text-text-dim whitespace-nowrap tabular-nums">
             {row.original.sampling_rate ? `1:${row.original.sampling_rate}` : '—'}
           </span>
         ),
