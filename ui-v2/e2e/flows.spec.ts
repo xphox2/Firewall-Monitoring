@@ -152,10 +152,19 @@ test.describe('v2 Flows parity', () => {
     expect(streamQueries.at(-1)).not.toContain('src_addr=');
   });
 
-  test('preserves typing across 400ms debounce, merges cross-key clicks, lets same-key row win, honours Clear within 400ms, and retains invalid partials with hint', async ({
+  test('preserves typing across 400ms debounce, merges cross-key clicks, lets same-key row win, honours Clear within 400ms, retains invalid partials with hint, and sends dst_port=0', async ({
     page,
   }) => {
-    await installStrictFlowsMocks(page);
+    const streamQueries: string[] = [];
+    await installStrictFlowsMocks(page, [
+      {
+        match: (u) => u.pathname === '/admin/api/flows/stats/stream',
+        raw: (req) => {
+          streamQueries.push(new URL(req.url()).search);
+          return sseResult(FLOW_STATS_FIXTURE);
+        },
+      },
+    ]);
     await page.goto('/admin/v2/flows');
     await ensureFilterRowVisible(page);
 
@@ -203,7 +212,7 @@ test.describe('v2 Flows parity', () => {
     await dportInput.fill('99999');
     await page.waitForTimeout(460);
     await expect(dportInput).toHaveValue('99999');
-    await expect(page.getByText(/Ignored by the server:.*dst port must be 1–65535/)).toBeVisible();
+    await expect(page.getByText(/Ignored by the server:.*dst port must be 0–65535/)).toBeVisible();
 
     await dataRow(page, '203.0.113.42').click();
     await expect(page.getByRole('tab', { name: 'Flow Samples' })).toHaveAttribute(
@@ -214,7 +223,16 @@ test.describe('v2 Flows parity', () => {
     expect(page.url()).toContain('dst=203.0.113.42');
     expect(page.url()).not.toContain('dport=');
     await expect(dportInput).toHaveValue('');
-    await expect(page.getByText(/dst port must be 1–65535/)).toHaveCount(0);
+    await expect(page.getByText(/dst port must be 0–65535/)).toHaveCount(0);
+
+    // 7. Typing 0 into Dst port is accepted, renders a dport:0 chip, and sends dst_port=0.
+    await ensureFilterRowVisible(page);
+    await dportInput.fill('0');
+    await dportInput.press('Enter');
+    await expect.poll(() => page.url()).toContain('dport=0');
+    await expect(page.getByTestId('flows-active-chips')).toContainText('dport:');
+    await expect(page.getByTestId('flows-active-chips')).toContainText('0');
+    await expect.poll(() => streamQueries.at(-1) ?? '').toContain('dst_port=0');
   });
 
   test('samples Load more, tab round-trips without re-sending on ready/cancelled/error, and Refresh recovery', async ({
@@ -371,6 +389,7 @@ test.describe('v2 Flows parity', () => {
     let heldDetections = createDeferred<unknown>();
     let holdDetections = true;
     const detectionUrls: string[] = [];
+    const drawerSampleUrls: string[] = [];
 
     await installStrictFlowsMocks(page, [
       {
@@ -399,6 +418,13 @@ test.describe('v2 Flows parity', () => {
           return FLOW_DETECTIONS_FIXTURE;
         },
       },
+      {
+        match: (u) => u.pathname === '/admin/api/flows',
+        onRequest: (req) => {
+          drawerSampleUrls.push(new URL(req.url()).search);
+          return FLOW_SAMPLES_FIXTURE;
+        },
+      },
     ]);
 
     // 1. Esc during first load: hold stats AND detections; press Escape; stats cancels, detections is NOT aborted and card appears!
@@ -418,10 +444,14 @@ test.describe('v2 Flows parity', () => {
     expect(detectionUrls[0]).toContain('unacked=true');
     expect(detectionUrls[0]).toContain('hours=24');
 
-    // Open detection drawer via Show button.
+    // Open detection drawer via Show button -> sampled-flows request includes protocol=6.
     await page.getByTestId('flows-detections-card').getByRole('button', { name: 'Show' }).click();
     await expect(page.getByRole('dialog')).toContainText('Detection Details');
     await expect(page.getByRole('button', { name: 'Acknowledge & dismiss' })).toBeVisible();
+    await expect.poll(() => drawerSampleUrls.at(-1) ?? '').toContain('protocol=6');
+    expect(drawerSampleUrls.at(-1)).toContain('src_addr=192.0.2.10');
+    expect(drawerSampleUrls.at(-1)).toContain('dst_addr=10.0.0.5');
+    expect(drawerSampleUrls.at(-1)).toContain('dst_port=445');
     await page.getByRole('button', { name: 'Close drawer' }).click();
 
     // 2. Fallback to plain /flows/stats on stream transport error before first event.
@@ -512,7 +542,17 @@ test.describe('v2 Flows parity', () => {
 
     const over = page.locator('.u-over').first();
     await expect(over).toBeVisible();
+    // Combined has 1 line series + 1 bar series: only the line series mounts a `.u-cursor-pt` hover dot.
+    await expect(over.locator('.u-cursor-pt')).toHaveCount(1);
     await over.hover();
     await expect(page.getByTestId('chart-hover-readout')).toBeVisible();
+    const ptTransform = await over
+      .locator('.u-cursor-pt')
+      .evaluate((el) => (el as HTMLElement).style.transform);
+    expect(ptTransform).not.toContain('-10px');
+
+    // Transfer mode (bars only) mounts zero `.u-cursor-pt` hover dots.
+    await page.getByRole('button', { name: 'Transfer' }).click();
+    await expect(page.locator('.u-over .u-cursor-pt')).toHaveCount(0);
   });
 });
