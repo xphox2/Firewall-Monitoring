@@ -13,6 +13,12 @@ export interface RefreshButtonProps {
    * "refresh" expects all of them to be re-fetched — not just the list.
    */
   queryKeys: string[][];
+  /**
+   * Optional synchronous hook invoked BEFORE awaiting `invalidateQueries` so
+   * non-react-query stores (such as the Flows samples state machine and GeoIP
+   * failure cooldown) start immediately instead of waiting on a long stream.
+   */
+  onRefresh?: () => void;
   label?: string;
   className?: string;
 }
@@ -27,6 +33,7 @@ export interface RefreshButtonProps {
  */
 export function RefreshButton({
   queryKeys,
+  onRefresh,
   label = 'Refresh',
   className,
 }: RefreshButtonProps) {
@@ -37,6 +44,7 @@ export function RefreshButton({
     if (pending) return;
     setPending(true);
     try {
+      onRefresh?.();
       await Promise.all(
         queryKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
       );
