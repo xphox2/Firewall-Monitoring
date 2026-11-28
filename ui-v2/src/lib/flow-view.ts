@@ -34,6 +34,10 @@ export interface FlowEntityLookups {
   probes?: Array<{ id: number; name: string }>;
 }
 
+function lookupOwn<T>(dict: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(dict, key) ? dict[key] : undefined;
+}
+
 const CATEGORY_IDS_BY_LABEL: Record<string, string> = Object.fromEntries(
   APP_CATEGORY_OPTIONS.map((c) => [c.label, c.value]),
 );
@@ -57,7 +61,8 @@ export function protocolName(p: number | string | null | undefined): string {
 export function protocolNumber(name: string | number | null | undefined): string {
   if (name == null || name === '') return '';
   const s = String(name).trim();
-  if (s in PROTOCOL_NUMBERS_BY_NAME) return PROTOCOL_NUMBERS_BY_NAME[s]!;
+  const mapped = lookupOwn(PROTOCOL_NUMBERS_BY_NAME, s);
+  if (mapped !== undefined) return mapped;
   const m = /^Proto (\d+)$/.exec(s);
   if (m) {
     const n = Number(m[1]);
@@ -72,36 +77,36 @@ export function protocolNumber(name: string | number | null | undefined): string
 
 export function categoryId(label: string | null | undefined): string {
   if (!label) return '';
-  return CATEGORY_IDS_BY_LABEL[label] ?? '';
+  return lookupOwn(CATEGORY_IDS_BY_LABEL, label) ?? '';
 }
 
 export function categoryLabel(id: string | number | null | undefined): string {
   if (id == null || id === '') return '';
   const s = String(id);
-  return APP_CATEGORY_LABELS[s] ?? s;
+  return lookupOwn(APP_CATEGORY_LABELS, s) ?? s;
 }
 
 export function directionId(label: string | null | undefined): string {
   if (!label) return '';
-  return DIRECTION_IDS_BY_LABEL[label] ?? '';
+  return lookupOwn(DIRECTION_IDS_BY_LABEL, label) ?? '';
 }
 
 export function directionLabel(id: string | number | null | undefined): string {
   if (id == null || id === '') return '';
   const s = String(id);
-  return FLOW_DIRECTION_LABELS[s] ?? s;
+  return lookupOwn(FLOW_DIRECTION_LABELS, s) ?? s;
 }
 
 export function sourceLabel(id: string | number | null | undefined): string {
   if (id == null || id === '') return '';
   const s = String(id);
-  return FLOW_SOURCE_LABELS[s] ?? s;
+  return lookupOwn(FLOW_SOURCE_LABELS, s) ?? s;
 }
 
 export function eventLabel(id: string | number | null | undefined): string {
   if (id == null || id === '') return '';
   const s = String(id);
-  return FIREWALL_EVENT_LABELS[s] ?? s;
+  return lookupOwn(FIREWALL_EVENT_LABELS, s) ?? s;
 }
 
 function lookupEntityName(
@@ -396,12 +401,12 @@ export function panelPartials(stats: FlowStats | undefined): FlowPanelPartials {
   if (!stats) return { panels, tiles, degradedNames: [] };
 
   const degradedBlocks = stats.degraded ? (stats.degraded_blocks ?? []) : [];
-  const degradedNames = degradedBlocks.map((b) => PANEL_NAMES[b] ?? b);
+  const degradedNames = degradedBlocks.map((b) => lookupOwn(PANEL_NAMES, b) ?? b);
   const blocks = [...degradedBlocks, ...(stats.partial_blocks ?? [])];
   const reasons = stats.partial_reasons ?? {};
 
   for (const block of blocks) {
-    const reason = reasons[block] || 'last hour only';
+    const reason = lookupOwn(reasons, block) || 'last hour only';
     if (block === 'unique_src_addr' || block === 'unique_dst_addr') {
       tiles.fanout = `Partial — ${reason}`;
       continue;
@@ -412,7 +417,7 @@ export function panelPartials(stats: FlowStats | undefined): FlowPanelPartials {
       }
       continue;
     }
-    const panel = BLOCK_TO_PANEL[block];
+    const panel = lookupOwn(BLOCK_TO_PANEL, block);
     if (panel) {
       panels[panel] = `partial — ${reason}`;
     }
@@ -432,7 +437,7 @@ const RANGE_NAMES: Record<string, string> = {
 };
 
 export function loadingTitle(hours: number, filters: FlowFilters): string {
-  const parts = ['Loading flows', RANGE_NAMES[String(hours)] ?? `last ${hours} h`];
+  const parts = ['Loading flows', lookupOwn(RANGE_NAMES, String(hours)) ?? `last ${hours} h`];
   if (filters.src) parts.push(`source ${filters.src}`);
   if (filters.dst) parts.push(`destination ${filters.dst}`);
   if (filters.dstPort !== '') parts.push(`port ${filters.dstPort}`);
@@ -642,8 +647,8 @@ const SEV_RANK: Record<string, number> = {
 
 export function sortDetections(rows: FlowDetection[]): FlowDetection[] {
   return [...rows].sort((a, b) => {
-    const ra = SEV_RANK[a.severity ?? ''] ?? 9;
-    const rb = SEV_RANK[b.severity ?? ''] ?? 9;
+    const ra = lookupOwn(SEV_RANK, a.severity ?? '') ?? 9;
+    const rb = lookupOwn(SEV_RANK, b.severity ?? '') ?? 9;
     if (ra !== rb) return ra - rb;
     const ta = Date.parse(a.detected_at ?? '') || 0;
     const tb = Date.parse(b.detected_at ?? '') || 0;
@@ -669,10 +674,10 @@ export function asnOrgIndex(
   }
   if (samples) {
     for (const s of samples) {
-      if (s.src_asn && s.src_asn_org && !out[String(s.src_asn)]) {
+      if (s.src_asn && s.src_asn_org && !Object.hasOwn(out, String(s.src_asn))) {
         out[String(s.src_asn)] = s.src_asn_org;
       }
-      if (s.dst_asn && s.dst_asn_org && !out[String(s.dst_asn)]) {
+      if (s.dst_asn && s.dst_asn_org && !Object.hasOwn(out, String(s.dst_asn))) {
         out[String(s.dst_asn)] = s.dst_asn_org;
       }
     }

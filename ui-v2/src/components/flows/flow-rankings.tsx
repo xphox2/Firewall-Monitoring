@@ -235,7 +235,7 @@ export function FlowRankings({
         renderLabel={(r) => {
           const bare = r.key.replace(/^AS/i, '').trim();
           const label = bare ? `AS${bare}` : r.key;
-          const org = bare ? knownAsnOrgs[bare] : undefined;
+          const org = bare && Object.hasOwn(knownAsnOrgs, bare) ? knownAsnOrgs[bare] : undefined;
           return (
             <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
               <span className="shrink-0">{label}</span>

@@ -309,7 +309,7 @@ export const FIREWALL_EVENT_LABELS: Record<string, string> = Object.fromEntries(
 export function flowProtocolName(p: number | string | null | undefined): string {
   if (p == null || p === '') return '';
   const s = String(p);
-  return FLOW_PROTOCOLS[s] ?? s;
+  return Object.hasOwn(FLOW_PROTOCOLS, s) ? FLOW_PROTOCOLS[s]! : s;
 }
 
 /** The server parses `dst_port` with `ParseUint(..., 10, 16)`: 0..65535 are honoured. */
@@ -488,22 +488,24 @@ export function csvCell(value: unknown): string {
   let text = String(value);
   // Spreadsheet formula injection: Excel and Sheets strip leading tabs/newlines
   // before evaluating = + - @, so prefix with an apostrophe to force literal text.
-  // A leading '-' followed by a digit is a negative number, not a formula.
-  if (/^[\t\r\n]*(?:[=+@]|-(?!\d))/.test(text)) text = `'${text}`;
+  // Exempt only an exact plain negative number (never `-1+1`, `\t-5`, etc.).
+  if (/^[\t\r\n]*[=+\-@]/.test(text) && !/^-\d+(?:\.\d+)?$/.test(text)) {
+    text = `'${text}`;
+  }
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }
 
-function formatSourceCsvValue(raw: unknown): unknown {
-  if (raw == null || raw === '') return FLOW_SOURCE_LABELS['0'];
+export function formatSourceCsvValue(raw: unknown): string {
+  if (raw == null || raw === '') return FLOW_SOURCE_LABELS['0']!;
   const s = String(raw);
-  return FLOW_SOURCE_LABELS[s] ?? s;
+  return Object.hasOwn(FLOW_SOURCE_LABELS, s) ? FLOW_SOURCE_LABELS[s]! : s;
 }
 
-function formatEventCsvValue(raw: unknown): unknown {
-  if (raw == null || raw === '') return FIREWALL_EVENT_LABELS['0'];
+export function formatEventCsvValue(raw: unknown): string {
+  if (raw == null || raw === '') return FIREWALL_EVENT_LABELS['0']!;
   const s = String(raw);
-  return FIREWALL_EVENT_LABELS[s] ?? s;
+  return Object.hasOwn(FIREWALL_EVENT_LABELS, s) ? FIREWALL_EVENT_LABELS[s]! : s;
 }
 
 /** RFC-4180 CSV for the current (filtered) sample set, capped by the caller. */

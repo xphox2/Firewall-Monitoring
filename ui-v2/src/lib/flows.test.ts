@@ -16,6 +16,9 @@ import {
   bytesToBpsPoints,
   csvCell,
   exportFlowsCsv,
+  flowProtocolName,
+  formatEventCsvValue,
+  formatSourceCsvValue,
   isLikelyAddress,
   isValidDstPort,
   isValidPort,
@@ -279,9 +282,17 @@ describe('exportFlowsCsv', () => {
     expect(csv).toContain('"line1\nline2"');
   });
 
-  it('neutralises spreadsheet formula injection while keeping negative numbers intact', () => {
+  it('neutralises spreadsheet formula injection while keeping exact plain negative numbers intact', () => {
     expect(csvCell('-5')).toBe('-5');
+    expect(csvCell('-12.34')).toBe('-12.34');
     expect(csvCell(-5)).toBe('-5');
+
+    expect(csvCell('-1+1')).toBe("'-1+1");
+    expect(csvCell("-2+3+cmd|' /C calc'!A0")).toBe("'-2+3+cmd|' /C calc'!A0");
+    expect(csvCell('-0+HYPERLINK("https://example.invalid","x")')).toBe(
+      '"\'-0+HYPERLINK(""https://example.invalid"",""x"")"',
+    );
+    expect(csvCell('\t-5')).toBe("'\t-5");
     expect(csvCell('-cmd')).toBe("'-cmd");
     expect(csvCell('=1+1')).toBe("'=1+1");
     expect(csvCell('+1')).toBe("'+1");
@@ -301,6 +312,31 @@ describe('exportFlowsCsv', () => {
     expect(csv).toContain("'-cmd|calc");
     expect(csv).toContain("'@SUM(A1:A2)");
     expect(csv).toContain("'\t@SUM(A1)");
+  });
+
+  it('returns plain fallbacks for Object.prototype keys in protocol and CSV label formatters', () => {
+    expect(flowProtocolName('constructor')).toBe('constructor');
+    expect(flowProtocolName('toString')).toBe('toString');
+    expect(flowProtocolName('__proto__')).toBe('__proto__');
+    expect(formatSourceCsvValue('constructor')).toBe('constructor');
+    expect(formatSourceCsvValue('toString')).toBe('toString');
+    expect(formatEventCsvValue('constructor')).toBe('constructor');
+    expect(formatEventCsvValue('__proto__')).toBe('__proto__');
+
+    const csv = exportFlowsCsv([
+      {
+        protocol: 'constructor',
+        flow_source: 'constructor',
+        firewall_event: 'constructor',
+      },
+    ]);
+    expect(csv).not.toContain('function');
+    expect(csv).not.toContain('[object');
+    const row = csv.split('\r\n')[1]!.split(',');
+    expect(row[6]).toBe('constructor');
+    expect(row[7]).toBe('constructor');
+    expect(row[8]).toBe('constructor');
+    expect(row[9]).toBe('constructor');
   });
 });
 

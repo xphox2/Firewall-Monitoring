@@ -13,6 +13,7 @@ import {
   csvFilterSignature,
   directionId,
   directionLabel,
+  eventLabel,
   flowReclassText,
   loadingTitle,
   panelPartials,
@@ -21,6 +22,7 @@ import {
   rankingRows,
   samplingChipText,
   sortDetections,
+  sourceLabel,
   toggleFilter,
 } from './flow-view';
 
@@ -59,6 +61,39 @@ describe('flow-view — chips, labels and toggles', () => {
     expect(categoryLabel('4')).toBe('File Share');
     expect(directionId('Outbound')).toBe('2');
     expect(directionLabel('0')).toBe('Unknown');
+  });
+
+  it('never resolves Object.prototype keys in dictionary lookups', () => {
+    expect(protocolNumber('constructor')).toBe('');
+    expect(protocolNumber('toString')).toBe('');
+    expect(protocolNumber('__proto__')).toBe('');
+    expect(protocolName('constructor')).toBe('constructor');
+    expect(categoryId('toString')).toBe('');
+    expect(categoryId('constructor')).toBe('');
+    expect(categoryLabel('constructor')).toBe('constructor');
+    expect(directionId('toString')).toBe('');
+    expect(directionLabel('__proto__')).toBe('__proto__');
+    expect(directionLabel('constructor')).toBe('constructor');
+    expect(sourceLabel('constructor')).toBe('constructor');
+    expect(sourceLabel('toString')).toBe('toString');
+    expect(eventLabel('constructor')).toBe('constructor');
+    expect(eventLabel('__proto__')).toBe('__proto__');
+
+    const partials = panelPartials({
+      degraded: true,
+      degraded_blocks: ['constructor', 'toString'],
+      partial_blocks: ['__proto__'],
+      partial_reasons: {},
+    });
+    expect(partials.degradedNames).toEqual(['constructor', 'toString']);
+    expect(partials.panels).toEqual({});
+    expect(partials.tiles).toEqual({});
+
+    const sorted = sortDetections([
+      { id: 1, severity: 'constructor', detected_at: '2026-11-28T10:00:00Z' },
+      { id: 2, severity: 'critical', detected_at: '2026-11-28T09:00:00Z' },
+    ]);
+    expect(sorted.map((d) => d.id)).toEqual([2, 1]);
   });
 
   it('builds ranking rows with no client-side cap, service-by-port, and disables port-0 / unknown rows', () => {

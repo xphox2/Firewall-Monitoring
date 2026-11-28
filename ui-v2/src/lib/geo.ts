@@ -164,6 +164,7 @@ export function createGeoStore(
   const failedCooldown = new Set<string>();
   const listeners = new Set<() => void>();
   const mounted = new Map<symbol, { key: string; addresses: string[] }>();
+  const recentlyUnmounted = new Set<symbol>();
 
   let version = 0;
   let flushScheduled = false;
@@ -200,7 +201,7 @@ export function createGeoStore(
             for (const ip of chunk) {
               inFlight.delete(ip);
               failedCooldown.delete(ip);
-              const entry = map[ip];
+              const entry = Object.hasOwn(map, ip) ? map[ip] : undefined;
               cache.set(ip, entry && (entry.country || entry.asn) ? entry : null);
             }
             notify();
@@ -241,10 +242,18 @@ export function createGeoStore(
       return cache.get(norm);
     },
     registerSubscriber: (id, addressKey, uniqueAddresses) => {
+      const wasEmpty = mounted.size === 0;
       const prev = mounted.get(id);
+      const isFreshMount = wasEmpty && prev === undefined && !recentlyUnmounted.has(id);
+      recentlyUnmounted.delete(id);
+      if (isFreshMount) {
+        failedCooldown.clear();
+        recentlyUnmounted.clear();
+      }
       mounted.set(id, { key: addressKey, addresses: uniqueAddresses });
       const nextGlobalKey = computeGlobalKey();
       const setChanged =
+        isFreshMount ||
         (lastGlobalKey !== '' && nextGlobalKey !== lastGlobalKey) ||
         (prev !== undefined && prev.key !== addressKey);
       lastGlobalKey = nextGlobalKey;
@@ -252,6 +261,7 @@ export function createGeoStore(
     },
     unregisterSubscriber: (id) => {
       mounted.delete(id);
+      recentlyUnmounted.add(id);
       lastGlobalKey = computeGlobalKey();
     },
     retryFailed: () => {

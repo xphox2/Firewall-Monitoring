@@ -1,5 +1,39 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { geoStore, normalizeLookupAddress, normalizeLookupList, type GeoInfo } from './geo';
+import {
+  geoStore,
+  normalizeLookupAddress,
+  normalizeLookupList,
+  type GeoInfo,
+  type GeoStore,
+} from './geo';
+
+/**
+ * Effect body for `[subscriberId, key, stableUnique]`: registers the subscriber's
+ * current address set with NO cleanup so `geoStore` retains the subscriber's
+ * previous key across filter/range updates and detects address-set changes.
+ */
+export function registerGeoSubscriberEffect(
+  store: Pick<GeoStore, 'registerSubscriber'>,
+  subscriberId: symbol,
+  key: string,
+  stableUnique: string[],
+): void {
+  store.registerSubscriber(subscriberId, key, stableUnique);
+}
+
+/**
+ * Effect body for `[subscriberId]`: unregisters the subscriber on unmount only.
+ * Under React StrictMode's double effect run (`setup1 -> setup2 -> cleanup2 -> setup1 -> setup2`),
+ * `registerGeoSubscriberEffect` runs again after cleanup so the subscriber ends registered.
+ */
+export function mountGeoSubscriberEffect(
+  store: Pick<GeoStore, 'unregisterSubscriber'>,
+  subscriberId: symbol,
+): () => void {
+  return () => {
+    store.unregisterSubscriber(subscriberId);
+  };
+}
 
 /**
  * Subscribes to the shared GeoIP store for `addresses`.
@@ -30,11 +64,10 @@ export function useGeoLookup(
   );
 
   useEffect(() => {
-    geoStore.registerSubscriber(subscriberId, key, stableUnique);
-    return () => {
-      geoStore.unregisterSubscriber(subscriberId);
-    };
+    registerGeoSubscriberEffect(geoStore, subscriberId, key, stableUnique);
   }, [subscriberId, key, stableUnique]);
+
+  useEffect(() => mountGeoSubscriberEffect(geoStore, subscriberId), [subscriberId]);
 
   return useMemo(() => {
     void version;
@@ -56,5 +89,5 @@ export function lookupGeoEntry(
 ): GeoInfo | null | undefined {
   const norm = normalizeLookupAddress(rawAddress);
   if (!norm) return null;
-  return map[norm];
+  return Object.hasOwn(map, norm) ? map[norm] : undefined;
 }
