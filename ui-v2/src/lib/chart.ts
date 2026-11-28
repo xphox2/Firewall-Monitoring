@@ -2,6 +2,9 @@ export interface ChartSeries {
   label: string;
   color: string;
   values: Array<number | null>;
+  draw?: 'line' | 'bars';
+  kind?: ChartKind;
+  scale?: string;
 }
 
 export type ChartKind = 'percent' | 'bps' | 'bytes' | 'count';

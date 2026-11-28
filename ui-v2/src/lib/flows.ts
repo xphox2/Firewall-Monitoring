@@ -36,12 +36,140 @@ export const EMPTY_FLOW_FILTERS: FlowFilters = {
   firewallEvent: '',
 };
 
+export interface FlowKeyCount {
+  key: string;
+  count: number;
+  records?: number;
+}
+
+export interface FlowPortCount {
+  key: string;
+  port: number;
+  count: number;
+  records?: number;
+}
+
+export interface FlowConversation {
+  src_addr: string;
+  dst_addr: string;
+  src_port: number;
+  dst_port: number;
+  protocol: string;
+  bytes: number;
+  packets: number;
+}
+
+export interface FlowStats {
+  total_flows?: number;
+  total_bytes?: number;
+  total_packets?: number;
+  bits_per_second?: number;
+  unique_sources?: number;
+  unique_dests?: number;
+  protocol_count?: number;
+  bucket_seconds?: number;
+  avg_sampling_rate?: number;
+  by_protocol?: FlowKeyCount[];
+  by_category?: FlowKeyCount[];
+  by_direction?: FlowKeyCount[];
+  top_countries?: FlowKeyCount[];
+  top_asns?: FlowKeyCount[];
+  top_sources?: FlowKeyCount[];
+  top_destinations?: FlowKeyCount[];
+  top_services?: FlowPortCount[];
+  top_conversations?: FlowConversation[];
+  bytes_over_time?: Array<{ bucket: string; count: number }>;
+  local_traffic?: { bytes?: number; packets?: number; flows?: number };
+  mixed_source_devices?: string[];
+  geo_enabled?: boolean;
+  geo_source?: string;
+  degraded?: boolean;
+  degraded_blocks?: string[];
+  partial_blocks?: string[];
+  partial_reasons?: Record<string, string>;
+  unique_approximate?: boolean;
+  sampling_rate_min?: number;
+  sampling_rate_max?: number;
+}
+
+export interface FlowSample {
+  id?: number;
+  timestamp?: string;
+  device_id?: number;
+  probe_id?: number;
+  sampler_address?: string;
+  sequence_number?: number;
+  sampling_rate?: number;
+  src_addr?: string;
+  src_port?: number;
+  dst_addr?: string;
+  dst_port?: number;
+  service_port?: number;
+  protocol?: number | string;
+  bytes?: number;
+  packets?: number;
+  input_if_index?: number;
+  output_if_index?: number;
+  tcp_flags?: number;
+  drops?: number;
+  flow_source?: number | string;
+  firewall_event?: number | string;
+  app_category?: number | string;
+  direction?: number | string;
+  src_country?: string;
+  dst_country?: string;
+  src_asn?: number;
+  src_asn_org?: string;
+  dst_asn?: number;
+  dst_asn_org?: string;
+  threat_flag?: number;
+  as_path?: string;
+  next_hop?: string;
+}
+
+export interface FlowDetection {
+  id: number;
+  detected_at?: string;
+  window_start?: string;
+  window_end?: string;
+  detector?: string;
+  category?: string;
+  severity?: 'critical' | 'warning' | 'info' | string;
+  device_id?: number;
+  src_addr?: string;
+  dst_addr?: string;
+  dst_port?: number;
+  protocol?: number;
+  score?: number;
+  message?: string;
+  dedup_key?: string;
+  details?: string;
+  alert_id?: number | null;
+  acknowledged?: boolean;
+  resolved_at?: string | null;
+  created_at?: string;
+}
+
+export interface FlowReclassStatus {
+  target?: number;
+  done_rev?: number;
+  phase?: string;
+  percent?: number;
+  rows?: number;
+  estimate?: number;
+  incremental?: boolean;
+  started?: string;
+  finished?: string;
+  paused_reason?: string;
+  eta_hours?: number;
+  vacuum_hint?: boolean;
+  rebuild_tier?: string;
+  failing?: number;
+}
+
 /**
- * The flow directions, as the server numbers them.
- *
- * `classify.Direction`: 0 unknown, 1 inbound (external → internal),
- * 2 outbound (internal → external), 3 internal (both endpoints internal),
- * 4 external (both endpoints external).
+ * Flow directions, mirroring `classify.Direction` on the server:
+ * 0 Unknown, 1 Inbound, 2 Outbound, 3 Internal, 4 External.
  */
 export const FLOW_DIRECTIONS = [
   { value: '1', label: 'Inbound' },
@@ -51,23 +179,24 @@ export const FLOW_DIRECTIONS = [
   { value: '0', label: 'Unknown' },
 ];
 
+export const FLOW_DIRECTION_LABELS: Record<string, string> = Object.fromEntries(
+  FLOW_DIRECTIONS.map((d) => [d.value, d.label]),
+);
+
 /**
- * The application categories, as the server numbers them.
- *
- * The column is `classify.Category` (a uint8) and the server parses the
- * filter with `ParseUint(cat, 10, 8)` — so a category NAME is silently
- * dropped and the filter never applies. The control has to offer the
- * numeric ids.
+ * Application categories, mirroring `classify.Category` on the server.
+ * Ranking rows arrive keyed by these exact display names, while the filter
+ * endpoint parses the numeric id with `ParseUint(cat, 10, 8)`.
  */
 export const APP_CATEGORY_OPTIONS = [
   { value: '0', label: 'Unknown' },
   { value: '1', label: 'Web' },
   { value: '2', label: 'DNS' },
   { value: '3', label: 'Email' },
-  { value: '4', label: 'File share' },
+  { value: '4', label: 'File Share' },
   { value: '5', label: 'VPN' },
   { value: '6', label: 'Database' },
-  { value: '7', label: 'Remote access' },
+  { value: '7', label: 'Remote Access' },
   { value: '8', label: 'Streaming' },
   { value: '9', label: 'VoIP' },
   { value: '10', label: 'Backup' },
@@ -75,6 +204,55 @@ export const APP_CATEGORY_OPTIONS = [
   { value: '12', label: 'P2P' },
   { value: '13', label: 'ICMP' },
 ];
+
+export const APP_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(
+  APP_CATEGORY_OPTIONS.map((c) => [c.value, c.label]),
+);
+
+/**
+ * IP protocol number -> name, mirroring `protoNames` in `internal/database/flows.go`
+ * and `PROTOCOLS` in `admin-flows.js` so every protocol ranking row can reverse-map
+ * back to its numeric filter id without falsely matching the empty filter.
+ */
+export const FLOW_PROTOCOLS: Record<string, string> = {
+  '0': 'HOPOPT',
+  '1': 'ICMP',
+  '2': 'IGMP',
+  '4': 'IPv4',
+  '6': 'TCP',
+  '8': 'EGP',
+  '17': 'UDP',
+  '41': 'IPv6',
+  '43': 'IPv6-Route',
+  '44': 'IPv6-Frag',
+  '47': 'GRE',
+  '50': 'ESP',
+  '51': 'AH',
+  '58': 'ICMPv6',
+  '59': 'IPv6-NoNxt',
+  '60': 'IPv6-Opts',
+  '88': 'EIGRP',
+  '89': 'OSPF',
+  '103': 'PIM',
+  '112': 'VRRP',
+  '132': 'SCTP',
+  '137': 'MPLS-in-IP',
+};
+
+/** Filter-row protocol pill presets (matching v1 `#flows-protocol-pills`). */
+export const PROTOCOL_PILL_OPTIONS = [
+  { value: '', label: 'All' },
+  { value: '6', label: 'TCP' },
+  { value: '17', label: 'UDP' },
+  { value: '1', label: 'ICMP' },
+  { value: '47', label: 'GRE' },
+  { value: '50', label: 'ESP' },
+] as const;
+
+export const PROTOCOL_OPTIONS = Object.entries(FLOW_PROTOCOLS).map(([value, label]) => ({
+  value,
+  label,
+}));
 
 /** The `limit` ceiling of `GET /admin/api/flows` (`flowSamplesLimitMax`). */
 export const FLOW_EXPORT_LIMIT = 10000;
@@ -91,15 +269,6 @@ export const FLOW_RANGES = [
 
 export type FlowRange = (typeof FLOW_RANGES)[number]['value'];
 
-export const PROTOCOL_OPTIONS = [
-  { value: '6', label: 'TCP' },
-  { value: '17', label: 'UDP' },
-  { value: '1', label: 'ICMP' },
-  { value: '47', label: 'GRE' },
-  { value: '50', label: 'ESP' },
-  { value: '132', label: 'SCTP' },
-];
-
 export const FLOW_SOURCE_OPTIONS = [
   { value: '0', label: 'sFlow' },
   { value: '1', label: 'NetFlow v5' },
@@ -107,13 +276,34 @@ export const FLOW_SOURCE_OPTIONS = [
   { value: '3', label: 'IPFIX' },
 ];
 
+export const FLOW_SOURCE_LABELS: Record<string, string> = Object.fromEntries(
+  FLOW_SOURCE_OPTIONS.map((s) => [s.value, s.label]),
+);
+
+/**
+ * Firewall event options (IE 233 `firewallEvent`, mirroring `models.FirewallEvent*`).
+ * Denied (3) leads the select as the primary hunting filter; None (0) matches
+ * ordinary forwarded-traffic records.
+ */
 export const FIREWALL_EVENT_OPTIONS = [
+  { value: '3', label: 'Denied' },
   { value: '1', label: 'Created' },
   { value: '2', label: 'Deleted' },
-  { value: '3', label: 'Denied' },
   { value: '4', label: 'Alert' },
   { value: '5', label: 'Update' },
+  { value: '0', label: 'None' },
 ];
+
+export const FIREWALL_EVENT_LABELS: Record<string, string> = Object.fromEntries(
+  FIREWALL_EVENT_OPTIONS.map((e) => [e.value, e.label]),
+);
+
+/** Human name for an IP protocol number/label, matching v1 `protocolName`. */
+export function flowProtocolName(p: number | string | null | undefined): string {
+  if (p == null || p === '') return '';
+  const s = String(p);
+  return FLOW_PROTOCOLS[s] ?? s;
+}
 
 /** The server silently ignores an out-of-range/malformed dst_port. */
 export function isValidDstPort(value: string): boolean {
@@ -132,7 +322,7 @@ export function isValidDstPort(value: string): boolean {
 export function isLikelyAddress(value: string): boolean {
   const text = value.trim();
   if (!text) return true;
-  if (!/^[0-9a-fA-F:.\/]+$/.test(text)) return false;
+  if (!/^[0-9a-fA-F:./]+$/.test(text)) return false;
   if ((text.match(/\//g) ?? []).length > 1) return false;
 
   const [addr, maskText] = text.split('/');
@@ -144,8 +334,6 @@ export function isLikelyAddress(value: string): boolean {
   if (maskText !== undefined) {
     if (!/^\d+$/.test(maskText)) return false;
     const mask = Number(maskText);
-    // A mask the server cannot parse becomes a literal string comparison and
-    // silently matches nothing.
     if (v4 && mask > 32) return false;
     if (v6 && mask > 128) return false;
   }
@@ -160,7 +348,7 @@ export function isValidPort(value: string): boolean {
   return n >= 1 && n <= 65535;
 }
 
-/** Query string shared by /flows/stats and /flows (samples). */
+/** Query string shared by /flows/stats, /flows/stats/stream and /flows (samples). */
 export function buildFlowQuery(
   filters: FlowFilters,
   hours: number,
@@ -169,42 +357,48 @@ export function buildFlowQuery(
   const params = new URLSearchParams({ hours: String(hours) });
   if (opts.limit != null) params.set('limit', String(opts.limit));
   if (opts.offset != null) params.set('offset', String(Math.max(0, opts.offset)));
-  if (filters.deviceId) params.set('device_id', filters.deviceId);
-  if (filters.probeId) params.set('probe_id', filters.probeId);
-  if (filters.siteId) params.set('site_id', filters.siteId);
-  if (filters.protocol) params.set('protocol', filters.protocol);
-  // Only send values the server will actually honour; otherwise the filter
-  // row would claim a constraint that is not applied.
+  if (filters.deviceId && /^\d{1,10}$/.test(filters.deviceId.trim())) {
+    const id = Number(filters.deviceId.trim());
+    if (id >= 1 && id <= 4294967295) params.set('device_id', String(id));
+  }
+  if (filters.probeId && /^\d{1,10}$/.test(filters.probeId.trim())) {
+    const id = Number(filters.probeId.trim());
+    if (id >= 1 && id <= 4294967295) params.set('probe_id', String(id));
+  }
+  if (filters.siteId && /^\d{1,10}$/.test(filters.siteId.trim())) {
+    const id = Number(filters.siteId.trim());
+    if (id >= 1 && id <= 4294967295) params.set('site_id', String(id));
+  }
+  if (filters.protocol.trim() !== '' && /^\d{1,3}$/.test(filters.protocol.trim())) {
+    const proto = Number(filters.protocol.trim());
+    if (proto >= 0 && proto <= 255) params.set('protocol', String(proto));
+  }
   if (filters.src.trim() && isLikelyAddress(filters.src)) params.set('src_addr', filters.src.trim());
   if (filters.dst.trim() && isLikelyAddress(filters.dst)) params.set('dst_addr', filters.dst.trim());
   if (filters.dstPort.trim() && isValidDstPort(filters.dstPort)) {
     params.set('dst_port', filters.dstPort.trim());
   }
-  if (filters.flowSource) params.set('flow_source', filters.flowSource);
-  if (filters.firewallEvent) params.set('firewall_event', filters.firewallEvent);
-  // The service port: a uint16, so 0 and 65536 are not ports.
+  if (filters.flowSource.trim() !== '' && /^[0-3]$/.test(filters.flowSource.trim())) {
+    params.set('flow_source', filters.flowSource.trim());
+  }
+  if (filters.firewallEvent.trim() !== '' && /^[0-5]$/.test(filters.firewallEvent.trim())) {
+    params.set('firewall_event', filters.firewallEvent.trim());
+  }
   if (filters.servicePort.trim() && isValidPort(filters.servicePort)) {
     params.set('service_port', filters.servicePort.trim());
   }
-  // The app category is the server's NUMERIC id, not a name: the handler
-  // parses it with ParseUint, so a name is silently dropped and the filter
-  // never applies.
-  if (filters.appCategory.trim() && /^\d{1,3}$/.test(filters.appCategory.trim())) {
-    params.set('app_category', filters.appCategory.trim());
+  if (filters.appCategory.trim() !== '' && /^\d{1,3}$/.test(filters.appCategory.trim())) {
+    const cat = Number(filters.appCategory.trim());
+    if (cat >= 0 && cat <= 255) params.set('app_category', String(cat));
   }
-  // The direction is the server's numeric id, not its name. The ids are
-  // 0..4 (classify.Direction), so 5 is not a direction and is not sent.
-  if (filters.direction.trim() && /^[0-4]$/.test(filters.direction.trim())) {
+  if (filters.direction.trim() !== '' && /^[0-4]$/.test(filters.direction.trim())) {
     params.set('direction', filters.direction.trim());
   }
-  // The country is an ISO alpha-2 code.
   const country = filters.dstCountry.trim().toUpperCase();
   if (/^[A-Z]{2}$/.test(country)) params.set('dst_country', country);
-  // The ASN is a uint32, so anything above 4,294,967,295 is out of range
-  // and the server would silently ignore it.
   if (filters.dstAsn.trim() && /^\d{1,10}$/.test(filters.dstAsn.trim())) {
     const asn = Number(filters.dstAsn.trim());
-    if (asn <= 4294967295) params.set('dst_asn', String(asn));
+    if (asn >= 1 && asn <= 4294967295) params.set('dst_asn', String(asn));
   }
   return params.toString();
 }
@@ -234,42 +428,98 @@ export function bytesToBpsPoints(
   };
 }
 
-const CSV_COLUMNS: Array<{ key: string; label: string }> = [
-  { key: 'timestamp', label: 'timestamp' },
-  { key: 'device_id', label: 'device_id' },
-  { key: 'src_addr', label: 'src_addr' },
-  { key: 'src_port', label: 'src_port' },
-  { key: 'dst_addr', label: 'dst_addr' },
-  { key: 'dst_port', label: 'dst_port' },
-  { key: 'service_port', label: 'service_port' },
-  { key: 'protocol', label: 'protocol' },
-  { key: 'bytes', label: 'bytes' },
-  { key: 'packets', label: 'packets' },
-  { key: 'tcp_flags', label: 'tcp_flags' },
-  { key: 'sampling_rate', label: 'sampling_rate' },
-  { key: 'flow_source', label: 'flow_source' },
-  { key: 'firewall_event', label: 'firewall_event' },
-  { key: 'app_category', label: 'app_category' },
-  { key: 'direction', label: 'direction' },
-  { key: 'dst_country', label: 'dst_country' },
-  { key: 'dst_asn', label: 'dst_asn' },
-];
+/**
+ * CSV columns: v1's 22 columns in v1's exact order, followed by v2's existing
+ * extras (`app_category`, `direction`, `tcp_flags`).
+ */
+export const FLOW_CSV_HEADERS = [
+  'timestamp',
+  'src_addr',
+  'src_port',
+  'dst_addr',
+  'dst_port',
+  'service_port',
+  'protocol',
+  'protocol_name',
+  'flow_source',
+  'firewall_event',
+  'bytes',
+  'packets',
+  'sampling_rate',
+  'device_id',
+  'probe_id',
+  'sampler_address',
+  'src_country',
+  'dst_country',
+  'src_asn',
+  'src_asn_org',
+  'dst_asn',
+  'dst_asn_org',
+  'app_category',
+  'direction',
+  'tcp_flags',
+] as const;
 
-function csvCell(value: unknown): string {
+export function csvCell(value: unknown): string {
   if (value == null) return '';
   let text = String(value);
-  // Spreadsheet formula injection: a leading = + - @ is executed by Excel and
-  // Sheets, which also strip a leading tab/newline first, so neutralise both.
+  // Spreadsheet formula injection: Excel and Sheets strip leading tabs/newlines
+  // before evaluating = + - @, so prefix with an apostrophe to force literal text.
   if (/^[\t\r\n]*[=+\-@]/.test(text)) text = `'${text}`;
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }
 
+function formatSourceCsvValue(raw: unknown): unknown {
+  if (raw == null || raw === '') return FLOW_SOURCE_LABELS['0'];
+  const s = String(raw);
+  return FLOW_SOURCE_LABELS[s] ?? s;
+}
+
+function formatEventCsvValue(raw: unknown): unknown {
+  if (raw == null || raw === '') return FIREWALL_EVENT_LABELS['0'];
+  const s = String(raw);
+  return FIREWALL_EVENT_LABELS[s] ?? s;
+}
+
 /** RFC-4180 CSV for the current (filtered) sample set, capped by the caller. */
 export function exportFlowsCsv(rows: Array<Record<string, unknown>>): string {
-  const lines = [CSV_COLUMNS.map((c) => c.label).join(',')];
+  const lines = [FLOW_CSV_HEADERS.join(',')];
   for (const row of rows) {
-    lines.push(CSV_COLUMNS.map((c) => csvCell(row[c.key])).join(','));
+    const protocolVal = row.protocol;
+    const protocolNameVal =
+      row.protocol_name != null && row.protocol_name !== ''
+        ? row.protocol_name
+        : flowProtocolName(protocolVal as number | string | null | undefined);
+    const servicePortVal = row.service_port ? row.service_port : '';
+    const cells: unknown[] = [
+      row.timestamp,
+      row.src_addr,
+      row.src_port,
+      row.dst_addr,
+      row.dst_port,
+      servicePortVal,
+      protocolVal,
+      protocolNameVal,
+      formatSourceCsvValue(row.flow_source),
+      formatEventCsvValue(row.firewall_event),
+      row.bytes,
+      row.packets,
+      row.sampling_rate,
+      row.device_id,
+      row.probe_id,
+      row.sampler_address,
+      row.src_country,
+      row.dst_country,
+      row.src_asn,
+      row.src_asn_org,
+      row.dst_asn,
+      row.dst_asn_org,
+      row.app_category,
+      row.direction,
+      row.tcp_flags,
+    ];
+    lines.push(cells.map(csvCell).join(','));
   }
   return lines.join('\r\n');
 }
@@ -294,6 +544,44 @@ export interface FlowSummaryHealth {
   tiers?: Record<string, FlowSummaryTierHealth>;
 }
 
+/**
+ * Response parsers tolerate an unexpected `[]` body so unmocked GET catch-alls
+ * in generic smoke/axe/responsive specs never crash object-shaped consumers.
+ */
+export function parseFlowStats(raw: unknown): FlowStats {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return raw as FlowStats;
+}
+
+export function parseFlowSamples(raw: unknown): FlowSample[] {
+  if (Array.isArray(raw)) return raw as FlowSample[];
+  if (raw && typeof raw === 'object' && Array.isArray((raw as { data?: unknown }).data)) {
+    return (raw as { data: FlowSample[] }).data;
+  }
+  return [];
+}
+
+export function parseFlowDetections(raw: unknown): FlowDetection[] {
+  if (Array.isArray(raw)) return raw as FlowDetection[];
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.data)) return obj.data as FlowDetection[];
+    if (Array.isArray(obj.detections)) return obj.detections as FlowDetection[];
+    if (Array.isArray(obj.items)) return obj.items as FlowDetection[];
+  }
+  return [];
+}
+
+export function parseFlowSummaryHealth(raw: unknown): FlowSummaryHealth | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return raw as FlowSummaryHealth;
+}
+
+export function parseFlowReclassStatus(raw: unknown): FlowReclassStatus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return raw as FlowReclassStatus;
+}
+
 function summaryWhen(ts?: string): string {
   if (!ts) return '';
   const d = new Date(ts);
@@ -302,14 +590,11 @@ function summaryWhen(ts?: string): string {
 
 /**
  * One line describing the flow summary's health, or '' when there is nothing
- * to say (every tier healthy, or not judged yet). The worst tier speaks:
- * stalled, then failing, then rebuilding. Whether long ranges are read live is
- * a property of the whole summary (long_windows_live), not of the tier that
- * speaks. Mirrors AC.flowSummaryStatusText in
- * the classic console.
+ * to say (every tier healthy, or not judged yet). Mirrors AC.flowSummaryStatusText
+ * in the classic console.
  */
 export function flowSummaryStatusText(v?: FlowSummaryHealth | null): string {
-  if (!v || !v.tiers) return '';
+  if (!v || Array.isArray(v) || !v.tiers) return '';
   if (v.stale) {
     const seen = summaryWhen(v.evaluated_at);
     return `Flow summary status has not been reported${seen ? ` since ${seen}` : ''} — the poller may be stopped. Long ranges may be slow or incomplete.`;
@@ -326,7 +611,6 @@ export function flowSummaryStatusText(v?: FlowSummaryHealth | null): string {
     }
   }
   if (!worst) return '';
-  // long_windows_live is absent when the server could not tell.
   const live =
     v.long_windows_live === true
       ? ' Long ranges are read live meanwhile and may be slow or incomplete.'
@@ -336,8 +620,6 @@ export function flowSummaryStatusText(v?: FlowSummaryHealth | null): string {
   const ok = summaryWhen(worst.last_ok_at);
   switch (worst.verdict) {
     case 'stalled': {
-      // Why it is stalled changes what is true to say: a rebuild that makes
-      // no progress has passes that SUCCEED.
       if (worst.stall_class === 'no_progress') {
         const moved = summaryWhen(worst.progress_at);
         return `The ${worstName} flow summary is rebuilding but has made no progress${moved ? ` since ${moved}` : ''}.${live} See the poller log.`;
