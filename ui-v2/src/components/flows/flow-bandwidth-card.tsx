@@ -26,14 +26,22 @@ export function FlowBandwidthCard({
   // Memoised on (stats, mode, hours) so SSE progress ticks never rebuild uPlot.
   const chart = useMemo(() => bandwidthSeries(stats, mode, hours), [stats, mode, hours]);
 
+  const dimmed = isFetching && Boolean(stats);
+
   return (
     <div
+      aria-busy={dimmed || undefined}
       className={cn(
-        'rounded-xl border border-border bg-bg-card p-4 transition-opacity',
+        'relative rounded-xl border border-border bg-bg-card p-4',
         partialBadge && 'border-dashed border-sig-warn',
-        isFetching && stats && 'opacity-50',
       )}
     >
+      {dimmed ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 rounded-xl bg-bg/50 transition-opacity"
+        />
+      ) : null}
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">

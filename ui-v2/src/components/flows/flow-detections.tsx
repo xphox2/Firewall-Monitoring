@@ -332,7 +332,13 @@ export function FlowDetections({ hours, detections }: FlowDetectionsProps) {
       ) : null}
 
       {detections.rows.length > 0 ? (
-        <div className={cn('transition-opacity', detections.isFetching && 'opacity-60')}>
+        <div className="relative" aria-busy={detections.isFetching || undefined}>
+          {detections.isFetching ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10 rounded-lg bg-bg/50 transition-opacity"
+            />
+          ) : null}
           <ResponsiveDataView
             data={detections.rows}
             columns={columns}
@@ -388,7 +394,7 @@ export function FlowDetections({ hours, detections }: FlowDetectionsProps) {
         {selected ? (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-xs">
+              <div className="rounded-lg border border-border bg-bg-card px-3 py-2 text-xs">
                 <div className="text-[10px] uppercase text-text-faint">Severity</div>
                 <div className="mt-0.5">
                   <span
@@ -509,7 +515,12 @@ function DrawerSamplesList({
   geoMap: ReturnType<typeof useGeoLookup>;
 }) {
   return (
-    <div className="max-h-72 overflow-auto rounded-lg border border-border bg-bg-panel">
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label="Sampled flows"
+      className="max-h-72 overflow-auto rounded-lg border border-border bg-bg-panel"
+    >
       <table className="w-full border-collapse text-left text-xs">
         <thead>
           <tr className="border-b border-border bg-bg-card text-[10px] font-semibold uppercase text-text-faint">

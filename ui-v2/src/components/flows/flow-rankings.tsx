@@ -8,7 +8,6 @@ import {
   type FlowRankingItem,
 } from '@/lib/flow-view';
 import { lookupGeoEntry, useGeoLookup } from '@/lib/use-geo-lookup';
-import { cn } from '@/lib/utils';
 import { BarList } from '@/components/ui/bar-list';
 import { Flag } from '@/components/ui/flag';
 import { IpRef } from '@/components/ui/ip-ref';
@@ -84,13 +83,19 @@ export function FlowRankings({
     onToggleFilter(item.filterField, item.filterValue);
   };
 
+  const dimmed = isFetching && Boolean(stats);
+
   return (
     <div
-      className={cn(
-        'grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4 transition-opacity',
-        isFetching && stats && 'opacity-50',
-      )}
+      aria-busy={dimmed || undefined}
+      className="relative grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4"
     >
+      {dimmed ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 rounded-xl bg-bg/50 transition-opacity"
+        />
+      ) : null}
       <BarList
         title="Top Sources"
         subtitle="click to filter"

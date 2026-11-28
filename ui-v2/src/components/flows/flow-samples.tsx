@@ -11,7 +11,6 @@ import {
 } from '@/lib/flow-view';
 import { lookupGeoEntry, useGeoLookup } from '@/lib/use-geo-lookup';
 import {
-  cn,
   formatBytes,
   formatDateTime,
   formatNumber,
@@ -247,7 +246,16 @@ export function FlowSamples({
       (!isBusy &&
         samplesState.status !== 'cancelled' &&
         samplesState.status !== 'error') ? (
-        <div className={cn('transition-opacity', isBusy && samplesState.rows.length > 0 && 'opacity-50')}>
+        <div
+          className="relative"
+          aria-busy={(isBusy && samplesState.rows.length > 0) || undefined}
+        >
+          {isBusy && samplesState.rows.length > 0 ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10 rounded-lg bg-bg/50 transition-opacity"
+            />
+          ) : null}
           <ResponsiveDataView
             data={samplesState.rows}
             columns={columns}

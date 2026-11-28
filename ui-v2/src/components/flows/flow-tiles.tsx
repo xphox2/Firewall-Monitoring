@@ -44,8 +44,16 @@ export function FlowTiles({ stats, isError, isFetching, tilePartials }: FlowTile
       )} / ${formatNumber(stats?.unique_dests ?? 0)}`
     : '--';
 
+  const dimmed = isFetching && hasFigures;
+
   return (
-    <div className={cn('space-y-3 transition-opacity', isFetching && hasFigures && 'opacity-50')}>
+    <div className="relative space-y-3" aria-busy={dimmed || undefined}>
+      {dimmed ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 rounded-lg bg-bg/50 transition-opacity"
+        />
+      ) : null}
       <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">
         <StatTile
           label="Total Flows"

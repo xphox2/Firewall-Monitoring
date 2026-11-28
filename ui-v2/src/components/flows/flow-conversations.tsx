@@ -3,7 +3,7 @@ import type { ColumnDef } from '@tanstack/react-table';
 import type { FlowConversation } from '@/lib/flows';
 import { protocolName } from '@/lib/flow-view';
 import { lookupGeoEntry, useGeoLookup } from '@/lib/use-geo-lookup';
-import { cn, formatBytes, formatNumber } from '@/lib/utils';
+import { formatBytes, formatNumber } from '@/lib/utils';
 import { IpRef } from '@/components/ui/ip-ref';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 
@@ -109,8 +109,16 @@ export function FlowConversations({
     [geoMap, denom],
   );
 
+  const dimmed = isFetching && conversations.length > 0;
+
   return (
-    <div className={cn('transition-opacity', isFetching && conversations.length > 0 && 'opacity-50')}>
+    <div className="relative" aria-busy={dimmed || undefined}>
+      {dimmed ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 rounded-lg bg-bg/50 transition-opacity"
+        />
+      ) : null}
       <ResponsiveDataView
         data={conversations}
         columns={columns}
