@@ -1,6 +1,32 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.465] - 2026-11-28
+
+### Fixed — Admin UI v2 Flows page is now a 1:1 mirror of classic `/admin/flows`
+
+- Rebuilt `/admin/v2/flows` in classic section order with URL-synced state across
+  all 16 filter/view keys (`hours` 1–2160 defaulting to `24`, `tab` defaulting to
+  `conversations`, active filter chips, and compact filter controls under the data
+  card tabs with mobile disclosure), removing background auto-polling of flow
+  statistics and samples.
+- Connected aggregate statistics to `GET /admin/api/flows/stats/stream` with live
+  step progress, elapsed timer, Cancel / Escape handling that preserves previous
+  figures, plain `/flows/stats` fallback before the first stream event,
+  reclassification status, per-panel and per-tile partial indicators, and a
+  3-mode Bandwidth Over Time chart (`Throughput`, `Transfer`, `Combined`) with
+  cursor hover readout.
+- Added batched GeoIP enrichment (`GET /admin/api/geo/lookup`) with `Twemoji Country Flags`
+  (`.fwmon-flag`) and ASN chips across Top Sources, Top Destinations, Top Countries,
+  Top ASNs, Top Conversations, Flow Samples, Detection Details, and the Flow Sample
+  Inspector; migrated shared `BarList`, `EventsWorkspace`, and `ThreatIntelWorkspace`
+  flag rendering onto `<Flag>`.
+- Added clickable ranking cards (no client-side row cap), time-bounded unacknowledged
+  detections (`unacked=true&hours=H`) with detail drawer and acknowledge action,
+  explicit Flow Samples pagination (`Load more`), and 22-column CSV export with
+  protocol/source/event labels, formula-injection protection, and `-recent-`
+  filenames.
+
 ## [0.11.464] - 2026-11-27
 
 ### Fixed — A flow summary that is "rebuilding" but not moving now alerts

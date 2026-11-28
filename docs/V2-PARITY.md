@@ -5,17 +5,17 @@ feature-complete. This page is the single source of truth for what is missing,
 so an operator (or a reviewer) never has to guess whether a thin screen is a bug
 or an unbuilt feature.
 
-**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.375.
+**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.465.
 The baseline table is kept for history; the current-state table and the remaining
 gaps list below are the actionable view.
 
-## Current state (v0.11.375)
+## Current state (v0.11.465)
 
 | Area | State | Remaining |
 |---|---|---|
 | Dashboard / NOC | At parity: KPIs, server runtime telemetry, host CPU/memory/root-disk/DB-volume trend, NOC wallboard with feed pause and site drill-down | — |
 | Events | At parity: analytics + rollup charts, distributions, structured event/security inspectors, security class/severity filters and paging | — |
-| Flows | At parity: filters, throughput chart, byte-ranked distributions, degraded-window disclosure, conversation drill-down, sample inspector, CSV export | — |
+| Flows | At parity: SSE stats progress stream + Cancel/Esc, 24h default + 16-key URL-synced filters and chips, GeoIP flags + ASN chips, 3-mode bandwidth chart (Throughput/Transfer/Combined) with hover readout, 8 clickable ranking cards with partial badges, reclassification + summary status lines, detections detail drawer + ack, conversations default view, paginated samples + Load more, and 22-column CSV export | — |
 | Syslog / Traps | At parity: stats charts, range pills, severity filtering, structured inspectors | — |
 | Threat Intel | At parity: lookup verdict, feed switch/status, indicator search/add/delete, storm tuning | — |
 | Topology / Connections / IPSec | Interactive Cytoscape map with alert rings and click-to-expand link/tunnel bundles + five-tab connection detail + structured IPSec preview | — |
@@ -145,10 +145,16 @@ V2:
   states); no raw-JSON dumps remain.
 - **v0.11.375** — Recurring maintenance windows (daily/weekly/monthly) in both consoles, evaluated
   server-side by the shared `ActiveAt` helper.
+- **v0.11.465** — Flows workspace rebuilt as a 1:1 mirror of `/admin/flows` (previously claimed at
+  parity in v0.11.348 while missing GeoIP flags, ASN chips, click-to-filter rankings, URL-synced
+  filters/chips, SSE progress + Cancel/Esc, 3-mode bandwidth toggle, reclassification status,
+  detections detail drawer, conversations default view, samples pagination, and 7 CSV columns).
 
 ## Remaining gaps
 
-None. The interactive map covers sites, connections, IPSec tunnels, filters,
+None. On the Flows page, ASN organisation names on the Top ASNs card are filled
+best-effort from page GeoIP lookups and loaded samples (the stats endpoint emits
+bare `AS<n>` keys; classic `/admin/flows` shows bare `AS<n>` only). The interactive map covers sites, connections, IPSec tunnels, filters,
 zoom/fit, device drill-through, alert rings, and click-to-expand link/tunnel
 bundles; expanded members carry type + port labels, LLDP/FDB/ARP and VLAN
 evidence is in the connection detail, and clicking a link opens that drawer.
