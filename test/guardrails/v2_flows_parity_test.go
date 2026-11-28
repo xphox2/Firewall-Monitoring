@@ -78,6 +78,10 @@ func TestV2FlowsStreamRunnerClosesEventSourceOnEveryExit(t *testing.T) {
 			name: "onerror handler",
 			re:   regexp.MustCompile(`(?s)es\.onerror\s*=\s*\([^)]*\)\s*=>\s*\{[^}]*es\.close\(\)`),
 		},
+		{
+			name: "listener setup catch block",
+			re:   regexp.MustCompile(`(?s)try\s*\{\s*es\.addEventListener\(.*?\}\s*catch\s*(?:\([^)]*\))?\s*\{[^}]*es\.close\(\)`),
+		},
 	}
 	for _, c := range checks {
 		if !c.re.MatchString(src) {
@@ -233,26 +237,118 @@ func TestV2FlowsUsesStatsStreamAndEvents(t *testing.T) {
 	}
 }
 
-// TestV2FlowsStatsAndDetectionsDoNotAutoPollOrFocusRefetch pins that neither
-// the stats hook nor the detections hook polls on a timer, and both explicitly
-// disable refetchOnWindowFocus (while summary-status keeps its 5-minute poll).
-func TestV2FlowsStatsAndDetectionsDoNotAutoPollOrFocusRefetch(t *testing.T) {
-	for _, rel := range []string{
-		"components/flows/use-flow-stats.ts",
-		"components/flows/flow-detections.tsx",
-	} {
-		src := stripComments(readV2(t, rel))
-		if strings.Contains(src, "refetchInterval") {
-			t.Errorf("%s sets refetchInterval — Flows stats and detections must not auto-poll", rel)
+// extractUseQueryBlocks returns the parenthesised argument text of every
+// `useQuery(...)` call in `src` so query options can be pinned per query
+// rather than satisfied by another `useQuery` in the same file.
+func extractUseQueryBlocks(src string) []string {
+	re := regexp.MustCompile(`\buseQuery\s*(?:<[^>]*>)?\s*\(`)
+	var blocks []string
+	for _, m := range re.FindAllStringIndex(src, -1) {
+		openParen := m[1] - 1
+		depth := 0
+		for i := openParen; i < len(src); i++ {
+			switch src[i] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					blocks = append(blocks, src[openParen:i+1])
+					i = len(src)
+				}
+			}
 		}
-		if !strings.Contains(src, "refetchOnWindowFocus: false") {
-			t.Errorf("%s must explicitly set refetchOnWindowFocus: false", rel)
+	}
+	return blocks
+}
+
+func findQueryBlock(t *testing.T, rel string, blocks []string, needle string) string {
+	t.Helper()
+	for _, b := range blocks {
+		if strings.Contains(b, needle) {
+			return b
+		}
+	}
+	t.Fatalf("%s: did not find a useQuery(...) block containing %q", rel, needle)
+	return ""
+}
+
+// TestV2FlowsStatsAndDetectionsDoNotAutoPollOrFocusRefetch pins per query that
+// the stats, detections, and reclassification-status queries never auto-poll and
+// explicitly set both `refetchOnWindowFocus: false` and `refetchOnReconnect: false`
+// (while summary-status keeps its 5-minute poll and disables focus/reconnect refetch).
+func TestV2FlowsStatsAndDetectionsDoNotAutoPollOrFocusRefetch(t *testing.T) {
+	statsRel := "components/flows/use-flow-stats.ts"
+	statsBlocks := extractUseQueryBlocks(stripComments(readV2(t, statsRel)))
+	statsQuery := findQueryBlock(t, statsRel, statsBlocks, "runFlowStatsStream")
+	if strings.Contains(statsQuery, "refetchInterval") {
+		t.Errorf("%s stats query sets refetchInterval — Flows stats must not auto-poll", statsRel)
+	}
+	for _, opt := range []string{"refetchOnWindowFocus: false", "refetchOnReconnect: false"} {
+		if !strings.Contains(statsQuery, opt) {
+			t.Errorf("%s stats query must explicitly set %s", statsRel, opt)
 		}
 	}
 
-	statusSrc := stripComments(readV2(t, "components/flows/flow-status.tsx"))
-	if !strings.Contains(statusSrc, "refetchOnWindowFocus: false") {
-		t.Error("flow-status.tsx must set refetchOnWindowFocus: false on status queries")
+	detRel := "components/flows/flow-detections.tsx"
+	detBlocks := extractUseQueryBlocks(stripComments(readV2(t, detRel)))
+	_ = findQueryBlock(t, detRel, detBlocks, "/admin/api/flows/detections")
+	for idx, q := range detBlocks {
+		if strings.Contains(q, "refetchInterval") {
+			t.Errorf("%s useQuery #%d sets refetchInterval — Flows detections must not auto-poll", detRel, idx+1)
+		}
+		for _, opt := range []string{"refetchOnWindowFocus: false", "refetchOnReconnect: false"} {
+			if !strings.Contains(q, opt) {
+				t.Errorf("%s useQuery #%d must explicitly set %s", detRel, idx+1, opt)
+			}
+		}
+	}
+
+	statusRel := "components/flows/flow-status.tsx"
+	statusBlocks := extractUseQueryBlocks(stripComments(readV2(t, statusRel)))
+	reclassQuery := findQueryBlock(t, statusRel, statusBlocks, "/admin/api/flows/reclassify/status")
+	if strings.Contains(reclassQuery, "refetchInterval") {
+		t.Errorf("%s reclassification-status query sets refetchInterval — it must load on page entry only", statusRel)
+	}
+	for _, opt := range []string{"refetchOnWindowFocus: false", "refetchOnReconnect: false"} {
+		if !strings.Contains(reclassQuery, opt) {
+			t.Errorf("%s reclassification-status query must explicitly set %s", statusRel, opt)
+		}
+	}
+
+	summaryQuery := findQueryBlock(t, statusRel, statusBlocks, "/admin/api/flows/summary/status")
+	for _, opt := range []string{"refetchOnWindowFocus: false", "refetchOnReconnect: false"} {
+		if !strings.Contains(summaryQuery, opt) {
+			t.Errorf("%s summary-status query must explicitly set %s", statusRel, opt)
+		}
+	}
+}
+
+// TestV2FlowsSamplesLoadFailureIsAnnounced pins that the Flow Samples error
+// banner in `flow-samples.tsx` carries `role="alert"`. Unlike inline JSX strings
+// caught by `TestV2EveryLoadFailureIsAnnounced`, the samples `"Could not load …"`
+// message is produced in `lib/flow-samples-state.ts` (`.ts`, not `.tsx`).
+func TestV2FlowsSamplesLoadFailureIsAnnounced(t *testing.T) {
+	stateSrc := stripComments(readV2(t, "lib/flow-samples-state.ts"))
+	if !strings.Contains(stateSrc, "Could not load") {
+		t.Fatal("lib/flow-samples-state.ts no longer defines the 'Could not load' samples failure text")
+	}
+
+	samplesRel := "components/flows/flow-samples.tsx"
+	samplesSrc := stripComments(readV2(t, samplesRel))
+	errBranch := regexp.MustCompile(`(?s)notice\?\.kind\s*===\s*'error'\s*\?(.*?):\s*null`).FindStringSubmatchIndex(samplesSrc)
+	if errBranch == nil {
+		t.Fatalf("%s: could not locate samplesState.notice?.kind === 'error' branch", samplesRel)
+	}
+	branchStart, branchEnd := errBranch[2], errBranch[3]
+	msgRel := strings.Index(samplesSrc[branchStart:branchEnd], "notice.message")
+	if msgRel < 0 {
+		t.Fatalf("%s: error branch does not render notice.message", samplesRel)
+	}
+	msgPos := branchStart + msgRel
+	if !alertOnContainingElement(samplesSrc, msgPos) {
+		line := strings.Count(samplesSrc[:msgPos], "\n") + 1
+		t.Errorf("%s:%d renders the samples error notice without role=\"alert\" on its containing element", samplesRel, line)
 	}
 }
 
