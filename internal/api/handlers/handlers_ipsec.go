@@ -1190,13 +1190,20 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 	// caller's snapshot (m.DeployJSON) is moved to what was written: a caller
 	// that goes on to write the record again in the same request (the bulk
 	// rollback) must not then be refused for holding the pre-merge copy.
-	base := m.DeployJSON
+	// The status and last_error carried through come from the SAME fresh read
+	// as the record: writing the caller's older last_error back onto a newer
+	// record would undo another writer's.
+	base, baseStatus, baseLastErr := m.DeployJSON, m.Status, m.LastError
 	fresh, ferr := db.GetIPSecTunnel(m.ID)
 	if ferr == nil {
 		if fst, perr := parseDeployState(fresh); perr == nil && fst != nil {
 			*st = *fst
-			base = fresh.DeployJSON
+			base, baseStatus, baseLastErr = fresh.DeployJSON, fresh.Status, fresh.LastError
 		}
+	}
+	// adopt moves the caller's snapshot to what is stored now.
+	adopt := func(deployJSON string) {
+		m.DeployJSON, m.Status, m.LastError = deployJSON, baseStatus, baseLastErr
 	}
 	changed := false
 	for i := range st.Ends {
@@ -1252,6 +1259,9 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 		}
 	}
 	if !changed {
+		// Nothing to save — but st is already the fresh state, so the caller's
+		// snapshot must match it too, or its next guarded write is refused.
+		adopt(base)
 		return nil
 	}
 	blob, err := json.Marshal(st)
@@ -1260,7 +1270,7 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 	}
 	// The status and last_error are carried through unchanged: the merge is
 	// bookkeeping, not a saga transition.
-	terr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{m.Status}, base, m.Status, m.LastError, string(blob), false, nil)
+	terr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{baseStatus}, base, baseStatus, baseLastErr, string(blob), false, nil)
 	if errors.Is(terr, database.ErrIPSecConcurrentDeploy) {
 		// Lost the race: the merge is not stored. The next read merges it from
 		// the fresh record (it is idempotent); a caller about to act on it is
@@ -1268,7 +1278,7 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 		return errIPSecMergeRaced
 	}
 	if terr == nil {
-		m.DeployJSON = string(blob)
+		adopt(string(blob))
 	}
 	return terr
 }
@@ -2142,8 +2152,10 @@ func ipsecAttachRollbackContext(db database.Store, st *ipsec.DeployState, frame 
 func ipsecApplyCollisions(ends []ipsecDeployEndReport) (bool, []string) {
 	found, list := false, []string{}
 	for _, e := range ends {
+		// Same rule as the classify loop: only a SUCCEEDED command's report is
+		// a verdict (a failed command's result is not read for collisions).
 		var rv ipsecApplyReportView
-		if len(e.Report) == 0 || json.Unmarshal(e.Report, &rv) != nil || !rv.Conflict {
+		if e.Status != database.ProbeCommandStatusSucceeded || len(e.Report) == 0 || json.Unmarshal(e.Report, &rv) != nil || !rv.Conflict {
 			continue
 		}
 		found = true
@@ -3193,6 +3205,9 @@ func (h *Handler) RollbackOrphanedIPSecTunnels(c *gin.Context) {
 		if terr != nil {
 			rep.Action = "error"
 			rep.Error = "the rollback could not be started: " + terr.Error()
+			if errors.Is(terr, database.ErrIPSecDeployRecordChanged) {
+				rep.Error = "the tunnel changed while its rollback was starting (its record was updated in the background) — nothing was sent; run the bulk cleanup again"
+			}
 			report = append(report, rep)
 			continue
 		}

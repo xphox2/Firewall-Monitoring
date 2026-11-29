@@ -832,3 +832,78 @@ func TestDiscoveryReport_UnsavedMergeIsSurfaced(t *testing.T) {
 		t.Errorf("nothing may be stored on a lost merge, got discovery state %q", got)
 	}
 }
+
+// onceRacingStore loses the first guarded deploy write, then behaves.
+type onceRacingStore struct {
+	database.Store
+	lost *bool
+}
+
+func (s onceRacingStore) TransitionIPSecDeployIfUnchanged(id uint, from []string, prev, to, lastErr, blob string, setAt bool, cmds []*models.ProbeCommand) error {
+	if !*s.lost {
+		*s.lost = true
+		return database.ErrIPSecDeployRecordChanged
+	}
+	return s.Store.TransitionIPSecDeployIfUnchanged(id, from, prev, to, lastErr, blob, setAt, cmds)
+}
+
+// A discovery merge that loses ONCE is retried and saved: the report is not
+// flagged, the record carries the findings, and the caller's snapshot is the
+// stored record.
+func TestDiscoveryReport_MergeRetriedOnce(t *testing.T) {
+	h, db := setupTestHandler(t)
+	probe, _ := setupProbeAndDevice(t, db)
+	fw := makeFortiDevice(t, db, probe.ID, "203.0.113.9")
+	opn := makeOpnsenseDevice(t, db, probe.ID, "198.51.100.7")
+	id := createTunnelRow(t, db, "fortigate", "opnsense", fw.ID, opn.ID, 1)
+	deployAndSettle(t, h, db, id, "up")
+	if resp := discoverReq(t, h, id); resp.code != http.StatusOK {
+		t.Fatalf("discover = %d: %s", resp.code, resp.body)
+	}
+	st := deployStateOf(t, db, id)
+	name := id2name(t, db, id)
+	result, _ := json.Marshal(map[string]any{"steps": []map[string]any{
+		{"path": "/api/ipsec/connections/searchConnection", "status": 200, "body": `{"total":0,"rows":[]}`},
+		{"path": "/api/ipsec/pre_shared_keys/searchItem", "status": 200, "body": `{"total":0,"rows":[]}`},
+		{"path": "/api/firewall/filter/searchRule?searchPhrase=" + name, "status": 200, "body": `{"total":0,"rows":[]}`},
+	}})
+	advComplete(t, db, probe.ID, st.DiscoveryCommandID, "succeeded", string(result))
+	m, _ := db.GetIPSecTunnel(id)
+	intent, err := database.IPSecModelToIntent(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost := false
+	rep, rerr := ipsecDiscoveryReportFor(onceRacingStore{Store: db, lost: &lost}, m, &st, intent)
+	if rerr != nil || rep.MergeRaced || !lost {
+		t.Fatalf("report: err=%v raced=%v lostOnce=%v, want the retry to save it", rerr, rep.MergeRaced, lost)
+	}
+	stored, _ := db.GetIPSecTunnel(id)
+	if got := deployStateOf(t, db, id).Ends[1].DiscoveryState; got != ipsec.DiscoveryStateClean {
+		t.Errorf("the retried merge was not saved (state %q)", got)
+	}
+	if m.DeployJSON != stored.DeployJSON {
+		t.Error("the caller's snapshot must be the stored record after the merge")
+	}
+}
+
+// A merge with nothing to add still moves the caller's snapshot to the fresh
+// record, so the caller's next guarded write is not refused.
+func TestDiscoveryMerge_NoChangeAdoptsTheFreshRecord(t *testing.T) {
+	_, db, _, id, _ := advFixture(t)
+	stale, _ := db.GetIPSecTunnel(id)
+	// Another writer changes the record (status kept).
+	st2 := deployStateOf(t, db, id)
+	st2.DiscoveryCommandID = "disc-x"
+	blob, _ := json.Marshal(st2)
+	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, stale.DeployJSON, "deploying", "", string(blob), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	var st ipsec.DeployState
+	if err := ipsecMergeDiscovery(db, stale, &st, ipsecDiscoveryOutcome{}, 99); err != nil {
+		t.Fatal(err)
+	}
+	if stale.DeployJSON != string(blob) {
+		t.Error("a no-change merge must adopt the fresh record into the caller's snapshot")
+	}
+}
