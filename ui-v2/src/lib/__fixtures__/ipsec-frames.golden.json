@@ -37,6 +37,7 @@
     ],
     "conflict": true,
     "frame": "rollback",
+    "manual_cleanup": [],
     "note": "",
     "op": "rollback",
     "rollback_ends": [
@@ -59,6 +60,7 @@
   "cleared_rolled_back": {
     "ends": [],
     "frame": "cleared",
+    "manual_cleanup": [],
     "note": "rolled back — verify failed",
     "status": "rolled_back",
     "tunnel_id": 7
@@ -86,6 +88,7 @@
       }
     ],
     "frame": "classify",
+    "manual_cleanup": [],
     "note": "an end's apply result is no longer available (command results are kept 30 days), so the deploy cannot be evaluated — the device may hold the tunnel; check it (Find on device), then Roll back or Reset",
     "sa_pending": false,
     "status": "error",
@@ -107,6 +110,7 @@
       }
     ],
     "frame": "classify",
+    "manual_cleanup": [],
     "note": "",
     "sa_pending": false,
     "status": "deploying",
@@ -142,6 +146,7 @@
       }
     ],
     "frame": "classify",
+    "manual_cleanup": [],
     "note": "both ends deployed and object-verified; verifying SA liveness…",
     "sa_pending": true,
     "status": "degraded",
@@ -185,6 +190,7 @@
       }
     ],
     "frame": "classify",
+    "manual_cleanup": [],
     "note": "",
     "sa_pending": false,
     "status": "up",
@@ -212,6 +218,7 @@
       }
     ],
     "frame": "sa",
+    "manual_cleanup": [],
     "note": "both ends deployed, object-verified, and SA up",
     "sa_pending": false,
     "status": "up",
@@ -222,6 +229,7 @@
     "collisions": [],
     "conflict": false,
     "frame": "rollback",
+    "manual_cleanup": [],
     "note": "",
     "op": "rollback",
     "rollback_ends": [
@@ -244,6 +252,7 @@
   "preflight_report": {
     "ends": [
       {
+        "blockers": [],
         "device_id": 1,
         "end": 0,
         "report": {
@@ -268,6 +277,18 @@
               "ok": false,
               "path": "/api/v2/cmdb/system/interface/wan1",
               "status_code": 403
+            },
+            {
+              "body": "{\"results\":{\"ike-tcp-port\":4500}}",
+              "check": "gd_settings",
+              "ok": true,
+              "status_code": 200
+            },
+            {
+              "body": "{\"results\":{\"admin-sport\":443}}",
+              "check": "gd_global",
+              "ok": true,
+              "status_code": 200
             }
           ],
           "conflict": false,
@@ -280,6 +301,7 @@
         "status": "succeeded"
       },
       {
+        "blockers": [],
         "device_id": 2,
         "end": 1,
         "report": null,
@@ -357,6 +379,7 @@
       }
     ],
     "frame": "rollback",
+    "manual_cleanup": [],
     "note": "end A: object in use; end B: object in use",
     "op": "rollback",
     "rollback_ends": [
@@ -382,6 +405,129 @@
           "op": "remove",
           "steps_ok": 1,
           "steps_total": 4
+        },
+        "skipped": false,
+        "status": "succeeded"
+      }
+    ],
+    "sa_pending": false,
+    "status": "rollback_failed",
+    "tunnel_id": 7
+  },
+  "rollback_failed_unreachable": {
+    "auto": false,
+    "collisions": [],
+    "conflict": false,
+    "ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 9,
+          "steps_total": 9,
+          "verified": true
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 9,
+          "steps_total": 9,
+          "verified": true
+        },
+        "status": "succeeded"
+      }
+    ],
+    "frame": "rollback",
+    "manual_cleanup": [
+      {
+        "cause": "connection reset by peer",
+        "cli": "config firewall policy\n    delete 40301\n    delete 40300\nend\nconfig router static\n    delete 40201\n    delete 40200\nend\nconfig vpn ipsec phase2-interface\n    delete fwm-t7\nend\nconfig vpn ipsec phase1-interface\n    delete fwm-t7\nend\n",
+        "device_id": 1,
+        "device_name": "fg-203.0.113.9",
+        "end": 0,
+        "owner_tag": "fwm-t7",
+        "verify_first": ""
+      }
+    ],
+    "note": "end A: the device API could not be reached on any step (connection reset by peer) — nothing was removed. Restore API access (or remove the objects from the device CLI), then Retry rollback",
+    "op": "rollback",
+    "rollback_ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "aborted": false,
+          "applied": false,
+          "conflict": false,
+          "error": "one or more objects could not be removed — see steps",
+          "op": "remove",
+          "steps": [
+            {
+              "note": "unreachable: Get \"https://10.0.5.254:443/api/v2/cmdb/firewall/policy/42901\": read tcp 10.0.5.25:52508-\u003e10.0.5.254:443: read: connection reset by peer",
+              "ok": false,
+              "op": "remove",
+              "path": "/api/v2/cmdb/firewall/policy/42901",
+              "status": 0
+            },
+            {
+              "note": "unreachable: Get \"https://10.0.5.254:443/api/v2/cmdb/firewall/policy/42900\": read tcp 10.0.5.25:52508-\u003e10.0.5.254:443: read: connection reset by peer",
+              "ok": false,
+              "op": "remove",
+              "path": "/api/v2/cmdb/firewall/policy/42900",
+              "status": 0
+            },
+            {
+              "note": "unreachable: Get \"https://10.0.5.254:443/api/v2/cmdb/router/static/42801\": read tcp 10.0.5.25:52508-\u003e10.0.5.254:443: read: connection reset by peer",
+              "ok": false,
+              "op": "remove",
+              "path": "/api/v2/cmdb/router/static/42801",
+              "status": 0
+            },
+            {
+              "note": "unreachable: Get \"https://10.0.5.254:443/api/v2/cmdb/router/static/42800\": read tcp 10.0.5.25:52508-\u003e10.0.5.254:443: read: connection reset by peer",
+              "ok": false,
+              "op": "remove",
+              "path": "/api/v2/cmdb/router/static/42800",
+              "status": 0
+            },
+            {
+              "note": "unreachable: Get \"https://10.0.5.254:443/api/v2/cmdb/vpn.ipsec/phase2-interface/fwm-tN\": read tcp 10.0.5.25:52508-\u003e10.0.5.254:443: read: connection reset by peer",
+              "ok": false,
+              "op": "remove",
+              "path": "/api/v2/cmdb/vpn.ipsec/phase2-interface/fwm-tN",
+              "status": 0
+            },
+            {
+              "note": "unreachable: Get \"https://10.0.5.254:443/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-tN\": read tcp 10.0.5.25:52508-\u003e10.0.5.254:443: read: connection reset by peer",
+              "ok": false,
+              "op": "remove",
+              "path": "/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-tN",
+              "status": 0
+            }
+          ],
+          "steps_ok": 0,
+          "steps_total": 6,
+          "verified": false
+        },
+        "skipped": false,
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": {
+          "applied": true,
+          "op": "remove",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": false
         },
         "skipped": false,
         "status": "succeeded"

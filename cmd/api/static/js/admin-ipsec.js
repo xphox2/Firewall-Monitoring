@@ -1722,6 +1722,57 @@
             '<ul style="margin:0;padding-left:16px;">' + items + '</ul></div>';
     }
 
+    // Blockers are what the server refuses Deploy on (the FortiGate IKE-TCP
+    // lockout guard): a phase1 on the interface that carries the management
+    // address hands the API port to IKE, cutting the API — and any rollback —
+    // off. Rendered red, unlike advisories, because Deploy WILL be refused.
+    function blockersHtml(list) {
+        if (!list || !list.length) return '';
+        var items = list.map(function (b) {
+            return '<li style="margin-bottom:8px;">' +
+                '<div style="font-weight:600;">' + esc(b.title || b.code) + '</div>' +
+                (b.detail ? '<div style="font-size:0.82rem;margin-top:2px;">' + esc(b.detail) + '</div>' : '') +
+                (b.remedy ? '<div style="font-size:0.82rem;margin-top:3px;color:var(--fwmon-text-mute);">' + esc(b.remedy) + '</div>' : '') +
+                '</li>';
+        }).join('');
+        return '<div class="card" style="padding:10px;margin-top:8px;border-left:3px solid var(--fwmon-sig-crit);">' +
+            '<div style="font-weight:600;color:var(--fwmon-sig-crit);margin-bottom:6px;">' +
+            'Blocks deploy · ' + list.length + ' item' + (list.length === 1 ? '' : 's') +
+            ' — Deploy is refused until this is resolved</div>' +
+            '<ul style="margin:0;padding-left:16px;">' + items + '</ul></div>';
+    }
+
+    // The lockout guard's reads (gd_*). Their verdict is the blockers/advisories,
+    // not the row: the collector's "advisory read … check skipped" note on one is
+    // not a problem when another read rules the lockout out.
+    function isGuardCheck(check) { return typeof check === 'string' && check.indexOf('gd_') === 0; }
+
+    // manualCleanupHtml is the hand-cleanup CLI for a rollback that reached an
+    // end's API on no step. Pasted CLI has no ownership check, so the server
+    // splits the keys: `cli` holds only objects this deploy created;
+    // `verify_first` must be confirmed by comment before deleting.
+    function manualCleanupHtml(list) {
+        if (!list || !list.length) return '';
+        var pre = 'white-space:pre;user-select:text;font-family:monospace;font-size:0.8rem;overflow:auto;margin:6px 0;background:var(--fwmon-surface-2,rgba(127,127,127,0.12));padding:10px;border-radius:6px;';
+        var blocks = list.map(function (m) {
+            var name = m.device_name || ('device #' + m.device_id);
+            return '<div style="margin-top:8px;">' +
+                '<div style="font-weight:600;">End ' + (m.end === 0 ? 'A' : 'B') + ' (' + esc(name) + ')' +
+                (m.cause ? ' <span style="font-weight:normal;color:var(--fwmon-text-mute);">— ' + esc(m.cause) + '</span>' : '') + '</div>' +
+                '<div style="font-size:0.82rem;color:var(--fwmon-text-mute);margin-top:2px;">Over SSH, delete in this order (FortiOS refuses a phase1 that is still referenced). ' +
+                'Before deleting, confirm each object\'s comment is <code>' + esc(m.owner_tag) + '</code> (e.g. <code>show firewall policy &lt;id&gt;</code>). ' +
+                'On a multi-VDOM box run <code>config vdom</code> / <code>edit &lt;vdom&gt;</code> first. ' +
+                'If a delete still says the object is in use, <code>diagnose sys cmdb refcnt show system.interface.name ' + esc(m.owner_tag) + '</code> lists what references it. ' +
+                'Then Retry rollback: objects already gone count as removed.</div>' +
+                (m.cli ? '<pre style="' + pre + '">' + esc(m.cli) + '</pre>' : '') +
+                (m.verify_first ? '<div style="font-size:0.82rem;color:var(--fwmon-sig-warn);">Delete these only if <code>show</code> reports comment <code>' +
+                    esc(m.owner_tag) + '</code> — this deploy may not have created them:</div><pre style="' + pre + '">' + esc(m.verify_first) + '</pre>' : '') +
+                '</div>';
+        }).join('');
+        return '<div class="card" style="padding:12px;margin-bottom:12px;border-left:4px solid var(--fwmon-sig-warn);">' +
+            '<div style="font-weight:700;color:var(--fwmon-sig-warn);">Clean up by hand — the device API could not be reached</div>' + blocks + '</div>';
+    }
+
     function endReportHtml(e, state) {
         state = state || {};
         var r = e.report;
@@ -1767,13 +1818,19 @@
             collisionBadge = b(true, false, 'no collision');
         }
         var advisories = e.advisories || [];
+        var blockers = e.blockers || [];
         var badges =
             b(r.reachable, false, r.reachable ? 'reachable' : 'unreachable') +
             b(r.auth_ok, false, r.auth_ok ? 'auth ok' : 'auth failed') +
             collisionBadge +
+            (blockers.length ? b(false, false, 'blocks deploy') : '') +
             (advisories.length ? b(false, true, advisories.length + ' advisory') : '');
         var ver = r.os_version ? '<div style="font-size:0.82rem;color:var(--fwmon-text-mute);margin-top:4px;">version: ' + esc(r.os_version) + '</div>' : '';
         var checks = (r.checks || []).map(function (c) {
+            if (isGuardCheck(c.check)) {
+                return '<li style="font-family:monospace;font-size:0.78rem;color:var(--fwmon-text-faint);">· ' +
+                    esc(c.check) + ' — port-ownership read (HTTP ' + esc(c.status_code || 0) + ')</li>';
+            }
             var mark = c.collision ? '⚠ collision' : (c.indeterminate ? '? inconclusive' : (c.ok ? '✓' : '✗'));
             return '<li style="font-family:monospace;font-size:0.78rem;color:var(--fwmon-text-mute);">' +
                 esc(mark) + ' ' + esc(c.check) + ' (HTTP ' + esc(c.status_code || 0) + ')' +
@@ -1782,7 +1839,7 @@
         return '<div class="card" style="padding:12px;">' + head +
             '<div style="margin:6px 0;">' + badges + '</div>' + ver +
             (checks ? '<ul style="margin:8px 0 0 0;padding-left:16px;">' + checks + '</ul>' : '') +
-            advisoriesHtml(advisories) + '</div>';
+            blockersHtml(blockers) + advisoriesHtml(advisories) + '</div>';
     }
 
     // A top status line so activity is visible even before per-end data changes:
@@ -1897,6 +1954,19 @@
                     pollDeploy(id, gen, Date.now(), 'deploy');
                 }).catch(function (e) {
                     if (!deployLive(gen)) return;
+                    var refused = (e && e.status === 409 && e.body && e.body.data && e.body.data.blockers) || [];
+                    if (refused.length) {
+                        // The IKE-TCP lockout gate refused it. A preflight_required
+                        // blocker is fixed by running one, so offer that here.
+                        fwmonLog.warn('[IPSec] deploy refused for tunnel ' + id + ':', refused.map(function (x) { return x.code; }).join(','));
+                        var needPreflight = refused.some(function (x) { return x.code === 'preflight_required'; });
+                        $('ipsec-deploy-body').innerHTML = deployErrorCard('Deploy refused — nothing was written.') +
+                            refused.map(function (x) {
+                                return blockersHtml([{ title: 'End ' + (x.end === 0 ? 'A' : 'B') + (x.device_name ? ' (' + x.device_name + ')' : '') + ': ' + (x.title || x.code), detail: x.detail, remedy: x.remedy }]);
+                            }).join('') +
+                            (needPreflight ? '<div style="margin-top:10px;"><button class="btn sm primary" data-action="ipsec-preflight" data-min-role="admin" data-id="' + id + '">Run preflight</button></div>' : '');
+                        return;
+                    }
                     $('ipsec-deploy-body').innerHTML = deployErrorCard('Could not start deploy: ' + esc(e.message));
                 });
             });
@@ -2208,7 +2278,8 @@
         var failed = !state.polling && !state.exhausted &&
             (status === 'error' || status === 'rolled_back' || status === 'rollback_failed');
         var banner = failed ? deployFailureBanner(data) : '';
-        $('ipsec-deploy-body').innerHTML = banner + collisionGuidance(data) + line + endsHtml;
+        var cleanup = (!state.polling && status === 'rollback_failed') ? manualCleanupHtml(data && data.manual_cleanup) : '';
+        $('ipsec-deploy-body').innerHTML = banner + cleanup + collisionGuidance(data) + line + endsHtml;
     }
 
     function pollDeploy(id, gen, startMs, op) {

@@ -56,6 +56,36 @@ export interface PreflightAdvisory {
   subject?: string;
 }
 
+/**
+ * A BLOCKING finding: the server refuses Deploy while one stands (the
+ * FortiGate IKE-TCP lockout guard). `code` is ike_tcp_lockout,
+ * lockout_undecidable or preflight_required.
+ */
+export interface PreflightBlocker {
+  code: string;
+  check?: string;
+  title?: string;
+  detail?: string;
+  remedy?: string;
+  subject?: string;
+}
+
+/** A refused deploy's 409 body lists the blockers per end. */
+export interface DeployBlocker extends PreflightBlocker {
+  end: number;
+  device_id?: number;
+  device_name?: string;
+}
+
+/**
+ * The preflight's IKE-TCP lockout guard reads (gd_*). Their outcome is
+ * expressed by the blockers/advisories, not by the row's own ✓/✗ — a 403 on
+ * the admin port, say, is harmless when another read rules the lockout out.
+ */
+export function isGuardCheck(check: string | undefined): boolean {
+  return Boolean(check && check.startsWith('gd_'));
+}
+
 export interface PreflightEnd {
   end: number;
   device_id: number;
@@ -63,6 +93,8 @@ export interface PreflightEnd {
   status: string;
   report: PreflightReport | null;
   advisories: PreflightAdvisory[];
+  /** What the deploy gate would refuse on; empty while the preflight runs. */
+  blockers: PreflightBlocker[];
   raw_result?: string;
 }
 
@@ -78,9 +110,10 @@ export type PreflightReportWire = Omit<PreflightReport, 'checks'> & {
 export interface PreflightResultWire {
   tunnel_id?: number;
   ends?: Array<
-    Omit<PreflightEnd, 'report' | 'advisories'> & {
+    Omit<PreflightEnd, 'report' | 'advisories' | 'blockers'> & {
       report?: PreflightReportWire | null;
       advisories?: PreflightAdvisory[] | null;
+      blockers?: PreflightBlocker[] | null;
     }
   > | null;
 }
@@ -166,6 +199,24 @@ export interface DeployFrameWire {
   rollback_ends?: RollbackEndWire[] | null;
   /** The frame's kind, stated by the server (v0.11.468+). */
   frame?: string;
+  /** Hand-cleanup CLI per unreachable end of a failed rollback (v0.11.470+). */
+  manual_cleanup?: ManualCleanup[] | null;
+}
+
+/**
+ * One end of a rollback_failed tunnel whose API answered on no step: the
+ * FortiOS CLI to paste over SSH. `cli` holds only objects this deploy created;
+ * `verify_first` holds keys to delete only once `show` confirms their comment
+ * is `owner_tag` (pasted CLI has no ownership check).
+ */
+export interface ManualCleanup {
+  end: number;
+  device_id: number;
+  device_name?: string;
+  owner_tag: string;
+  cause?: string;
+  cli: string;
+  verify_first: string;
 }
 
 export type DeployFrameKind = 'classify' | 'sa' | 'rollback' | 'cleared';
@@ -205,6 +256,7 @@ export interface DeployFrame {
   ends: DeployEnd[];
   applyEnds: DeployEnd[];
   rollbackEnds: RollbackEnd[];
+  manualCleanup: ManualCleanup[];
 }
 
 function normaliseApplyReport(r: ApplyReportWire | null | undefined): ApplyReport | null {
@@ -231,6 +283,7 @@ export function normalisePreflight(wire: PreflightResultWire | null | undefined)
     // A scalar JSON result (a collector error string) is not a report.
     report: e.report && typeof e.report === 'object' ? { ...e.report, checks: e.report.checks ?? [] } : null,
     advisories: e.advisories ?? [],
+    blockers: e.blockers ?? [],
     raw_result: e.raw_result || undefined,
   }));
   return { tunnel_id: wire?.tunnel_id, ends };
@@ -269,6 +322,7 @@ export function normaliseDeployFrame(wire: DeployFrameWire | null | undefined): 
       skip_reason: e.skip_reason || undefined,
       fail_reason: e.fail_reason || undefined,
     })),
+    manualCleanup: w.manual_cleanup ?? [],
   };
 }
 
@@ -393,6 +447,8 @@ export interface RunState {
   ends: EndView[];
   /** The richest failed-apply text seen on any frame of the run. */
   applyReason: string;
+  /** The latest frame's hand-cleanup CLI (rollback_failed, unreachable ends). */
+  manualCleanup: ManualCleanup[];
   phaseKey: string;
   phaseStartedAt: number;
   frames: number;
@@ -411,6 +467,7 @@ export function initialRun(op: IpsecOp, startedHere: boolean, now: number): RunS
     collisions: [],
     ends: [],
     applyReason: '',
+    manualCleanup: [],
     phaseKey: '',
     phaseStartedAt: now,
     frames: 0,
@@ -546,6 +603,9 @@ export function reduceRun(prev: RunState, frame: DeployFrame, now: number): RunS
     collisions,
     ends,
     applyReason,
+    // The server recomputes it on every frame from the stored row, so the
+    // latest frame is the truth (it empties once the tunnel is cleaned).
+    manualCleanup: frame.manualCleanup,
     phaseKey,
     phaseStartedAt: phaseKey === prev.phaseKey ? prev.phaseStartedAt : now,
     frames: prev.frames + 1,
@@ -761,6 +821,9 @@ export function preflightOutcome(result: PreflightResult): PreflightOutcome {
   if (ends.length > 0 && ends.every((e) => e.status === 'none')) {
     return { tone: 'warn', title: 'The preflight was not recorded — run it again' };
   }
+  if (ends.some((e) => e.blockers.length > 0)) {
+    return { tone: 'crit', title: 'Preflight found a blocker — Deploy will be refused' };
+  }
   const bad = ends.some(
     (e) =>
       e.status !== 'succeeded' ||
@@ -770,7 +833,10 @@ export function preflightOutcome(result: PreflightResult): PreflightOutcome {
       e.report.conflict === true ||
       e.report.indeterminate === true ||
       Boolean(e.report.error) ||
-      e.report.checks.some((c) => !c.ok || c.collision || c.indeterminate),
+      // Guard reads speak through blockers/advisories (checked above), not
+      // through their own row: a 403 on one is harmless when another read
+      // rules the lockout out.
+      e.report.checks.some((c) => !isGuardCheck(c.check) && (!c.ok || c.collision || c.indeterminate)),
   );
   if (bad) return { tone: 'warn', title: 'Preflight finished with problems — read each end below' };
   return { tone: 'ok', title: 'Preflight passed on both ends' };
