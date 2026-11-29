@@ -25,6 +25,10 @@ import (
 // deploy state, with both apply commands still pending.
 func advFixture(t *testing.T) (*Handler, *database.Database, *models.Probe, uint, ipsec.DeployState) {
 	t.Helper()
+	// The advancer's rest and error-dedupe state is package-level and keyed by
+	// tunnel id; every test's fresh database reuses the same ids.
+	ipsecAdvanceIdle.forgetExcept(nil)
+	ipsecAdvanceLog.forgetExcept(nil)
 	h, db := setupTestHandler(t)
 	probe, _ := setupProbeAndDevice(t, db)
 	devA := makeFortiDevice(t, db, probe.ID, "203.0.113.9")
@@ -200,7 +204,7 @@ func TestAdvancer_LostRace_RebuildsFromStoredRow(t *testing.T) {
 		t.Fatalf("poll = %v, want up", data["status"])
 	}
 	before := advCommandCount(t, db)
-	frame, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{Unattended: true})
+	frame, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{})
 	if err != nil {
 		t.Fatalf("advance: %v", err)
 	}
@@ -218,8 +222,9 @@ func TestAdvancer_LostRace_RebuildsFromStoredRow(t *testing.T) {
 	}
 }
 
-// (f) a draft or an up tunnel is never touched.
-func TestAdvancer_IgnoresOtherStatuses(t *testing.T) {
+// (f) the advancer lists only deploying and degraded tunnels, and an
+// evaluation of a settled (up) tunnel writes nothing even when called.
+func TestAdvancer_SettledTunnelIsNeverWritten(t *testing.T) {
 	_, db, _, id, _ := advFixture(t)
 	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).Update("status", "up").Error; err != nil {
 		t.Fatal(err)
@@ -229,6 +234,15 @@ func TestAdvancer_IgnoresOtherStatuses(t *testing.T) {
 	after, _ := db.GetIPSecTunnel(id)
 	if after.Status != "up" || after.DeployJSON != before.DeployJSON || after.LastError != before.LastError {
 		t.Fatalf("an up tunnel was changed: %q", after.Status)
+	}
+	// Called directly (the poll path), the classify switch only runs for
+	// deploying: a settled tunnel is reported, never transitioned.
+	_, transitioned, err := advanceIPSecDeploy(db, after, advanceOpts{})
+	if err != nil || transitioned {
+		t.Fatalf("evaluating an up tunnel: transitioned=%v err=%v", transitioned, err)
+	}
+	if again, _ := db.GetIPSecTunnel(id); again.Status != "up" || again.DeployJSON != before.DeployJSON {
+		t.Fatalf("evaluating an up tunnel changed it: %q", again.Status)
 	}
 }
 
@@ -310,8 +324,8 @@ func TestAdvancer_MissingAndPending_StaysDeploying(t *testing.T) {
 	}
 }
 
-// The unattended age guard: an old failure nobody reviewed is NOT rolled back
-// automatically; a fresh one is. The watched poll is not affected.
+// The age guard: an old failure nobody reviewed is NOT rolled back
+// automatically — by the advancer or by a poll; a fresh one is.
 func TestAdvancer_AgeGuard(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -321,7 +335,10 @@ func TestAdvancer_AgeGuard(t *testing.T) {
 	}{
 		{"old unattended", 2 * time.Hour, false, "error"},
 		{"fresh unattended", 5 * time.Minute, false, "rolling_back"},
-		{"old watched", 2 * time.Hour, true, "rolling_back"},
+		// A GET is not a decision: opening View progress on an old failure
+		// must not be what removes the tunnel.
+		{"old via the poll", 2 * time.Hour, true, "error"},
+		{"fresh via the poll", 5 * time.Minute, true, "rolling_back"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, db, probe, id, st := advFixture(t)
@@ -482,7 +499,7 @@ func TestAdvancer_SameStatusWriterIsNotOverwritten(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := advCommandCount(t, db)
-		frame, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{Unattended: true})
+		frame, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{})
 		if err != nil || transitioned {
 			t.Fatalf("stale advance: transitioned=%v err=%v", transitioned, err)
 		}
@@ -522,7 +539,7 @@ func TestAdvancer_SameStatusWriterIsNotOverwritten(t *testing.T) {
 		if err := db.TransitionIPSecDeploy(id, []string{"degraded"}, "degraded", "", string(blob), false, nil); err != nil {
 			t.Fatal(err)
 		}
-		_, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{Unattended: true})
+		_, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{})
 		if err != nil || transitioned {
 			t.Fatalf("stale SA advance: transitioned=%v err=%v", transitioned, err)
 		}
@@ -550,5 +567,125 @@ func TestRebuildAfterLostRace_DepthOneReportsStoredRow(t *testing.T) {
 	}
 	if ends, ok := frame["ends"].([]ipsecDeployEndReport); !ok || ends == nil {
 		t.Errorf("ends must be a non-nil list, got %#v", frame["ends"])
+	}
+}
+
+// M2: a collision report means nothing was written on that end, whatever its
+// aborted flag says — it must never become a rollback aimed at objects that
+// existed before the deploy.
+func TestAdvancer_CollisionWithoutAbortedFlag_NoRollback(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	collision := `{"applied":false,"verified":false,"conflict":true,"collisions":["/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-x"]}`
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", collision)
+	}
+	before := advCommandCount(t, db)
+	AdvanceIPSecDeploys(context.Background(), db)
+	if s, _ := advStatus(t, db, id); s != "error" {
+		t.Fatalf("status = %q, want error (nothing was written, nothing to reverse)", s)
+	}
+	if after := advCommandCount(t, db); after != before {
+		t.Errorf("a collision queued %d commands", after-before)
+	}
+}
+
+// M3: the automatic rollback's frames keep the collision evidence (why the
+// deploy failed), and every frame names its kind.
+func TestDeployFrame_AutoRollbackKeepsCollisionEvidence(t *testing.T) {
+	h, db, probe, id, st := advFixture(t)
+	body := advRawPoll(t, h, id)
+	if !strings.Contains(body, `"frame":"classify"`) {
+		t.Errorf("classify frame lacks its kind: %s", body)
+	}
+	advComplete(t, db, probe.ID, st.Ends[0].CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	advComplete(t, db, probe.ID, st.Ends[1].CommandID, "succeeded", `{"applied":false,"aborted":true,"conflict":true,"collisions":["phase1/fwm-x"]}`)
+	AdvanceIPSecDeploys(context.Background(), db) // end A wrote → compensating rollback
+	if s, _ := advStatus(t, db, id); s != "rolling_back" {
+		t.Fatalf("status = %q, want rolling_back", s)
+	}
+	// Top-level fields, decoded: the raw apply report inside apply_ends also
+	// says "conflict":true, so a substring check could not tell them apart.
+	data := pollDeploy(t, h, id)
+	if data["frame"] != "rollback" || data["conflict"] != true {
+		t.Errorf("rolling_back frame: frame=%v conflict=%v, want rollback / true", data["frame"], data["conflict"])
+	}
+	if cols, _ := data["collisions"].([]any); len(cols) != 1 || cols[0] != "phase1/fwm-x" {
+		t.Errorf("collisions = %v, want [phase1/fwm-x]", data["collisions"])
+	}
+}
+
+// L1: an end whose rollback command was never recorded reads as FAILED, the
+// same verdict ResolveIPSecRollback reaches.
+func TestRollbackEnds_UnrecordedCommandIsFailed(t *testing.T) {
+	_, db, _, _, st := advFixture(t)
+	st.Rollback = &ipsec.RollbackState{Ends: []ipsec.RollbackEndState{{End: 0, DeviceID: st.Ends[0].DeviceID}, {End: 1, DeviceID: st.Ends[1].DeviceID}}}
+	rb, err := ipsecReadRollbackEnds(db, &st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rb {
+		if r.Status != "failed" || !strings.Contains(r.FailReason, "not recorded") {
+			t.Errorf("end %d = %+v, want failed / not recorded", r.End, r)
+		}
+	}
+}
+
+// L6: the record guard itself — a stale snapshot affects 0 rows and inserts
+// none of its commands.
+func TestTransitionIfUnchanged_StaleSnapshotWritesNothing(t *testing.T) {
+	_, db, _, id, _ := advFixture(t)
+	row, _ := db.GetIPSecTunnel(id)
+	before := advCommandCount(t, db)
+	cmd := &models.ProbeCommand{CommandID: "stale-cmd", ProbeID: 1, DeviceID: row.ADeviceID, Type: database.ProbeCommandTypeIPSecStatus}
+	err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployJSON+" ", "degraded", "", row.DeployJSON, false, []*models.ProbeCommand{cmd})
+	if !errors.Is(err, database.ErrIPSecConcurrentDeploy) {
+		t.Fatalf("err = %v, want ErrIPSecConcurrentDeploy", err)
+	}
+	if s, _ := advStatus(t, db, id); s != "deploying" {
+		t.Errorf("a stale snapshot moved the row to %q", s)
+	}
+	if after := advCommandCount(t, db); after != before {
+		t.Errorf("a stale snapshot inserted %d commands", after-before)
+	}
+	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployJSON, "deploying", "", row.DeployJSON, false, nil); err != nil {
+		t.Errorf("the current snapshot must write: %v", err)
+	}
+}
+
+// L3: an inconclusive degraded tunnel is re-read once a minute, not every
+// tick; a deploying one every tick.
+func TestAdvancer_InconclusiveDegradedBacksOff(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	now := time.Now()
+	origNow := ipsecAdvanceNow
+	t.Cleanup(func() { ipsecAdvanceNow = origNow; ipsecAdvanceIdle.wake(id) })
+	ipsecAdvanceNow = func() time.Time { return now }
+	AdvanceIPSecDeploys(context.Background(), db) // → degraded, probes queued
+	// The SA probes fail: inconclusive, the tunnel stays degraded.
+	for _, e := range deployStateOf(t, db, id).Ends {
+		advComplete(t, db, probe.ID, e.StatusCommandID, "failed", "unknown command type")
+	}
+	calls := 0
+	orig := ipsecAdvanceTunnel
+	t.Cleanup(func() { ipsecAdvanceTunnel = orig })
+	ipsecAdvanceTunnel = func(db database.Store, m *models.IPSecTunnel, opts advanceOpts) (gin.H, bool, error) {
+		calls++
+		return orig(db, m, opts)
+	}
+	AdvanceIPSecDeploys(context.Background(), db) // evaluated: inconclusive → rests
+	AdvanceIPSecDeploys(context.Background(), db) // resting
+	if calls != 1 {
+		t.Fatalf("evaluations within the minute = %d, want 1", calls)
+	}
+	now = now.Add(ipsecDegradedIdleRecheck + time.Second)
+	AdvanceIPSecDeploys(context.Background(), db)
+	if calls != 2 {
+		t.Fatalf("after the minute: evaluations = %d, want 2", calls)
+	}
+	if s, _ := advStatus(t, db, id); s != "degraded" {
+		t.Fatalf("status = %q, want degraded (inconclusive)", s)
 	}
 }

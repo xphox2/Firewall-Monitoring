@@ -1244,9 +1244,9 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 	}
 	// The status and last_error are carried through unchanged: the merge is
 	// bookkeeping, not a saga transition.
-	terr := db.TransitionIPSecDeploy(m.ID, []string{m.Status}, m.Status, m.LastError, string(blob), false, nil)
+	terr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{m.Status}, m.DeployJSON, m.Status, m.LastError, string(blob), false, nil)
 	if errors.Is(terr, database.ErrIPSecConcurrentDeploy) {
-		return nil // lost the race — the poll merged them already
+		return nil // lost the race — the next read merges them from the fresh record
 	}
 	return terr
 }
@@ -1387,7 +1387,7 @@ func (h *Handler) DiscoverIPSecTunnel(c *gin.Context) {
 		httputil.InternalError(c, "Failed to encode deploy state", merr)
 		return
 	}
-	werr := db.TransitionIPSecDeploy(id, []string{m.Status}, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd})
+	werr := db.TransitionIPSecDeployIfUnchanged(id, []string{m.Status}, m.DeployJSON, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd})
 	if werr != nil {
 		if errors.Is(werr, database.ErrIPSecConcurrentDeploy) {
 			c.JSON(http.StatusConflict, response.Error("the tunnel changed while the discovery was starting — refresh and retry"))
@@ -1893,25 +1893,26 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 
 // advanceOpts tunes one advanceIPSecDeploy call.
 type advanceOpts struct {
-	// Unattended is set by the background advancer: nobody is watching the
-	// tunnel, so an automatic rollback of an OLD failure is withheld (see
-	// ipsecUnattendedRollbackMaxAge).
-	Unattended bool
 	// depth counts the re-reads after a lost race. The rebuild at depth 1
 	// never writes from the classify switch, so the recursion ends there.
+	// (The SA evaluation a rebuild may reach is a separate, fresh outcome on
+	// a row that is still degraded; its write is guarded like any other.)
 	depth int
 }
 
-// ipsecUnattendedRollbackMaxAge bounds the automatic rollback the background
-// advancer may start on its own.
+// ipsecAutoRollbackMaxAge bounds the automatic (compensating) rollback.
 //
 // WHY: the deploy saga used to advance only while someone polled. A tunnel
 // deployed and then left unwatched could sit at `deploying` for weeks — and
 // it may be carrying traffic. A failure that is minutes old is the designed
 // case for a compensating rollback (an apply command lives at most 15 min);
 // a failure that is hours old was never reviewed, and removing config from
-// two firewalls nobody is looking at is the operator's decision, not ours.
-const ipsecUnattendedRollbackMaxAge = time.Hour
+// two firewalls is then the operator's decision, not ours.
+//
+// It applies to the poll too, not only to the background advancer: a GET is
+// not a decision. Opening "View progress" on an old failure must not be what
+// removes the tunnel — the panel offers Rollback for that.
+const ipsecAutoRollbackMaxAge = time.Hour
 
 // ipsecPrunedApplyReason is the last_error of a deploy whose apply result is
 // gone (terminal command rows are deleted after 30 days) before anything
@@ -2018,7 +2019,12 @@ func ipsecReadRollbackEnds(db database.Store, st *ipsec.DeployState) ([]ipsecRol
 		case rr.Skipped:
 			rr.Status = "skipped"
 		case rr.FailReason != "" && cid == "":
-			rr.Status = ipsecStatusFailedEnd
+			rr.Status = ipsecEndStatusFailed
+		case cid == "":
+			// ResolveIPSecRollback counts this end as a FAILURE; the card says
+			// the same thing.
+			rr.Status = ipsecEndStatusFailed
+			rr.FailReason = fmt.Sprintf("end %c: a rollback command was not recorded — verify the device", 'A'+e.End)
 		case cid != "":
 			cmd, err := db.GetProbeCommandByCommandID(cid)
 			if err != nil {
@@ -2036,9 +2042,19 @@ func ipsecReadRollbackEnds(db database.Store, st *ipsec.DeployState) ([]ipsecRol
 	return out, nil
 }
 
-// ipsecStatusFailedEnd is the rollback end status for a remove that could not
-// be built (no command was ever sent).
-const ipsecStatusFailedEnd = "failed"
+// ipsecEndStatusFailed is the rollback END status for a remove that could not
+// be built or was never recorded (no command was ever sent). It is an end
+// status, not a tunnel status.
+const ipsecEndStatusFailed = "failed"
+
+// The frame kinds GET …/deploy sends as `frame`, so a client never has to
+// infer the kind from which keys happen to be present.
+const (
+	ipsecFrameClassify = "classify" // a deploy's per-end apply results
+	ipsecFrameSA       = "sa"       // the SA-liveness evaluation of a degraded tunnel
+	ipsecFrameRollback = "rollback" // a rollback in progress or kept after failing
+	ipsecFrameCleared  = "cleared"  // no deploy record (after a clean rollback / reset)
+)
 
 // ipsecAttachRollbackContext puts the rollback on the frame whenever the
 // record still holds one: the op, whether it was automatic, and each end's
@@ -2058,31 +2074,61 @@ func ipsecAttachRollbackContext(db database.Store, st *ipsec.DeployState, frame 
 		return err
 	}
 	frame["op"] = "rollback"
+	frame["frame"] = ipsecFrameRollback
 	frame["auto"] = st.Rollback.Auto
 	frame["rollback_ends"] = rb
-	// A collision describes the original apply, not the rollback: the
-	// "Rollback, then Deploy" advice would be wrong here.
-	frame["conflict"] = false
-	frame["collisions"] = []string{}
 	if st.Rollback.Auto {
 		ae, aerr := ipsecReadApplyEnds(db, st)
 		if aerr != nil {
 			return aerr
 		}
 		frame["apply_ends"] = ae
+		// The collision is the EVIDENCE of why the deploy failed — kept, not
+		// erased. (The client turns the "Rollback, then Deploy" advice into
+		// "the rollback leaves these objects in place": the collector never
+		// removes an object it did not create.)
+		if _, has := frame["conflict"]; !has {
+			frame["conflict"], frame["collisions"] = ipsecApplyCollisions(ae)
+		}
+	} else if _, has := frame["conflict"]; !has {
+		frame["conflict"], frame["collisions"] = false, []string{}
 	}
 	return nil
 }
 
-// ipsecDeployOlderThan reports whether the deploy record is older than age.
-// A missing or unreadable stamp counts as old: the guard exists to withhold
-// an unattended rollback, so an unknown age must not license one.
-func ipsecDeployOlderThan(st *ipsec.DeployState, age time.Duration) bool {
+// ipsecApplyCollisions collects the collision evidence from apply reports.
+func ipsecApplyCollisions(ends []ipsecDeployEndReport) (bool, []string) {
+	found, list := false, []string{}
+	for _, e := range ends {
+		var rv ipsecApplyReportView
+		if len(e.Report) == 0 || json.Unmarshal(e.Report, &rv) != nil || !rv.Conflict {
+			continue
+		}
+		found = true
+		list = append(list, rv.Collisions...)
+	}
+	return found, list
+}
+
+// ipsecDeployAge returns how old the deploy record is. ok is false when the
+// record carries no readable deploy time — the age guard then treats it as
+// old: it exists to withhold an automatic rollback, so an unknown age must
+// not license one.
+func ipsecDeployAge(st *ipsec.DeployState) (age time.Duration, ok bool) {
 	t, err := time.Parse(time.RFC3339, strings.TrimSpace(st.DeployedAt))
 	if err != nil {
-		return true
+		return 0, false
 	}
-	return time.Since(t) > age
+	return time.Since(t), true
+}
+
+// ipsecWithheldRollbackReason explains a withheld automatic rollback.
+func ipsecWithheldRollbackReason(st *ipsec.DeployState, failMsg string) string {
+	when := "the deploy record carries no deploy time"
+	if age, ok := ipsecDeployAge(st); ok {
+		when = "the deploy started " + age.Round(time.Minute).String() + " ago"
+	}
+	return "a deploy end failed and nobody reviewed it in time (" + when + ") — automatic rollback withheld; review, then Roll back or Reset (" + firstNonEmpty(failMsg, "deploy failed") + ")"
 }
 
 // ipsecTransition performs one guarded deploy write, guarded on the status AND
@@ -2114,9 +2160,9 @@ func ipsecRebuildAfterLostRace(db database.Store, id uint, opts advanceOpts) (gi
 	}
 	if opts.depth > 0 {
 		// Lost twice in a row: report the stored row as it stands.
-		return gin.H{"tunnel_id": fresh.ID, "status": fresh.Status, "ends": []ipsecDeployEndReport{}, "note": fresh.LastError}, false, nil
+		return gin.H{"tunnel_id": fresh.ID, "status": fresh.Status, "ends": []ipsecDeployEndReport{}, "note": fresh.LastError, "frame": ipsecFrameCleared}, false, nil
 	}
-	frame, _, ferr := advanceIPSecDeploy(db, fresh, advanceOpts{Unattended: opts.Unattended, depth: opts.depth + 1})
+	frame, _, ferr := advanceIPSecDeploy(db, fresh, advanceOpts{depth: opts.depth + 1})
 	return frame, false, ferr
 }
 
@@ -2180,7 +2226,7 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 		// Reopen / fresh-load after a terminal transition: the deploy record was
 		// cleared, so there are no ends — surface the persisted last_error as the
 		// reason so the banner isn't blank.
-		return gin.H{"tunnel_id": m.ID, "status": m.Status, "ends": []ipsecDeployEndReport{}, "note": m.LastError}, false, nil
+		return gin.H{"tunnel_id": m.ID, "status": m.Status, "ends": []ipsecDeployEndReport{}, "note": m.LastError, "frame": ipsecFrameCleared}, false, nil
 	}
 
 	out := make([]ipsecDeployEndReport, 0, 2)
@@ -2264,7 +2310,13 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 			} else {
 				anyBad = true
 				failMsg = firstNonEmpty(failMsg, applyFailReason(rv), "apply did not complete")
-				if !rv.Aborted { // applied-but-unverified / partial write ⇒ something was written
+				// applied-but-unverified / partial write ⇒ something was written.
+				// A COLLISION is a pre-write abort too: the collector checks for
+				// existing objects before its first write, and the server owns
+				// that rule rather than trusting the report's aborted flag —
+				// otherwise a collision would roll back, and the removal would
+				// be aimed at objects that were there before the deploy.
+				if !rv.Aborted && !rv.Conflict {
 					allAbortedPreWrite = false
 				}
 			}
@@ -2327,12 +2379,13 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 			note = firstNonEmpty(failMsg, "deploy aborted before any write")
 			blob, _ := json.Marshal(st)
 			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
-		case opts.Unattended && ipsecDeployOlderThan(st, ipsecUnattendedRollbackMaxAge):
+		case func() bool { age, ok := ipsecDeployAge(st); return !ok || age > ipsecAutoRollbackMaxAge }():
 			// A deploy end failed long ago and nobody reviewed it. Removing
-			// config from two firewalls nobody is watching is not ours to do:
-			// the record is kept and the operator decides.
+			// config from two firewalls is then not ours to do — whoever is
+			// asking (the background advancer or a poll): the record is kept
+			// and the operator decides.
 			status = ipsecStatusError
-			note = "a deploy end failed long ago and nobody reviewed it — automatic rollback withheld; review, then Roll back or Reset (" + firstNonEmpty(failMsg, "deploy failed") + ")"
+			note = ipsecWithheldRollbackReason(st, failMsg)
 			blob, _ := json.Marshal(st)
 			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
 		default:
@@ -2420,6 +2473,7 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 	frame := gin.H{
 		"tunnel_id": m.ID, "status": status, "note": note, "ends": out,
 		"conflict": anyConflict, "collisions": collisions, "sa_pending": saPending,
+		"frame": ipsecFrameClassify,
 	}
 	if aerr := ipsecAttachRollbackContext(db, st, frame); aerr != nil {
 		return nil, false, advErr("Failed to read command", aerr)
@@ -2581,6 +2635,7 @@ func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipse
 		return gin.H{
 			"tunnel_id": id, "status": m.Status, "sa_pending": true,
 			"note": "deployed and object-verified — verifying SA liveness…", "ends": out,
+			"frame": ipsecFrameSA,
 		}, false, nil
 	}
 
@@ -2613,6 +2668,7 @@ func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipse
 	}
 	return gin.H{
 		"tunnel_id": id, "status": status, "note": note, "ends": out, "sa_pending": false,
+		"frame": ipsecFrameSA,
 	}, won, nil
 }
 
@@ -2736,7 +2792,7 @@ func (h *Handler) RollbackIPSecTunnel(c *gin.Context) {
 	// banner reads "rolled back — operator-initiated rollback" instead of
 	// synthesizing the misleading "deploy failed" when LastError is empty. The
 	// auto-rollback path still carries the real deploy failure.
-	if terr := db.TransitionIPSecDeploy(id, fromStatuses, ipsecStatusRollingBack, "operator-initiated rollback", string(blob), false, cmds); terr != nil {
+	if terr := db.TransitionIPSecDeployIfUnchanged(id, fromStatuses, m.DeployJSON, ipsecStatusRollingBack, "operator-initiated rollback", string(blob), false, cmds); terr != nil {
 		if errors.Is(terr, database.ErrIPSecConcurrentDeploy) {
 			c.JSON(http.StatusConflict, response.Error("tunnel is not in a rollback-able state (nothing deployed, or a deploy/rollback is in progress)"))
 			return
@@ -3031,7 +3087,7 @@ func (h *Handler) RollbackOrphanedIPSecTunnels(c *gin.Context) {
 				report = append(report, rep)
 				continue
 			}
-			if werr := db.TransitionIPSecDeploy(m.ID, []string{m.Status}, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd}); werr != nil {
+			if werr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{m.Status}, m.DeployJSON, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd}); werr != nil {
 				rep.Action = "error"
 				rep.Error = "the discovery probe could not be started: " + werr.Error()
 				report = append(report, rep)
@@ -3070,7 +3126,7 @@ func (h *Handler) RollbackOrphanedIPSecTunnels(c *gin.Context) {
 			continue
 		}
 		fromStatuses := []string{ipsecStatusDegraded, ipsecStatusUp, ipsecStatusDown, ipsecStatusError, ipsecStatusRollbackFailed, ipsecStatusDeploying}
-		terr := db.TransitionIPSecDeploy(m.ID, fromStatuses, ipsecStatusRollingBack, "bulk orphaned rollback", string(blob), false, cmds)
+		terr := db.TransitionIPSecDeployIfUnchanged(m.ID, fromStatuses, m.DeployJSON, ipsecStatusRollingBack, "bulk orphaned rollback", string(blob), false, cmds)
 		if terr != nil {
 			rep.Action = "error"
 			rep.Error = "the rollback could not be started: " + terr.Error()
@@ -3243,7 +3299,7 @@ func (h *Handler) RecheckIPSecTunnel(c *gin.Context) {
 		return
 	}
 	fromStatuses := []string{ipsecStatusUp, ipsecStatusDown, ipsecStatusDegraded}
-	if terr := db.TransitionIPSecDeploy(id, fromStatuses, ipsecStatusDegraded, "", string(blob), false, sCmds); terr != nil {
+	if terr := db.TransitionIPSecDeployIfUnchanged(id, fromStatuses, m.DeployJSON, ipsecStatusDegraded, "", string(blob), false, sCmds); terr != nil {
 		if errors.Is(terr, database.ErrIPSecConcurrentDeploy) {
 			c.JSON(http.StatusConflict, response.Error("tunnel state changed — refresh and retry"))
 			return

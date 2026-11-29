@@ -22,7 +22,7 @@ import {
   runTerminal,
   saVerdict,
   showApply,
-  showCollision,
+  collisionCard,
   windowPolls,
   type ApplyReport,
   type DeployFrameWire,
@@ -428,8 +428,15 @@ export function IpsecOperationPanel({
   // The run state is folded INSIDE the query function: the query's data is the
   // reduced run, so every rule that depends on earlier frames lives in
   // reduceRun and the render reads one value.
-  const runRef = useRef<RunState>(initialRun(op, startedHere, startedAt));
+  const runRef = useRef<RunState | null>(null);
+  if (runRef.current === null) runRef.current = initialRun(op, startedHere, startedAt);
   const pollsRef = useRef(0);
+  // Reads are stamped in REQUEST order. Two can overlap (Check again during
+  // an interval read, a retry); a reply older than the last one folded is
+  // dropped, so a late frame can never move the run backwards (up → deploying).
+  const reqSeq = useRef(0);
+  const foldedSeq = useRef(0);
+  const lastPreflight = useRef<PreflightResult | null>(null);
   // "Check again" re-arms the window from the poll count at that moment.
   const [armBase, setArmBase] = useState(0);
   const [confirm, setConfirm] = useState<'rollback' | 'reset' | null>(null);
@@ -437,17 +444,27 @@ export function IpsecOperationPanel({
   const query = useQuery<OpData>({
     queryKey: ['ipsec-op', tunnelId, op, runId],
     queryFn: async () => {
+      reqSeq.current += 1;
+      const seq = reqSeq.current;
       if (op === 'preflight') {
         const wire = await apiFetch<PreflightResultWire>(
           `/admin/api/ipsec/tunnels/${tunnelId}/preflight`,
         );
-        pollsRef.current += 1;
-        return { kind: 'preflight', result: normalisePreflight(wire), polls: pollsRef.current };
+        if (seq > foldedSeq.current || !lastPreflight.current) {
+          foldedSeq.current = seq;
+          lastPreflight.current = normalisePreflight(wire);
+          pollsRef.current += 1;
+        }
+        return { kind: 'preflight', result: lastPreflight.current as PreflightResult, polls: pollsRef.current };
       }
       const wire = await apiFetch<DeployFrameWire>(`/admin/api/ipsec/tunnels/${tunnelId}/deploy`);
-      runRef.current = reduceRun(runRef.current, normaliseDeployFrame(wire), Date.now());
-      pollsRef.current += 1;
-      return { kind: 'deploy', run: runRef.current, polls: pollsRef.current };
+      const prior = runRef.current as RunState;
+      if (seq > foldedSeq.current) {
+        foldedSeq.current = seq;
+        runRef.current = reduceRun(prior, normaliseDeployFrame(wire), Date.now());
+        pollsRef.current += 1;
+      }
+      return { kind: 'deploy', run: runRef.current as RunState, polls: pollsRef.current };
     },
     enabled: polling,
     gcTime: 0,
@@ -661,7 +678,7 @@ export function IpsecOperationPanel({
         <div className="space-y-4" data-testid="ipsec-op-panel">
           {statusBlock}
 
-          {run && showCollision(run) ? (
+          {run && collisionCard(run) === 'advice' ? (
             <div className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 p-3 text-xs">
               <div className="font-semibold text-sig-warn-text">Object collision — nothing was written</div>
               <p className="mt-1 break-words text-text-dim">
@@ -684,6 +701,25 @@ export function IpsecOperationPanel({
                   NOT roll back — resolve the conflicting object on the device, then retry.
                 </li>
               </ul>
+            </div>
+          ) : null}
+          {run && collisionCard(run) === 'evidence' ? (
+            <div
+              className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 p-3 text-xs"
+              data-testid="ipsec-op-collision-evidence"
+            >
+              <div className="font-semibold text-sig-warn-text">Object collision — why the deploy failed</div>
+              <p className="mt-1 break-words text-text-dim">
+                These objects already existed on the device
+                {run.collisions.length > 0 ? (
+                  <>
+                    {': '}
+                    <span className="font-mono">{run.collisions.join(', ')}</span>
+                  </>
+                ) : null}
+                . The rollback leaves them in place: the collector never removes an object it did
+                not create. Resolve them on the device before deploying again.
+              </p>
             </div>
           ) : null}
 

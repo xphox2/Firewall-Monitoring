@@ -164,9 +164,13 @@ export interface DeployFrameWire {
   ends?: DeployEndWire[] | null;
   apply_ends?: DeployEndWire[] | null;
   rollback_ends?: RollbackEndWire[] | null;
+  /** The frame's kind, stated by the server (v0.11.468+). */
+  frame?: string;
 }
 
 export type DeployFrameKind = 'classify' | 'sa' | 'rollback' | 'cleared';
+
+const FRAME_KINDS: ReadonlySet<string> = new Set(['classify', 'sa', 'rollback', 'cleared']);
 
 export interface DeployEnd {
   end: number;
@@ -235,8 +239,12 @@ export function normalisePreflight(wire: PreflightResultWire | null | undefined)
 export function normaliseDeployFrame(wire: DeployFrameWire | null | undefined): DeployFrame {
   const w = wire ?? {};
   const ends = (w.ends ?? []).map(normaliseDeployEnd);
+  // The server names the kind. Inferring it from which keys are present is
+  // only the fallback for an older server: a shape change there would route
+  // a frame to the wrong reducer branch.
   let kind: DeployFrameKind;
-  if (w.op === 'rollback') kind = 'rollback';
+  if (w.frame && FRAME_KINDS.has(w.frame)) kind = w.frame as DeployFrameKind;
+  else if (w.op === 'rollback') kind = 'rollback';
   else if (w.conflict === undefined && w.sa_pending !== undefined) kind = 'sa';
   else if (w.conflict === undefined && ends.length === 0) kind = 'cleared';
   else kind = 'classify';
@@ -573,11 +581,26 @@ export function runAuto(run: RunState): boolean {
   return !NOT_AUTOMATIC_NOTE_PREFIXES.some((p) => note.startsWith(p));
 }
 
-/** The collision card describes an apply; it is wrong on any rollback. */
+/**
+ * Which collision card to show.
+ *
+ * 'advice' — the deploy stopped on objects that already exist: roll back
+ * first if they are ours, fix the device if not.
+ * 'evidence' — a rollback is (or was) running: the advice would be wrong, but
+ * the collision is still WHY the deploy failed. The collector never removes an
+ * object it did not create, so the rollback leaves those objects in place.
+ */
+export function collisionCard(run: RunState): 'advice' | 'evidence' | null {
+  if (!run.conflict) return null;
+  if (run.sawRollback || run.status === 'rolled_back' || run.status === 'rollback_failed' || run.status === 'rolling_back') {
+    return 'evidence';
+  }
+  return 'advice';
+}
+
+/** Whether the "roll back, then deploy" collision advice applies. */
 export function showCollision(run: RunState): boolean {
-  if (!run.conflict) return false;
-  if (run.sawRollback) return false;
-  return run.status !== 'rolled_back' && run.status !== 'rollback_failed';
+  return collisionCard(run) === 'advice';
 }
 
 /** Whether the deploy (apply) half of an end card is relevant to this run. */

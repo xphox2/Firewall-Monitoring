@@ -6,6 +6,7 @@ import (
 	"log"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"firewall-mon/internal/database"
 )
@@ -27,13 +28,15 @@ import (
 // degraded). Running in one goroutine keeps this from interleaving with the
 // banking; the others race exactly as they already did with the UI poll.
 //
-// It applies the SAME rules as the poll (advanceIPSecDeploy), with one
-// difference: it is unattended, so it never starts an automatic rollback of a
-// failure older than ipsecUnattendedRollbackMaxAge.
+// It applies the SAME rules as the poll (advanceIPSecDeploy) — including the
+// age guard: neither starts an automatic rollback of a failure older than
+// ipsecAutoRollbackMaxAge.
 //
-// Known cost: a degraded tunnel whose SA stays inconclusive is re-read every
-// tick (one tunnel load and two command reads, no writes) for as long as it
-// stays degraded.
+// A degraded tunnel whose SA stays inconclusive never settles by design (a
+// guessed up/down is worse than an honest degraded), so it would be re-read
+// every tick forever. Once an evaluation of it changed nothing and had no
+// probe in flight, it is re-read only every ipsecDegradedIdleRecheck. A
+// watched one is still evaluated by the panel's own poll.
 func AdvanceIPSecDeploys(ctx context.Context, db database.Store) {
 	ids, err := db.ListIPSecTunnelsByStatus(ipsecAdvanceStatuses)
 	if err != nil {
@@ -41,15 +44,69 @@ func AdvanceIPSecDeploys(ctx context.Context, db database.Store) {
 		return
 	}
 	ipsecAdvanceLog.clear(0)
+	now := ipsecAdvanceNow()
 	live := make(map[uint]bool, len(ids))
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return
 		}
 		live[id] = true
-		advanceOneIPSecTunnel(db, id)
+		if ipsecAdvanceIdle.resting(id, now) {
+			continue
+		}
+		status, saPending, transitioned, ok := advanceOneIPSecTunnel(db, id)
+		if ok && status == ipsecStatusDegraded && !saPending && !transitioned {
+			ipsecAdvanceIdle.rest(id, now.Add(ipsecDegradedIdleRecheck))
+		} else {
+			ipsecAdvanceIdle.wake(id)
+		}
 	}
 	ipsecAdvanceLog.forgetExcept(live)
+	ipsecAdvanceIdle.forgetExcept(live)
+}
+
+// ipsecDegradedIdleRecheck is how often an inconclusive degraded tunnel is
+// re-read.
+const ipsecDegradedIdleRecheck = time.Minute
+
+// ipsecAdvanceNow is the advancer's clock; a variable so a test can move it.
+var ipsecAdvanceNow = time.Now
+
+// ipsecIdleSet remembers the degraded tunnels resting until a given time.
+type ipsecIdleSet struct {
+	mu    sync.Mutex
+	until map[uint]time.Time
+}
+
+var ipsecAdvanceIdle = &ipsecIdleSet{until: map[uint]time.Time{}}
+
+func (s *ipsecIdleSet) resting(id uint, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.until[id]
+	return ok && now.Before(t)
+}
+
+func (s *ipsecIdleSet) rest(id uint, until time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.until[id] = until
+}
+
+func (s *ipsecIdleSet) wake(id uint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.until, id)
+}
+
+func (s *ipsecIdleSet) forgetExcept(live map[uint]bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.until {
+		if !live[id] {
+			delete(s.until, id)
+		}
+	}
 }
 
 // ipsecAdvanceStatuses are the states the deploy saga leaves only when
@@ -65,9 +122,13 @@ var ipsecAdvanceTunnel = advanceIPSecDeploy
 // so one tunnel whose stored intent or device document trips a vendor parser
 // would otherwise stop the deploy advancer AND the rollback reconciler that
 // shares its goroutine.
-func advanceOneIPSecTunnel(db database.Store, id uint) {
+//
+// It reports the frame's status and SA flag; ok is false when the evaluation
+// failed or panicked.
+func advanceOneIPSecTunnel(db database.Store, id uint) (status string, saPending, transitioned, ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
+			ok = false
 			if ipsecAdvanceLog.report(id, fmt.Sprintf("panic: %v", r)) {
 				log.Printf("ipsec-deploy-advancer: tunnel %d: stack:\n%s", id, debug.Stack())
 			}
@@ -76,18 +137,21 @@ func advanceOneIPSecTunnel(db database.Store, id uint) {
 	m, err := db.GetIPSecTunnel(id)
 	if err != nil {
 		ipsecAdvanceLog.report(id, "loading the tunnel failed: "+err.Error())
-		return
+		return "", false, false, false
 	}
 	from := m.Status
-	frame, transitioned, aerr := ipsecAdvanceTunnel(db, m, advanceOpts{Unattended: true})
+	frame, transitioned, aerr := ipsecAdvanceTunnel(db, m, advanceOpts{})
 	if aerr != nil {
 		ipsecAdvanceLog.report(id, aerr.Error())
-		return
+		return "", false, false, false
 	}
 	ipsecAdvanceLog.clear(id)
+	status, _ = frame["status"].(string)
+	saPending, _ = frame["sa_pending"].(bool)
 	if transitioned {
 		log.Printf("ipsec-deploy-advancer: tunnel %d (%s): %s → %v — %v", id, m.Name, from, frame["status"], frame["note"])
 	}
+	return status, saPending, transitioned, true
 }
 
 // ipsecAdvanceErrLog dedupes the advancer's error lines.

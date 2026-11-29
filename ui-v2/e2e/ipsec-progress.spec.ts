@@ -559,3 +559,32 @@ test('14 · a failing status read shows the error and Check again recovers', asy
   await expect(panel(page).getByText(/Tunnel up/)).toBeVisible();
   await expectNoCrash(page, errors);
 });
+
+test('15 · an automatic rollback after a collision shows the collision as evidence, not as advice', async ({ page }) => {
+  const { errors } = await setup(page, 'rolling_back', [
+    {
+      match: DEPLOY_GET,
+      method: 'GET',
+      body: {
+        tunnel_id: 7,
+        status: 'rolling_back',
+        frame: 'rollback',
+        op: 'rollback',
+        auto: true,
+        note: 'automatic rollback: a deploy end failed — reversing the tunnel',
+        conflict: true,
+        collisions: ['/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-e2e'],
+        apply_ends: [{ end: 1, device_id: 2, status: 'succeeded', report: { op: 'apply', applied: false, aborted: true, conflict: true, collisions: ['/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-e2e'], error: 'one or more objects already exist on the device' } }],
+        rollback_ends: [{ end: 0, device_id: 1, status: 'dispatched', skipped: false }],
+      },
+    },
+  ]);
+  await page.getByRole('button', { name: 'View progress' }).click();
+  const evidence = panel(page).getByTestId('ipsec-op-collision-evidence');
+  await expect(evidence).toBeVisible();
+  await expect(evidence).toContainText('phase1-interface/fwm-e2e');
+  await expect(evidence).toContainText('leaves them in place');
+  // The "roll back first, then deploy" advice would be wrong during a rollback.
+  await expect(panel(page).getByText('Object collision — nothing was written')).toHaveCount(0);
+  await expectNoCrash(page, errors);
+});

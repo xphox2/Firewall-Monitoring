@@ -532,7 +532,10 @@ func (d *Database) ResolveIPSecRollback(id uint) (status, reason string, done bo
 // write affects 0 rows and the current row is re-read so the caller still sees
 // the winner's status and reason.
 func (d *Database) writeIPSecRollbackTerminal(id uint, m models.IPSecTunnel, status, reason, deployJSON string) (string, string, bool, error) {
-	terr := d.TransitionIPSecDeploy(id, []string{IPSecRollbackStatusRollingBack}, status, reason, deployJSON, false, nil)
+	// Guarded on the record read too: the captured-UUID banking keeps the
+	// status, and a terminal computed from the record before it must not
+	// write the stale record back.
+	terr := d.TransitionIPSecDeployIfUnchanged(id, []string{IPSecRollbackStatusRollingBack}, m.DeployJSON, status, reason, deployJSON, false, nil)
 	if terr == nil {
 		return status, reason, true, nil
 	}
@@ -640,7 +643,7 @@ func (d *Database) BankIPSecCapturedUUIDs(id uint) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	terr := d.TransitionIPSecDeploy(id, []string{m.Status}, m.Status, m.LastError, string(blob), false, nil)
+	terr := d.TransitionIPSecDeployIfUnchanged(id, []string{m.Status}, m.DeployJSON, m.Status, m.LastError, string(blob), false, nil)
 	if errors.Is(terr, ErrIPSecConcurrentDeploy) {
 		return false, nil // lost the race — the poll merged them already
 	}

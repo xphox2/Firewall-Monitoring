@@ -25,6 +25,7 @@ import {
   saVerdict,
   showApply,
   showCollision,
+  collisionCard,
   viewProgressOp,
   windowPolls,
   type DeployFrameWire,
@@ -226,6 +227,30 @@ describe('reduceRun', () => {
     expect(showCollision(atError)).toBe(true);
     const atRF = fold('deploy', true, [{ status: 'rollback_failed', conflict: true, collisions: ['a'], ends: [] }]);
     expect(showCollision(atRF)).toBe(false);
+  });
+
+  it('a rollback keeps the collision as evidence of why the deploy failed', () => {
+    const rb = fold('deploy', true, [
+      { status: 'rolling_back', op: 'rollback', frame: 'rollback', auto: true, conflict: true, collisions: ['phase1/fwm-x'] },
+    ]);
+    expect(collisionCard(rb)).toBe('evidence');
+    expect(rb.collisions).toEqual(['phase1/fwm-x']);
+    const clean = fold('deploy', true, [{ status: 'rolling_back', op: 'rollback', auto: false, conflict: false }]);
+    expect(collisionCard(clean)).toBeNull();
+  });
+});
+
+describe('frame kinds', () => {
+  it('the server-stated kind wins over key-presence inference', () => {
+    // A classify frame that happens to omit `conflict` and carries no ends
+    // would be inferred as 'cleared'; the stated kind keeps it a classify.
+    expect(normaliseDeployFrame({ frame: 'classify', status: 'deploying', sa_pending: false }).kind).toBe('classify');
+    // An SA frame that starts sending `conflict` stays an SA frame.
+    expect(normaliseDeployFrame({ frame: 'sa', status: 'degraded', conflict: false, sa_pending: true }).kind).toBe('sa');
+  });
+
+  it('an unknown stated kind falls back to inference', () => {
+    expect(normaliseDeployFrame({ frame: 'bogus', status: 'rolling_back', op: 'rollback' }).kind).toBe('rollback');
   });
 });
 
