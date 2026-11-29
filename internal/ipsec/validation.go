@@ -126,7 +126,7 @@ func Validate(intent *TunnelIntent, caps [2]CapabilityDescriptor) []Finding {
 			toks = append(toks, struct{ label, val string }{"LAN interface", lan})
 		}
 		for _, tok := range toks {
-			if tok.val != "" && !safeToken(tok.val) {
+			if tok.val != "" && !SafeToken(tok.val) {
 				add(endRef(i), SeverityBlock, "unsafe_value",
 					fmt.Sprintf("%s %s %q contains characters outside [A-Za-z0-9._:-]", endLabel(intent, i), tok.label, tok.val))
 			}
@@ -569,9 +569,9 @@ func SubnetContainsIP(subnets []string, ipStr string) bool {
 // used.
 func isAEAD(e Encryption) bool { return e == EncAES256GCM16 || e == EncAES128GCM16 }
 
-// safeToken reports whether s is a safe interface-name/IKE-ID token: only
+// SafeToken reports whether s is a safe interface-name/IKE-ID token: only
 // [A-Za-z0-9._:-], so it can't break out of a quoted CLI/config context.
-func safeToken(s string) bool {
+func SafeToken(s string) bool {
 	for _, r := range s {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
@@ -592,7 +592,7 @@ func safeToken(s string) bool {
 // fails with AUTH_FAILED (the same class as the v0.11.147 keyid fix). A
 // single-label value like "OSPREY" is fine — both vendors accept it as an
 // FQDN identity, so it is deliberately NOT flagged. The generic charset gate
-// (safeToken) has already run in the caller; this adds the type-specific rules.
+// (SafeToken) has already run in the caller; this adds the type-specific rules.
 func validateIdentity(intent *TunnelIntent, i int) []Finding {
 	var fs []Finding
 	id := intent.Ends[i].LocalID
@@ -615,11 +615,11 @@ func validateIdentity(intent *TunnelIntent, i int) []Finding {
 			fs = append(fs, Finding{Severity: SeverityBlock, Code: "id_fqdn_is_ip", End: endRef(i), Message: fmt.Sprintf("%s FQDN identity %q is an IP address — strongSwan would treat it as an IP identity while FortiGate sends it as an FQDN, so the tunnel fails to authenticate. Set the identity type to IP instead.", label, val)})
 		case isIPRange(val):
 			fs = append(fs, Finding{Severity: SeverityBlock, Code: "id_fqdn_is_range", End: endRef(i), Message: fmt.Sprintf("%s FQDN identity %q is an IP address range — strongSwan parses it as an address range, which cannot be an IKE identity.", label, val)})
-		case safeToken(val) && !fqdnCharsOK(val):
-			// safeToken permits ':' but a ':'-bearing value is read by strongSwan as
+		case SafeToken(val) && !fqdnCharsOK(val):
+			// SafeToken permits ':' but a ':'-bearing value is read by strongSwan as
 			// an IPv6 address, a KEY_ID, or a `type:` prefix — never the ID_FQDN
 			// FortiGate sends. (Every other hostile char is already blocked by
-			// safeToken/unsafe_value above, so this branch only catches ':'.)
+			// SafeToken/unsafe_value above, so this branch only catches ':'.)
 			fs = append(fs, Finding{Severity: SeverityBlock, Code: "id_fqdn_charset", End: endRef(i), Message: fmt.Sprintf("%s FQDN identity %q must not contain ':' — the peer would interpret it as an IP/key-id, not an FQDN.", label, val)})
 		}
 	case IDTypeIP:
@@ -643,7 +643,7 @@ func isIPRange(s string) bool {
 }
 
 // fqdnCharsOK reports whether every rune is in [A-Za-z0-9._-] — the interop-safe
-// FQDN-identity charset. Stricter than safeToken (which also allows ':') and
+// FQDN-identity charset. Stricter than SafeToken (which also allows ':') and
 // deliberately includes '_' (strongSwan classifies it as FQDN, OPNsense allows
 // it, and Fortinet's own docs use e.g. prince_1.example.com).
 func fqdnCharsOK(s string) bool {

@@ -1,0 +1,17 @@
+{
+  "http_method":"GET",
+  "results":[
+    {"name":"port1","q_origin_key":"port1","type":"physical","mode":"static","ip":"10.0.25.5 255.255.255.0","management-ip":"0.0.0.0 0.0.0.0"},
+    {"name":"port2","q_origin_key":"port2","type":"physical","mode":"static","ip":"0.0.0.0 0.0.0.0","management-ip":"0.0.0.0 0.0.0.0"},
+    {"name":"port3","q_origin_key":"port3","type":"physical","mode":"static","ip":"203.0.113.155 255.255.255.248","management-ip":"0.0.0.0 0.0.0.0"},
+    {"name":"ssl.root","q_origin_key":"ssl.root","type":"tunnel","mode":"static","ip":"0.0.0.0 0.0.0.0","management-ip":"0.0.0.0 0.0.0.0"}
+  ],
+  "vdom":"root",
+  "path":"system",
+  "name":"interface",
+  "status":"success",
+  "http_status":200,
+  "serial":"FGVMSYNTHETIC010",
+  "version":"v7.6.8",
+  "build":3744
+}

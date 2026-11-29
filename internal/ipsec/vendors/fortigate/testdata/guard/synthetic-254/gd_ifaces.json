@@ -1,0 +1,18 @@
+{
+  "http_method":"GET",
+  "results":[
+    {"name":"port1","q_origin_key":"port1","type":"physical","mode":"static","ip":"10.0.5.254 255.255.255.0","management-ip":"0.0.0.0 0.0.0.0"},
+    {"name":"port2","q_origin_key":"port2","type":"physical","mode":"static","ip":"0.0.0.0 0.0.0.0","management-ip":"0.0.0.0 0.0.0.0"},
+    {"name":"port3","q_origin_key":"port3","type":"physical","mode":"static","ip":"10.255.0.1 255.255.255.252","management-ip":"0.0.0.0 0.0.0.0"},
+    {"name":"ssl.root","q_origin_key":"ssl.root","type":"tunnel","mode":"static","ip":"0.0.0.0 0.0.0.0","management-ip":"0.0.0.0 0.0.0.0"},
+    {"name":"fortilink","q_origin_key":"fortilink","type":"aggregate","mode":"static","ip":"10.255.1.1 255.255.255.0","management-ip":"0.0.0.0 0.0.0.0"}
+  ],
+  "vdom":"root",
+  "path":"system",
+  "name":"interface",
+  "status":"success",
+  "http_status":200,
+  "serial":"FGVMSYNTHETIC254",
+  "version":"v7.6.8",
+  "build":3744
+}

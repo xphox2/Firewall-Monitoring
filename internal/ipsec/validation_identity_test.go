@@ -39,7 +39,7 @@ func TestValidate_Identity(t *testing.T) {
 		}
 	}
 
-	// '@' is caught by the generic safeToken gate (unsafe_value) — still a block.
+	// '@' is caught by the generic SafeToken gate (unsafe_value) — still a block.
 	if fs := ipsec.Validate(withID(ipsec.IDTypeFQDN, "fw@example.com"), c); !ipsec.HasBlock(fs) {
 		t.Error("fqdn with '@' must block")
 	}

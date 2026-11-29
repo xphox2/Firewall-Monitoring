@@ -1,0 +1,14 @@
+{
+  "http_method":"GET",
+  "results":{
+    "ike-tcp-port":443
+  },
+  "vdom":"root",
+  "path":"system",
+  "name":"settings",
+  "status":"success",
+  "http_status":200,
+  "serial":"FGVMSYNTHETIC254",
+  "version":"v7.6.8",
+  "build":3744
+}

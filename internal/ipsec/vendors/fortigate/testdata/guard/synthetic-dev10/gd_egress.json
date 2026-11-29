@@ -1,0 +1,25 @@
+{
+  "http_method":"GET",
+  "results":[
+    {
+      "name":"port3",
+      "q_origin_key":"port3",
+      "type":"physical",
+      "mode":"static",
+      "ip":"203.0.113.155 255.255.255.248",
+      "secondaryip":[],
+      "vrrp":[],
+      "management-ip":"0.0.0.0 0.0.0.0",
+      "allowaccess":"ping"
+    }
+  ],
+  "vdom":"root",
+  "path":"system",
+  "name":"interface",
+  "mkey":"port3",
+  "status":"success",
+  "http_status":200,
+  "serial":"FGVMSYNTHETIC010",
+  "version":"v7.6.8",
+  "build":3744
+}
