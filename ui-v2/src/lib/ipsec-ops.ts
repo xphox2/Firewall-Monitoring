@@ -78,6 +78,20 @@ export interface DeployBlocker extends PreflightBlocker {
 }
 
 /**
+ * deployRefusalBlockers pulls the structured blockers out of a refused deploy
+ * (HTTP 409, body `{ data: { blockers: [...] } }`, kept on ApiError.details).
+ * Anything else — another status, no body, a null list — yields [].
+ */
+export function deployRefusalBlockers(err: unknown): DeployBlocker[] {
+  const e = err as { status?: unknown; details?: unknown } | null;
+  if (!e || e.status !== 409 || typeof e.details !== 'object' || e.details === null) return [];
+  const data = (e.details as { data?: unknown }).data;
+  if (typeof data !== 'object' || data === null) return [];
+  const list = (data as { blockers?: unknown }).blockers;
+  return Array.isArray(list) ? (list.filter((b) => b && typeof b === 'object') as DeployBlocker[]) : [];
+}
+
+/**
  * The preflight's IKE-TCP lockout guard reads (gd_*). Their outcome is
  * expressed by the blockers/advisories, not by the row's own ✓/✗ — a 403 on
  * the admin port, say, is harmless when another read rules the lockout out.

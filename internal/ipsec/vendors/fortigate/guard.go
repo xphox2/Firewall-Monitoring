@@ -138,6 +138,24 @@ func unparseable(what string) *readFail {
 	return &readFail{why: what + " came back in a shape Firewall-Mon cannot read"}
 }
 
+// badPort explains a port field that did not read as 1..65535. FortiOS only
+// accepts 1-65535 for both fields, so a 0, null or out-of-range value is a
+// read problem, not a device setting — the fix is to look at the device, never
+// to change the port on its account.
+func badPort(what string, raw json.RawMessage) *readFail {
+	v := strings.TrimSpace(string(raw))
+	if v == "" {
+		return unparseable(what)
+	}
+	if len(v) > 24 {
+		v = v[:24] + "…"
+	}
+	return &readFail{
+		why: what + " came back as " + v + ", which is not a valid port (FortiOS allows 1-65535)",
+		fix: "Check `get system settings | grep ike-tcp-port` and `get system global | grep admin-sport` on the device, then re-run preflight.",
+	}
+}
+
 // cmdbRows returns a cmdb response's `results` as rows: an array as-is, a
 // singleton object as one row. ok is false for anything else.
 func cmdbRows(body []byte) ([]map[string]json.RawMessage, bool) {
@@ -405,18 +423,20 @@ func guardSideB(in ipsec.GuardInput, aKnown bool) (b tri, ike int, fail *readFai
 	}
 	ike, ok = rawInt(raw)
 	if !ok {
-		return triUnknown, 0, unparseable("ike-tcp-port")
+		return triUnknown, 0, badPort("ike-tcp-port", raw)
 	}
 
 	admin, adminOK := 0, false
 	if gb, gf := usable(in, gdGlobal, "the HTTPS admin port (system global)"); gf == nil {
+		var adminRaw json.RawMessage
 		if grows, gok := cmdbRows(gb); gok && len(grows) == 1 {
 			if raw, present := grows[0]["admin-sport"]; present {
+				adminRaw = raw
 				admin, adminOK = rawInt(raw)
 			}
 		}
 		if !adminOK {
-			f = unparseable("admin-sport")
+			f = badPort("admin-sport", adminRaw)
 		}
 	} else {
 		f = gf
@@ -425,6 +445,13 @@ func guardSideB(in ipsec.GuardInput, aKnown bool) (b tri, ike int, fail *readFai
 	if ike == in.Mgmt.Port || (adminOK && ike == admin) {
 		return triTrue, ike, nil
 	}
+	// A known (the host is an address on this box): the collector dials the
+	// device's own port, so ike != Mgmt.Port settles B even when admin-sport is
+	// unreadable (a VDOM-scoped API admin gets 403 on system/global). The one
+	// shape this lets through is a port-only translation onto the box's OWN
+	// address with admin-sport unreadable — accepted in the approved plan, as
+	// blocking it would refuse every VDOM-admin deploy. Pinned by
+	// TestGuards_DecisionTable "A true, admin-sport unreadable, ike != dialled port".
 	if aKnown || adminOK {
 		return triFalse, ike, nil
 	}

@@ -456,7 +456,7 @@
         "verify_first": ""
       }
     ],
-    "note": "end A: the device API could not be reached on any step (connection reset by peer) — nothing was removed. Restore API access (or remove the objects from the device CLI), then Retry rollback",
+    "note": "end A: the device API could not be reached (connection reset by peer) and no object was removed. Restore API access (or remove the objects from the device CLI), then Retry rollback",
     "op": "rollback",
     "rollback_ends": [
       {

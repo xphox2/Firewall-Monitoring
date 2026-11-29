@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -20,6 +22,18 @@ import (
 // firmware upgrade can flip ike-tcp-port to its 7.6.1 default of 443) is not
 // evidence about the box being written now.
 const ipsecPreflightMaxAge = time.Hour
+
+// ipsecTokenFingerprint is a short one-way fingerprint of a device API token,
+// recorded with a preflight so a token change (possibly to another VDOM)
+// invalidates it. Never the token itself: the preflight state is stored in
+// plain JSON on the tunnel row.
+func ipsecTokenFingerprint(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("fwmon-preflight-token:" + token))
+	return hex.EncodeToString(sum[:8])
+}
 
 // ipsecPreflightClockSkew is how far in the future a preflight's recorded start
 // may sit (server clock adjustments) before it is treated as unreadable.
@@ -134,6 +148,10 @@ func preflightGuard(db database.Store, m *models.IPSecTunnel, intent *ipsec.Tunn
 		return preflightRequired(end, "the last preflight checked a different device"), false, nil
 	case rec.Host != dev.IPAddress || rec.Port != ipsecAPIPort(dev):
 		return preflightRequired(end, "the device's address or API port is not the one the last preflight checked"), false, nil
+	case dev.ProbeID == nil || rec.ProbeID != *dev.ProbeID:
+		return preflightRequired(end, "the device's collector is not the one that ran the last preflight"), false, nil
+	case rec.TokenFP == "" || rec.TokenFP != ipsecTokenFingerprint(dev.APIToken):
+		return preflightRequired(end, "the device's API token changed since the last preflight (it may reach a different VDOM)"), false, nil
 	}
 	at, terr := time.Parse(time.RFC3339, strings.TrimSpace(pf.EnqueuedAt))
 	switch {

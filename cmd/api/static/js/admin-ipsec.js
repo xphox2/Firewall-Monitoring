@@ -1574,6 +1574,13 @@
             'ipsec-save': function () { save(); },
             'ipsec-preflight': function (el) { preflight(parseInt(el.dataset.id, 10)); },
             'ipsec-preflight-close': function () { stopPreflightPoll(); AC.closeModal('ipsec-preflight-modal'); },
+            // "Run preflight" from a refused deploy: the preflight modal sits
+            // before the deploy modal in the DOM, so it would open hidden
+            // behind it. Close the deploy modal (and its poll) first.
+            'ipsec-deploy-preflight': function (el) {
+                stopDeployPoll(); AC.closeModal('ipsec-deploy-modal');
+                preflight(parseInt(el.dataset.id, 10));
+            },
             'ipsec-deploy': function (el) { startDeploy(parseInt(el.dataset.id, 10)); },
             'ipsec-rollback': function (el) { startRollback(parseInt(el.dataset.id, 10)); },
             'ipsec-recheck': function (el) { startRecheck(parseInt(el.dataset.id, 10)); },
@@ -1797,7 +1804,9 @@
                     '<span class="fwmon-spinner"></span>' +
                     '<span>Waiting for the collector to run this check…</span></div>';
             }
-            return '<div class="card" style="padding:12px;">' + head + body + '</div>';
+            // Blockers render even without a parsed report: a failed, expired
+            // or truncated preflight still carries the "run preflight" blocker.
+            return '<div class="card" style="padding:12px;">' + head + body + blockersHtml(e.blockers || []) + '</div>';
         }
         function b(ok, warn, label) {
             var cls = ok ? 'success' : (warn ? 'warning' : 'danger');
@@ -1964,7 +1973,7 @@
                             refused.map(function (x) {
                                 return blockersHtml([{ title: 'End ' + (x.end === 0 ? 'A' : 'B') + (x.device_name ? ' (' + x.device_name + ')' : '') + ': ' + (x.title || x.code), detail: x.detail, remedy: x.remedy }]);
                             }).join('') +
-                            (needPreflight ? '<div style="margin-top:10px;"><button class="btn sm primary" data-action="ipsec-preflight" data-min-role="admin" data-id="' + id + '">Run preflight</button></div>' : '');
+                            (needPreflight ? '<div style="margin-top:10px;"><button class="btn sm primary" data-action="ipsec-deploy-preflight" data-min-role="admin" data-id="' + id + '">Run preflight</button></div>' : '');
                         return;
                     }
                     $('ipsec-deploy-body').innerHTML = deployErrorCard('Could not start deploy: ' + esc(e.message));

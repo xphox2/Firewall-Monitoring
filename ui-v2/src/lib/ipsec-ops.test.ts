@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  deployRefusalBlockers,
   applyFailureText,
   applyPhase,
   canDeploy,
@@ -646,5 +647,18 @@ describe('IKE-TCP lockout guard', () => {
     const pf = normalisePreflight({ ends: [{ end: 0, device_id: 1, status: 'pending', report: null, advisories: null, blockers: [] }] });
     expect(pf.ends[0].blockers).toEqual([]);
     expect(preflightTerminal(pf)).toBe(false);
+  });
+});
+
+describe('deployRefusalBlockers', () => {
+  it('reads the 409 body blockers kept on ApiError.details', () => {
+    const err = { status: 409, details: { success: false, error: 'refused', data: { blockers: [{ end: 0, code: 'preflight_required', title: 'Run preflight' }] } } };
+    expect(deployRefusalBlockers(err)).toEqual([{ end: 0, code: 'preflight_required', title: 'Run preflight' }]);
+  });
+  it('yields [] for another status, no body, or a null list', () => {
+    expect(deployRefusalBlockers({ status: 500, details: { data: { blockers: [{ end: 0, code: 'x' }] } } })).toEqual([]);
+    expect(deployRefusalBlockers({ status: 409 })).toEqual([]);
+    expect(deployRefusalBlockers({ status: 409, details: { data: { blockers: null } } })).toEqual([]);
+    expect(deployRefusalBlockers(null)).toEqual([]);
   });
 });

@@ -726,7 +726,7 @@ func (h *Handler) PreflightIPSecTunnel(c *gin.Context) {
 			httputil.InternalError(c, "Failed to enqueue preflight", eerr)
 			return
 		}
-		pfEnds = append(pfEnds, ipsec.PreflightEndState{End: i, DeviceID: dev.ID, CommandID: cmd.CommandID, Host: dev.IPAddress, Port: port})
+		pfEnds = append(pfEnds, ipsec.PreflightEndState{End: i, DeviceID: dev.ID, CommandID: cmd.CommandID, Host: dev.IPAddress, Port: port, ProbeID: *dev.ProbeID, TokenFP: ipsecTokenFingerprint(dev.APIToken)})
 		enqueued = append(enqueued, ipsecPreflightEnqueued{
 			End: i, DeviceID: dev.ID, Vendor: intent.Ends[i].Vendor, ProbeID: *dev.ProbeID, CommandID: cmd.CommandID,
 		})

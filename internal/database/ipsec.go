@@ -570,7 +570,7 @@ func (d *Database) ResolveIPSecRollback(id uint) (status, reason string, done bo
 					// instead of "see steps", and say how to get unstuck. (A
 					// FortiGate whose gateway interface carries the management
 					// address loses its API to IKE-over-TCP; SSH still works.)
-					reasons = append(reasons, label+": the device API could not be reached on any step ("+cause+") — nothing was removed. "+
+					reasons = append(reasons, label+": the device API could not be reached ("+cause+") and no object was removed. "+
 						"Restore API access (or remove the objects from the device CLI), then Retry rollback")
 				} else {
 					reasons = append(reasons, label+": "+ipsecFirstNonEmpty(rv.Error, "some objects could not be removed"))

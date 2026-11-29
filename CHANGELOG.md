@@ -36,7 +36,7 @@ All notable changes to this project are documented in this file.
   still running it shows none. Its stored-result cap is raised to 256 KiB so
   the extra bodies never cut it.
 - **A rollback that reached the device's API on no step says so** ("the device
-  API could not be reached on any step (connection reset by peer) — nothing was
+  API could not be reached (connection reset by peer) and no object was
   removed"), instead of "see steps".
 - **The deploy panel offers the FortiOS CLI to remove the objects over SSH**,
   in the order FortiOS needs. Objects the deploy did not provably create are
@@ -74,7 +74,7 @@ All notable changes to this project are documented in this file.
   as "not read" (fail closed). Before, `null` parsed as port 0, which could
   clear a real lockout.
 - A rollback with more than 40 steps that reached the API on none of them
-  still gets the "nothing was removed" wording and the cleanup CLI. The
+  still gets the "no object was removed" wording and the cleanup CLI. The
   collector lists at most 40 failed steps, and `steps_ok == 0` already proves
   nothing was removed.
 - The rollback cause drops the collector's advice text ("connection timed
@@ -83,6 +83,19 @@ All notable changes to this project are documented in this file.
   deploy refusal gives.
 - A preflight whose start time lies in the future no longer passes the 1-hour
   freshness check.
+- A port field that is not 1-65535 (FortiOS allows nothing else) names the
+  value it got and says to check the device, instead of suggesting a port
+  change.
+- A preflight is tied to the collector that ran it and to a fingerprint of the
+  device's API token (never the token itself). Moving the device to another
+  collector, or changing its token (which can point at another VDOM), means
+  running preflight again.
+- Both consoles list a preflight's blockers even when it has no report (failed,
+  expired or too large to store). Before, the red banner showed with nothing
+  under it.
+- The V2 panel lists a refused deploy's blockers per end and offers "Run
+  preflight". The legacy console's "Run preflight" now closes the deploy dialog
+  first, so the preflight dialog no longer opens hidden behind it.
 
 ## [0.11.469] - 2026-11-29
 

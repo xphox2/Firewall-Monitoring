@@ -35,6 +35,7 @@ import {
   type PreflightResultWire,
   type RunState,
   type Tone,
+  type DeployBlocker,
 } from '@/lib/ipsec-ops';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -70,6 +71,10 @@ export interface IpsecOperationPanelProps {
   polling: boolean;
   /** The POST's error, when it failed. */
   startError?: string;
+  /** A refused deploy's structured blockers (HTTP 409), when there are any. */
+  startBlockers?: DeployBlocker[];
+  /** Start a preflight for this tunnel (offered when a blocker asks for one). */
+  onPreflight?: () => void;
   onClose: () => void;
   /** The operator confirmed an inline rollback. */
   onRollback: () => void;
@@ -386,6 +391,30 @@ function PreflightEndCard({
   deviceName: (id: number) => string | undefined;
 }) {
   const r = end.report;
+  // Blockers render whether or not the report parsed: a failed, expired or
+  // truncated preflight has no report yet still carries the "run preflight"
+  // blocker the banner above announces.
+  const blockersEl: ReactNode =
+    end.blockers.length > 0 ? (
+      <div
+        className="rounded-md border border-sig-crit/40 bg-sig-crit/10 p-2.5"
+        data-testid={`ipsec-op-blockers-${end.end}`}
+      >
+        <div className="text-xs font-semibold text-sig-crit-text">
+          Blocks deploy · {end.blockers.length} item{end.blockers.length === 1 ? '' : 's'} — Deploy
+          is refused until this is resolved
+        </div>
+        <ul className="mt-1.5 space-y-1.5">
+          {end.blockers.map((b, i) => (
+            <li key={i} className="text-xs">
+              <div className="font-semibold text-text">{b.title || b.code}</div>
+              {b.detail ? <div className="break-words text-text-dim">{b.detail}</div> : null}
+              {b.remedy ? <div className="break-words text-text-faint">{b.remedy}</div> : null}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
   let body: ReactNode;
   if (!r) {
     // A terminal end with no parseable report must never spin: show what the
@@ -416,6 +445,14 @@ function PreflightEndCard({
       );
     } else {
       body = <Waiting text="Waiting for the collector to run this check…" />;
+    }
+    if (blockersEl) {
+      body = (
+        <div className="space-y-1.5">
+          {body}
+          {blockersEl}
+        </div>
+      );
     }
   } else {
     const verdict = collisionVerdict(r);
@@ -455,26 +492,7 @@ function PreflightEndCard({
             )}
           </ul>
         ) : null}
-        {end.blockers.length > 0 ? (
-          <div
-            className="rounded-md border border-sig-crit/40 bg-sig-crit/10 p-2.5"
-            data-testid={`ipsec-op-blockers-${end.end}`}
-          >
-            <div className="text-xs font-semibold text-sig-crit-text">
-              Blocks deploy · {end.blockers.length} item{end.blockers.length === 1 ? '' : 's'} — Deploy
-              is refused until this is resolved
-            </div>
-            <ul className="mt-1.5 space-y-1.5">
-              {end.blockers.map((b, i) => (
-                <li key={i} className="text-xs">
-                  <div className="font-semibold text-text">{b.title || b.code}</div>
-                  {b.detail ? <div className="break-words text-text-dim">{b.detail}</div> : null}
-                  {b.remedy ? <div className="break-words text-text-faint">{b.remedy}</div> : null}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
+        {blockersEl}
         {end.advisories.length > 0 ? (
           <div className="rounded-md border border-sig-warn/40 bg-sig-warn/10 p-2.5">
             <div className="text-xs font-semibold text-sig-warn-text">
@@ -516,6 +534,8 @@ export function IpsecOperationPanel({
   startedHere,
   polling,
   startError,
+  startBlockers = [],
+  onPreflight,
   onClose,
   onRollback,
   onReset,
@@ -638,7 +658,29 @@ export function IpsecOperationPanel({
         <div className="text-sm font-semibold text-sig-crit-text">
           The {op === 'preflight' ? 'preflight' : op} could not be started
         </div>
-        <div className="mt-1 break-words text-xs text-text">{startError}</div>
+        {startBlockers.length > 0 ? (
+          <ul className="mt-1.5 space-y-1.5" data-testid="ipsec-op-refused-blockers">
+            {startBlockers.map((b, i) => (
+              <li key={i} className="text-xs">
+                <div className="font-semibold text-text">
+                  End {b.end === 0 ? 'A' : 'B'}
+                  {b.device_name ? ` (${b.device_name})` : ''}: {b.title || b.code}
+                </div>
+                {b.detail ? <div className="break-words text-text-dim">{b.detail}</div> : null}
+                {b.remedy ? <div className="break-words text-text-faint">{b.remedy}</div> : null}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="mt-1 break-words text-xs text-text">{startError}</div>
+        )}
+        {onPreflight && canAct && startBlockers.some((b) => b.code === 'preflight_required') ? (
+          <div className="mt-2">
+            <Button size="sm" onClick={onPreflight}>
+              Run preflight
+            </Button>
+          </div>
+        ) : null}
       </div>
     );
   } else if (!polling) {

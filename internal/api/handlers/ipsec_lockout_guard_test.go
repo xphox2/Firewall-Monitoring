@@ -108,7 +108,7 @@ func seedPreflight(t *testing.T, db database.Store, id uint, o seedOpts) {
 		if port == 0 {
 			port = ipsecAPIPort(dev)
 		}
-		st.Ends = append(st.Ends, ipsec.PreflightEndState{End: i, DeviceID: dev.ID, CommandID: cmd.CommandID, Host: host, Port: port})
+		st.Ends = append(st.Ends, ipsec.PreflightEndState{End: i, DeviceID: dev.ID, CommandID: cmd.CommandID, Host: host, Port: port, ProbeID: *dev.ProbeID, TokenFP: ipsecTokenFingerprint(dev.APIToken)})
 	}
 	blob, _ := json.Marshal(st)
 	if err := db.SetIPSecPreflightState(id, string(blob)); err != nil {
@@ -267,6 +267,34 @@ func TestDeployGate_PreflightRequired_409(t *testing.T) {
 			_ = json.Unmarshal([]byte(row.PreflightJSON), &st)
 			for i := range st.Ends {
 				st.Ends[i].Host, st.Ends[i].Port = "", 0
+			}
+			blob, _ := json.Marshal(st)
+			_ = db.SetIPSecPreflightState(id, string(blob))
+		}},
+		{"device moved to another collector", func(t *testing.T, db *database.Database, id uint, dev *models.Device) {
+			seedClearPreflight(t, db, id)
+			other := &models.Probe{Name: "other-collector", RegistrationKey: "other-collector-key"}
+			if err := db.Gorm().Create(other).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Gorm().Model(dev).Update("probe_id", other.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"device API token changed (maybe another VDOM)", func(t *testing.T, db *database.Database, id uint, dev *models.Device) {
+			seedClearPreflight(t, db, id)
+			dev.APIToken = "a-different-token"
+			if err := db.Gorm().Save(dev).Error; err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"record from before collector/token binding existed", func(t *testing.T, db *database.Database, id uint, _ *models.Device) {
+			seedClearPreflight(t, db, id)
+			row, _ := db.GetIPSecTunnel(id)
+			var st ipsec.PreflightState
+			_ = json.Unmarshal([]byte(row.PreflightJSON), &st)
+			for i := range st.Ends {
+				st.Ends[i].TokenFP = ""
 			}
 			blob, _ := json.Marshal(st)
 			_ = db.SetIPSecPreflightState(id, string(blob))
@@ -506,7 +534,7 @@ const fullApply = `{"op":"apply","applied":true,"verified":true,"steps_ok":9,"st
 func TestRollback_AllUnreachable_SaysNothingRemoved_AndOffersCLI(t *testing.T) {
 	h, db, id := rollbackToFailed(t, fullApply, allUnreachableRemove("fwm-tN"))
 	_, lastErr := advStatus(t, db, id)
-	if !strings.Contains(lastErr, "could not be reached on any step (connection reset by peer) — nothing was removed") {
+	if !strings.Contains(lastErr, "could not be reached (connection reset by peer) and no object was removed") {
 		t.Fatalf("last_error = %q, want the unreachable wording", lastErr)
 	}
 	if strings.Contains(lastErr, "see steps") {
@@ -521,17 +549,36 @@ func TestRollback_AllUnreachable_SaysNothingRemoved_AndOffersCLI(t *testing.T) {
 	}
 }
 
+// The collector's real cap shape (40 listed + the rest only counted): still
+// wholly unreachable, so the new wording and the cleanup CLI must survive.
+func TestRollback_CappedAllUnreachable_SaysNoObjectRemoved(t *testing.T) {
+	var listed []string
+	for i := 0; i < 40; i++ {
+		listed = append(listed, `{"path":"/p`+strconv.Itoa(i)+`","status":0,"note":"unreachable: Get \"x\": read: connection reset by peer"}`)
+	}
+	res := `{"op":"remove","applied":false,"steps_ok":0,"steps_total":43,"steps_omitted":3,"steps":[` + strings.Join(listed, ",") +
+		`],"error":"one or more objects could not be removed — see steps"}`
+	h, db, id := rollbackToFailed(t, fullApply, res)
+	_, lastErr := advStatus(t, db, id)
+	if !strings.Contains(lastErr, "no object was removed") {
+		t.Fatalf("last_error = %q, want the unreachable wording past the 40-step cap", lastErr)
+	}
+	if mc := manualCleanupOf(t, h, id); len(mc) != 1 {
+		t.Fatalf("manual_cleanup = %+v, want one block past the 40-step cap", mc)
+	}
+}
+
 func TestRollback_PartialFailure_KeepsOldWording(t *testing.T) {
 	cases := map[string]string{
-		"a step succeeded": `{"op":"remove","applied":false,"steps_ok":1,"steps_total":2,"steps":[{"path":"/x","status":0,"note":"unreachable: Get \"x\": EOF"}],"error":"one or more objects could not be removed — see steps"}`,
-		"steps omitted":    `{"op":"remove","applied":false,"steps_ok":0,"steps_total":41,"steps_omitted":1,"steps":[{"path":"/x","status":0,"note":"unreachable: Get \"x\": EOF"}],"error":"one or more objects could not be removed — see steps"}`,
-		"opnsense wording": `{"op":"remove","applied":false,"steps_ok":0,"steps_total":1,"steps":[{"path":"/x","status":500,"note":"delete failed: HTTP 500"}],"error":"one or more objects could not be removed — see steps"}`,
+		"a step succeeded":                         `{"op":"remove","applied":false,"steps_ok":1,"steps_total":2,"steps":[{"path":"/x","status":0,"note":"unreachable: Get \"x\": EOF"}],"error":"one or more objects could not be removed — see steps"}`,
+		"listed + omitted do not cover every step": `{"op":"remove","applied":false,"steps_ok":0,"steps_total":41,"steps_omitted":1,"steps":[{"path":"/x","status":0,"note":"unreachable: Get \"x\": EOF"}],"error":"one or more objects could not be removed — see steps"}`,
+		"opnsense wording":                         `{"op":"remove","applied":false,"steps_ok":0,"steps_total":1,"steps":[{"path":"/x","status":500,"note":"delete failed: HTTP 500"}],"error":"one or more objects could not be removed — see steps"}`,
 	}
 	for name, res := range cases {
 		t.Run(name, func(t *testing.T) {
 			h, db, id := rollbackToFailed(t, fullApply, res)
 			_, lastErr := advStatus(t, db, id)
-			if strings.Contains(lastErr, "nothing was removed") || !strings.Contains(lastErr, "see steps") {
+			if strings.Contains(lastErr, "no object was removed") || !strings.Contains(lastErr, "see steps") {
 				t.Fatalf("last_error = %q, want today's wording", lastErr)
 			}
 			if mc := manualCleanupOf(t, h, id); len(mc) != 0 {

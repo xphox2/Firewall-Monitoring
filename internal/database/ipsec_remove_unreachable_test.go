@@ -1,6 +1,7 @@
 package database
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,19 @@ func TestIPSecRemoveAllUnreachable(t *testing.T) {
 		{"not JSON", `boom`, false, ""},
 		{"timeout text without ': '", `{"steps_ok":0,"steps_total":1,"steps":[{"path":"/a","status":0,"note":"unreachable: i/o timeout"}]}`, true, "i/o timeout"},
 	}
+	// The collector's real cap shape: 40 failed steps listed, the 41st only
+	// counted in steps_omitted (Firewall-Collector internal/fwapi/apply.go).
+	var listed []string
+	for i := 0; i < 40; i++ {
+		listed = append(listed, `{"path":"/p`+strconv.Itoa(i)+`","status":0,"note":"`+reset+`"}`)
+	}
+	capShape := `{"steps_ok":0,"steps_total":41,"steps_omitted":1,"steps":[` + strings.Join(listed, ",") + `]}`
+	cases = append(cases, struct {
+		name      string
+		result    string
+		want      bool
+		wantCause string
+	}{"collector cap shape: 40 listed + 1 omitted", capShape, true, "connection reset by peer"})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, cause := IPSecRemoveAllUnreachable([]byte(tc.result))

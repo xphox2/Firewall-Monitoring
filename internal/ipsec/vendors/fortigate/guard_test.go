@@ -143,7 +143,7 @@ func TestGuards_DecisionTable(t *testing.T) {
 			in := base()
 			in.Reads[gdSettings] = ok200(settingsBody(`0`))
 			return in
-		}, undecidable, ""},
+		}, undecidable, "not a valid port"},
 		{"ike-tcp-port out of range (A true)", "port1", func() ipsec.GuardInput {
 			in := base()
 			in.Reads[gdSettings] = ok200(settingsBody(`70000`))
@@ -155,6 +155,14 @@ func TestGuards_DecisionTable(t *testing.T) {
 			in.Reads[gdGlobal] = ok200(globalBody(`null`))
 			return in
 		}, undecidable, ""},
+		// Accepted trade-off (see guardSideB): A known, admin-sport unreadable
+		// (VDOM-scoped admin), ike differs from the dialled port → clear.
+		{"A true, admin-sport unreadable, ike != dialled port", "port1", func() ipsec.GuardInput {
+			in := base()
+			in.Mgmt.Port = 4433
+			in.Reads[gdGlobal] = ipsec.GuardRead{StatusCode: 403}
+			return in
+		}, clear, ""},
 		{"port-only translation: dial 8443, admin 443, ike 443", "port1", func() ipsec.GuardInput {
 			in := base()
 			in.Mgmt.Port = 8443
