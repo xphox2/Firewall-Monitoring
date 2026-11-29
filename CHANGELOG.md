@@ -1,6 +1,73 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.470] - 2026-11-29
+
+### Fixed — an IPSec deploy can no longer lock Firewall-Mon out of a FortiGate's API
+
+- **Background:** on FortiOS 7.6.1+ `ike-tcp-port` defaults to 443. FortiOS
+  hands TCP 443 arriving at an interface that is an IPsec gateway to IKE,
+  not to the HTTPS admin.
+- **What happened:** a tunnel whose phase1 egresses through the interface that
+  carries the device's management address cut the REST API off the moment it
+  was written. The deploy's own verify still passed, and the rollback, which
+  needs the same API, failed with "connection reset by peer" on every step.
+  This hit fwm-t13 and fwm-t14 on a FortiOS 7.6.8 HA cluster.
+- **Preflight now checks for it.** It reads:
+  - the IKE TCP port;
+  - the HTTPS admin port;
+  - the egress interface (its addresses and, for DHCP/PPPoE, its live address);
+  - a slim interface table.
+  These reads are kept out of the collision precheck.
+- **Deploy is refused (409) for a FortiGate end:**
+  - when the egress interface carries the address the collector dials and IKE
+    takes that port;
+  - when the reads cannot rule that out (fail-closed: NAT/port forwards,
+    hostnames, unreadable settings, an egress edited since the preflight);
+  - without a finished preflight of that device and address from the last
+    hour.
+
+  The refusal lists every blocker with its fix: move `ike-tcp-port`, move
+  `admin-sport`, or egress elsewhere.
+- **When the management address is proven to sit on another interface,** the
+  deploy proceeds with an advisory that HTTPS on the egress will stop
+  answering.
+- **The preflight report shows the same blockers.** While the preflight is
+  still running it shows none. Its stored-result cap is raised to 256 KiB so
+  the extra bodies never cut it.
+- **A rollback that reached the device's API on no step says so** ("the device
+  API could not be reached on any step (connection reset by peer) — nothing was
+  removed"), instead of "see steps".
+- **The deploy panel offers the FortiOS CLI to remove the objects over SSH**,
+  in the order FortiOS needs. Objects the deploy did not provably create are
+  listed separately as "verify first", because pasted CLI has no ownership
+  check. The panel also gives the `diagnose sys cmdb refcnt` command for
+  finding a leftover reference.
+- Both the V2 panel and the legacy console show the blockers, the refused
+  deploy's reasons (the legacy console offers "Run preflight") and the cleanup
+  CLI.
+
+### Tests
+
+- The guard's decision table, case by case:
+  - the address on the egress (primary, secondary, VRRP, HA management IP,
+    DHCP live address);
+  - the address on another interface or a loopback;
+  - NAT and port forwards;
+  - unreadable or missing settings;
+  - old collectors;
+  - the size cap.
+- Golden fixtures in the FortiOS 7.6.8 shape: the .254 incident blocks,
+  device 10 clears. Real captures in `testdata/guard/fgt-*` switch on their
+  cases once added.
+- The deploy gate, covering:
+  - every "run preflight" cause;
+  - an edited egress;
+  - a 403 with the address proven elsewhere;
+  - its position after the deploy-record check.
+- The all-unreachable rollback wording, the cleanup CLI by apply outcome, and a
+  new golden frame for the V2 panel.
+
 ## [0.11.469] - 2026-11-29
 
 ### Changed — the IPSec deploy record carries a revision
