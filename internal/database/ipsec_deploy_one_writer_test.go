@@ -1,0 +1,171 @@
+package database
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/printer"
+	"go/token"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestIPSecDeployRecord_OneWriter holds the invariant the deploy_rev guard
+// depends on: ipsec_tunnels.deploy_json is written ONLY by
+// transitionIPSecDeploy, which bumps deploy_rev in the same UPDATE. A second
+// writer that forgot the bump would let a stale guarded write succeed over a
+// newer record — exactly the lost update the revision exists to prevent.
+//
+// It parses every non-test Go file under internal/ and cmd/ (go/parser, so a
+// comment or a different spelling of the same call cannot fool it) and fails
+// on:
+//   - any string literal containing "deploy_json" outside transitionIPSecDeploy
+//     (map keys, .Update("deploy_json", …), raw SQL, "deploy_json = ?");
+//   - any composite-literal key DeployJSON: (a struct Updates/Create carrying
+//     a record);
+//   - any .Save( in internal/database whose argument is, or may be, an
+//     IPSecTunnel (Save writes every column, deploy_json included).
+func TestIPSecDeployRecord_OneWriter(t *testing.T) {
+	_, here, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate the test file")
+	}
+	root := filepath.Join(filepath.Dir(here), "..", "..")
+	var problems []string
+	for _, dir := range []string{"internal", "cmd"} {
+		err := filepath.Walk(filepath.Join(root, dir), func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, path)
+			problems = append(problems, ipsecOneWriterProblems(t, path, filepath.ToSlash(rel))...)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+}
+
+func ipsecOneWriterProblems(t *testing.T, path, rel string) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", rel, err)
+	}
+	var problems []string
+	inDatabase := strings.HasPrefix(rel, "internal/database/")
+	for _, decl := range f.Decls {
+		fn, isFunc := decl.(*ast.FuncDecl)
+		name := ""
+		if isFunc {
+			name = fn.Name.Name
+		}
+		allowed := rel == "internal/database/ipsec.go" && name == "transitionIPSecDeploy"
+		types := map[string]string{}
+		if isFunc {
+			types = ipsecDeclaredTypes(fset, fn)
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.BasicLit:
+				if x.Kind == token.STRING && strings.Contains(x.Value, "deploy_json") && !allowed {
+					problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": names deploy_json outside transitionIPSecDeploy — every write of the deploy record must go through it (it bumps deploy_rev)")
+				}
+			case *ast.KeyValueExpr:
+				if id, ok := x.Key.(*ast.Ident); ok && id.Name == "DeployJSON" {
+					problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": sets DeployJSON in a composite literal — write the record through transitionIPSecDeploy")
+				}
+			case *ast.CallExpr:
+				sel, ok := x.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Save" || !inDatabase || len(x.Args) != 1 {
+					return true
+				}
+				if typ := ipsecArgType(fset, x.Args[0], types); typ == "" || strings.Contains(typ, "IPSecTunnel") {
+					problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": .Save( of a value that is (or may be) an IPSecTunnel — Save writes deploy_json without bumping deploy_rev")
+				}
+			}
+			return true
+		})
+	}
+	return problems
+}
+
+// ipsecDeclaredTypes maps the parameters and locals of fn to their declared
+// type text (var x T, x := T{…}, x := &T{…}).
+func ipsecDeclaredTypes(fset *token.FileSet, fn *ast.FuncDecl) map[string]string {
+	out := map[string]string{}
+	add := func(names []*ast.Ident, typ ast.Expr) {
+		for _, n := range names {
+			out[n.Name] = exprText(fset, typ)
+		}
+	}
+	if fn.Recv != nil {
+		for _, f := range fn.Recv.List {
+			add(f.Names, f.Type)
+		}
+	}
+	for _, f := range fn.Type.Params.List {
+		add(f.Names, f.Type)
+	}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ValueSpec:
+			if x.Type != nil {
+				add(x.Names, x.Type)
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				id, ok := lhs.(*ast.Ident)
+				if !ok || i >= len(x.Rhs) {
+					continue
+				}
+				rhs := x.Rhs[i]
+				if u, ok := rhs.(*ast.UnaryExpr); ok && u.Op == token.AND {
+					rhs = u.X
+				}
+				if cl, ok := rhs.(*ast.CompositeLit); ok && cl.Type != nil {
+					out[id.Name] = exprText(fset, cl.Type)
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// ipsecArgType is the visible type of a Save argument, or "" when unknown.
+func ipsecArgType(fset *token.FileSet, arg ast.Expr, types map[string]string) string {
+	if u, ok := arg.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		arg = u.X
+	}
+	switch x := arg.(type) {
+	case *ast.CompositeLit:
+		if x.Type != nil {
+			return exprText(fset, x.Type)
+		}
+	case *ast.Ident:
+		return types[x.Name]
+	case *ast.IndexExpr:
+		if id, ok := x.X.(*ast.Ident); ok {
+			return types[id.Name]
+		}
+	}
+	return ""
+}
+
+func exprText(fset *token.FileSet, e ast.Expr) string {
+	var b strings.Builder
+	_ = printer.Fprint(&b, fset, e)
+	return b.String()
+}

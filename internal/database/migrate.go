@@ -3516,6 +3516,15 @@ func (d *Database) migrateIPSecTunnelPreflightState() error {
 	return d.db.AutoMigrate(&models.IPSecTunnel{})
 }
 
+// migrateIPSecDeployRev (v84) adds ipsec_tunnels.deploy_rev — the write
+// counter the guarded deploy transitions compare instead of the whole
+// deploy_json blob. Additive NOT NULL DEFAULT 0 column, plain AutoMigrate
+// (small, unpartitioned), idempotent — same precedent as v50/v58. Existing
+// rows start at 0; every later write increments it.
+func (d *Database) migrateIPSecDeployRev() error {
+	return d.db.AutoMigrate(&models.IPSecTunnel{})
+}
+
 // migrateEventRuleDampenJSON (v41) adds event_rules.dampen_json — the per-source
 // dampening params blob backing the unified alerting-via-Event-Rules program.
 // Additive text column, plain AutoMigrate (event_rules is small, unpartitioned).

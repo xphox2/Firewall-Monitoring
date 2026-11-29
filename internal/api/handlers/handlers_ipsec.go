@@ -1187,23 +1187,24 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 	// fields are written by other writers too.
 	//
 	// The write is guarded on the record it merged ONTO, and on success the
-	// caller's snapshot (m.DeployJSON) is moved to what was written: a caller
+	// caller's snapshot (m.DeployJSON / m.DeployRev) is moved to what was
+	// written: a caller
 	// that goes on to write the record again in the same request (the bulk
 	// rollback) must not then be refused for holding the pre-merge copy.
 	// The status and last_error carried through come from the SAME fresh read
 	// as the record: writing the caller's older last_error back onto a newer
 	// record would undo another writer's.
-	base, baseStatus, baseLastErr := m.DeployJSON, m.Status, m.LastError
+	base, baseRev, baseStatus, baseLastErr := m.DeployJSON, m.DeployRev, m.Status, m.LastError
 	fresh, ferr := db.GetIPSecTunnel(m.ID)
 	if ferr == nil {
 		if fst, perr := parseDeployState(fresh); perr == nil && fst != nil {
 			*st = *fst
-			base, baseStatus, baseLastErr = fresh.DeployJSON, fresh.Status, fresh.LastError
+			base, baseRev, baseStatus, baseLastErr = fresh.DeployJSON, fresh.DeployRev, fresh.Status, fresh.LastError
 		}
 	}
 	// adopt moves the caller's snapshot to what is stored now.
-	adopt := func(deployJSON string) {
-		m.DeployJSON, m.Status, m.LastError = deployJSON, baseStatus, baseLastErr
+	adopt := func(deployJSON string, rev uint64) {
+		m.DeployJSON, m.DeployRev, m.Status, m.LastError = deployJSON, rev, baseStatus, baseLastErr
 	}
 	changed := false
 	for i := range st.Ends {
@@ -1261,7 +1262,7 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 	if !changed {
 		// Nothing to save — but st is already the fresh state, so the caller's
 		// snapshot must match it too, or its next guarded write is refused.
-		adopt(base)
+		adopt(base, baseRev)
 		return nil
 	}
 	blob, err := json.Marshal(st)
@@ -1270,7 +1271,7 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 	}
 	// The status and last_error are carried through unchanged: the merge is
 	// bookkeeping, not a saga transition.
-	terr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{baseStatus}, base, baseStatus, baseLastErr, string(blob), false, nil)
+	terr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{baseStatus}, baseRev, baseStatus, baseLastErr, string(blob), false, nil)
 	if errors.Is(terr, database.ErrIPSecConcurrentDeploy) {
 		// Lost the race: the merge is not stored. The next read merges it from
 		// the fresh record (it is idempotent); a caller about to act on it is
@@ -1278,7 +1279,8 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 		return errIPSecMergeRaced
 	}
 	if terr == nil {
-		adopt(string(blob))
+		// The guarded write moved the revision by exactly one.
+		adopt(string(blob), baseRev+1)
 	}
 	return terr
 }
@@ -1434,7 +1436,7 @@ func (h *Handler) DiscoverIPSecTunnel(c *gin.Context) {
 		httputil.InternalError(c, "Failed to encode deploy state", merr)
 		return
 	}
-	werr := db.TransitionIPSecDeployIfUnchanged(id, []string{m.Status}, m.DeployJSON, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd})
+	werr := db.TransitionIPSecDeployIfUnchanged(id, []string{m.Status}, m.DeployRev, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd})
 	if werr != nil {
 		if errors.Is(werr, database.ErrIPSecConcurrentDeploy) {
 			c.JSON(http.StatusConflict, response.Error("the tunnel changed while the discovery was starting — refresh and retry"))
@@ -2186,13 +2188,13 @@ func ipsecWithheldRollbackReason(st *ipsec.DeployState, failMsg string) string {
 }
 
 // ipsecTransition performs one guarded deploy write, guarded on the status AND
-// on the deploy record this evaluation read (prev): a writer that kept the
+// on the deploy record's revision this evaluation read (prevRev): a writer that kept the
 // status but changed the record (banking, discovery, a recheck) must not be
 // overwritten by a transition computed from the record before it. A lost race
 // (ErrIPSecConcurrentDeploy — another writer moved the row first) is reported
 // as transitioned=false with no error; any other failure is returned.
-func ipsecTransition(db database.Store, id uint, from []string, prev, to, lastErr, blob string, setDeployedAt bool, cmds []*models.ProbeCommand) (bool, error) {
-	terr := db.TransitionIPSecDeployIfUnchanged(id, from, prev, to, lastErr, blob, setDeployedAt, cmds)
+func ipsecTransition(db database.Store, id uint, from []string, prevRev uint64, to, lastErr, blob string, setDeployedAt bool, cmds []*models.ProbeCommand) (bool, error) {
+	terr := db.TransitionIPSecDeployIfUnchanged(id, from, prevRev, to, lastErr, blob, setDeployedAt, cmds)
 	if terr == nil {
 		return true, nil
 	}
@@ -2411,7 +2413,7 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 			// and the operator decides (Find on device, then Roll back or Reset).
 			status, note = ipsecStatusError, ipsecPrunedApplyReason
 			blob, _ := json.Marshal(st)
-			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
+			won, werr = ipsecTransition(db, id, from, m.DeployRev, status, note, string(blob), false, nil)
 		case !anyBad && anyGood:
 			// every deployable end applied + object-verified → SA-liveness
 			// verification (C2b-2b): enqueue a read-only ipsec_status probe per
@@ -2439,14 +2441,14 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 				}
 			}
 			blob, _ := json.Marshal(st)
-			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, "", string(blob), true, sCmds)
+			won, werr = ipsecTransition(db, id, from, m.DeployRev, status, "", string(blob), true, sCmds)
 		case allAbortedPreWrite:
 			// nothing was written on any end → keep the record; NO auto-rollback
 			// (there is nothing to reverse). Escape = operator rollback (clears it).
 			status = ipsecStatusError
 			note = firstNonEmpty(failMsg, "deploy aborted before any write")
 			blob, _ := json.Marshal(st)
-			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
+			won, werr = ipsecTransition(db, id, from, m.DeployRev, status, note, string(blob), false, nil)
 		case func() bool { age, ok := ipsecDeployAge(st); return !ok || age > ipsecAutoRollbackMaxAge }():
 			// A deploy end failed long ago and nobody reviewed it. Removing
 			// config from two firewalls is then not ours to do — whoever is
@@ -2455,7 +2457,7 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 			status = ipsecStatusError
 			note = ipsecWithheldRollbackReason(st, failMsg)
 			blob, _ := json.Marshal(st)
-			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
+			won, werr = ipsecTransition(db, id, from, m.DeployRev, status, note, string(blob), false, nil)
 		default:
 			// partial / some end wrote but not all-good → AUTO-ROLLBACK (compensate).
 			// Mark unproven ends FIRST, to completion — the marker loop must not be
@@ -2483,13 +2485,13 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 				status = ipsecStatusError
 				note = "deploy failed and the automatic rollback could not be built (" + strings.Join(rbFails, "; ") + ") — roll back manually"
 				blob, _ := json.Marshal(st)
-				won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
+				won, werr = ipsecTransition(db, id, from, m.DeployRev, status, note, string(blob), false, nil)
 			} else {
 				st.Rollback = &ipsec.RollbackState{CommandIDs: rbIDs, StartedAt: time.Now().UTC().Format(time.RFC3339), Auto: true, Ends: rbEnds}
 				status = ipsecStatusRollingBack
 				note = "automatic rollback: a deploy end failed — reversing the tunnel"
 				blob, _ := json.Marshal(st)
-				won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, firstNonEmpty(failMsg, "deploy failed"), string(blob), false, rbCmds)
+				won, werr = ipsecTransition(db, id, from, m.DeployRev, status, firstNonEmpty(failMsg, "deploy failed"), string(blob), false, rbCmds)
 				if won && len(rbCmds) == 0 {
 					// Every end was skipped — there is nothing to clean anywhere.
 					// Resolve it now instead of waiting for the next poll.
@@ -2718,13 +2720,13 @@ func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipse
 		note = "both ends deployed, object-verified, and SA up"
 		blob, _ := json.Marshal(st)
 		attempted = true
-		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, m.DeployJSON, status, "", string(blob), false, nil)
+		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, m.DeployRev, status, "", string(blob), false, nil)
 	case anyDown:
 		status = ipsecStatusDown
 		note = "SA did not come up — " + strings.Join(append(downReasons, incReasons...), "; ")
 		blob, _ := json.Marshal(st)
 		attempted = true
-		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, m.DeployJSON, status, note, string(blob), false, nil)
+		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, m.DeployRev, status, note, string(blob), false, nil)
 	default:
 		note = "SA liveness inconclusive — " + strings.Join(incReasons, "; ")
 	}
@@ -2860,7 +2862,7 @@ func (h *Handler) RollbackIPSecTunnel(c *gin.Context) {
 	// banner reads "rolled back — operator-initiated rollback" instead of
 	// synthesizing the misleading "deploy failed" when LastError is empty. The
 	// auto-rollback path still carries the real deploy failure.
-	if terr := db.TransitionIPSecDeployIfUnchanged(id, fromStatuses, m.DeployJSON, ipsecStatusRollingBack, "operator-initiated rollback", string(blob), false, cmds); terr != nil {
+	if terr := db.TransitionIPSecDeployIfUnchanged(id, fromStatuses, m.DeployRev, ipsecStatusRollingBack, "operator-initiated rollback", string(blob), false, cmds); terr != nil {
 		if errors.Is(terr, database.ErrIPSecDeployRecordChanged) {
 			c.JSON(http.StatusConflict, response.Error("the tunnel changed while the rollback was starting (its record was updated in the background) — nothing was sent; try again"))
 			return
@@ -3162,7 +3164,7 @@ func (h *Handler) RollbackOrphanedIPSecTunnels(c *gin.Context) {
 				report = append(report, rep)
 				continue
 			}
-			if werr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{m.Status}, m.DeployJSON, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd}); werr != nil {
+			if werr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{m.Status}, m.DeployRev, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd}); werr != nil {
 				rep.Action = "error"
 				rep.Error = "the discovery probe could not be started: " + werr.Error()
 				report = append(report, rep)
@@ -3201,7 +3203,7 @@ func (h *Handler) RollbackOrphanedIPSecTunnels(c *gin.Context) {
 			continue
 		}
 		fromStatuses := []string{ipsecStatusDegraded, ipsecStatusUp, ipsecStatusDown, ipsecStatusError, ipsecStatusRollbackFailed, ipsecStatusDeploying}
-		terr := db.TransitionIPSecDeployIfUnchanged(m.ID, fromStatuses, m.DeployJSON, ipsecStatusRollingBack, "bulk orphaned rollback", string(blob), false, cmds)
+		terr := db.TransitionIPSecDeployIfUnchanged(m.ID, fromStatuses, m.DeployRev, ipsecStatusRollingBack, "bulk orphaned rollback", string(blob), false, cmds)
 		if terr != nil {
 			rep.Action = "error"
 			rep.Error = "the rollback could not be started: " + terr.Error()
@@ -3377,7 +3379,7 @@ func (h *Handler) RecheckIPSecTunnel(c *gin.Context) {
 		return
 	}
 	fromStatuses := []string{ipsecStatusUp, ipsecStatusDown, ipsecStatusDegraded}
-	if terr := db.TransitionIPSecDeployIfUnchanged(id, fromStatuses, m.DeployJSON, ipsecStatusDegraded, "", string(blob), false, sCmds); terr != nil {
+	if terr := db.TransitionIPSecDeployIfUnchanged(id, fromStatuses, m.DeployRev, ipsecStatusDegraded, "", string(blob), false, sCmds); terr != nil {
 		if errors.Is(terr, database.ErrIPSecConcurrentDeploy) {
 			c.JSON(http.StatusConflict, response.Error("tunnel state changed — refresh and retry"))
 			return
