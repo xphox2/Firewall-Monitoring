@@ -27,7 +27,7 @@ import (
 
 // TestV2IpsecWizardCallsTheRightEndpoints pins the wizard's HTTP calls.
 func TestV2IpsecWizardCallsTheRightEndpoints(t *testing.T) {
-	wizard := readV2(t, "components/topology/ipsec-wizard.tsx")
+	wizard := readV2Code(t, "components/topology/ipsec-wizard.tsx")
 
 	for _, needle := range []string{
 		// The stateless preview of the unsaved intent.
@@ -54,7 +54,7 @@ func TestV2IpsecWizardCallsTheRightEndpoints(t *testing.T) {
 	// Save needs a preview of THIS design. The tabs are free, and an edit
 	// made after a clean preview was once saved on the old preview's
 	// strength - the intent the server stored was never validated.
-	code := stripComments(wizard)
+	code := wizard // already comment-stripped (readV2Code)
 	if !strings.Contains(code, "setPreviewedIntent(JSON.stringify(body))") ||
 		!strings.Contains(code, "previewedIntent === currentIntent") ||
 		!strings.Contains(code, "disabled={saving || !previewIsCurrent || blocking.length > 0}") {
@@ -71,7 +71,7 @@ func TestV2IpsecWizardCallsTheRightEndpoints(t *testing.T) {
 // returns `allowed`, whose `modes` is the intersection). OPNsense supports
 // policy-based only, so a hardcoded default is wrong for every OPNsense pair.
 func TestV2IpsecWizardTakesTheModeFromTheIntersection(t *testing.T) {
-	wizard := readV2(t, "components/topology/ipsec-wizard.tsx")
+	wizard := readV2Code(t, "components/topology/ipsec-wizard.tsx")
 	// The MODE SELECT is what the operator chooses from, so that is what has
 	// to be driven by the intersection. Matching the bare `allowed?.modes`
 	// anywhere would be satisfied by the code that reads the capabilities,
@@ -90,11 +90,11 @@ func TestV2IpsecWizardTakesTheModeFromTheIntersection(t *testing.T) {
 // would send an empty one — which on a CREATE means "generate", so a copy of
 // an existing tunnel would silently get a new key.
 func TestV2IpsecWizardPreservesTheStoredPsk(t *testing.T) {
-	wizard := readV2(t, "components/topology/ipsec-wizard.tsx")
+	wizard := readV2Code(t, "components/topology/ipsec-wizard.tsx")
 	if !strings.Contains(wizard, "PSK_MASK") {
 		t.Error("the IPSec wizard does not handle the PSK mask - an edit that dropped it would send an empty PSK, which on a create means 'generate a new key'")
 	}
-	lib := readV2(t, "lib/ipsec.ts")
+	lib := readV2Code(t, "lib/ipsec.ts")
 	if !strings.Contains(lib, "PSK_MASK = '********'") {
 		t.Error("lib/ipsec.ts does not define the server's PSK mask - the server's mask is exactly \"********\" and a different string would be sent as a NEW key")
 	}
@@ -114,7 +114,7 @@ func TestV2IpsecWizardPreservesTheStoredPsk(t *testing.T) {
 // raises only a warning. The console's paths table therefore has to build
 // the key with the shared canonicaliser, not from the raw subnet strings.
 func TestV2IpsecWizardCanonicalisesThePathKeys(t *testing.T) {
-	wizard := readV2(t, "components/topology/ipsec-wizard.tsx")
+	wizard := readV2Code(t, "components/topology/ipsec-wizard.tsx")
 	if !strings.Contains(wizard, "pathKey(aNet, bNet)") {
 		t.Error("the IPSec wizard's paths table does not build the key with pathKey - a raw key is a silent fail-open, because the server compares the stored key exactly against its own canonical form")
 	}
@@ -131,7 +131,7 @@ func TestV2IpsecWizardCanonicalisesThePathKeys(t *testing.T) {
 // case: leaving the profile alone showed "Modern" for a Custom tunnel, and
 // the save then silently replaced its crypto with the Modern preset.
 func TestV2IpsecWizardRestoresTheProfileUnconditionally(t *testing.T) {
-	wizard := readV2(t, "components/topology/ipsec-wizard.tsx")
+	wizard := readV2Code(t, "components/topology/ipsec-wizard.tsx")
 	if !strings.Contains(wizard, "restoreCrypto(") {
 		t.Error("the IPSec wizard does not infer the profile from the stored crypto")
 	}
@@ -154,7 +154,7 @@ func TestV2IpsecWizardRestoresTheProfileUnconditionally(t *testing.T) {
 }
 
 func TestV2IpsecWizardRendersTheStepCount(t *testing.T) {
-	wizard := readV2(t, "components/topology/ipsec-wizard.tsx")
+	wizard := readV2Code(t, "components/topology/ipsec-wizard.tsx")
 	if !strings.Contains(wizard, "end.steps") {
 		t.Error("the IPSec wizard does not render the preview's step count - `steps` is an integer COUNT, not the step list")
 	}
@@ -169,7 +169,7 @@ func TestV2IpsecWizardRendersTheStepCount(t *testing.T) {
 // 0 for the FIRST end. A plain `if (finding.end)` drops end A, because 0 is
 // falsy in JavaScript.
 func TestV2IpsecWizardReadsTheFindingEndCorrectly(t *testing.T) {
-	wizard := readV2(t, "components/topology/ipsec-wizard.tsx")
+	wizard := readV2Code(t, "components/topology/ipsec-wizard.tsx")
 	// Any TRUTHINESS test on the end pointer drops end A, because 0 is
 	// falsy in JavaScript. A comparison (`=== 0`) is fine; `&&` and `?` on
 	// the bare value are not.
@@ -188,7 +188,7 @@ func TestV2IpsecWizardReadsTheFindingEndCorrectly(t *testing.T) {
 // the button can follow the SERVER's rule rather than approximating it from
 // the status.
 func TestV2IpsecWizardGatesEditOnTheServerRule(t *testing.T) {
-	workspace := readV2(t, "pages/TopologyWorkspace.tsx")
+	workspace := readV2Code(t, "pages/TopologyWorkspace.tsx")
 	if !strings.Contains(workspace, "editable === false") {
 		t.Error("the IPSec tab does not gate the Edit button on the server's `editable` rule - a tunnel with a deploy record answers 409 until it is rolled back")
 	}

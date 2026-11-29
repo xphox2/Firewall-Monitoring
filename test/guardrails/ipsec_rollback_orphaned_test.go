@@ -97,12 +97,9 @@ func TestIPSecRollbackOrphanedRouteAdminOnly(t *testing.T) {
 // console has one, the V2 IPSec tab had only preflight/deploy/recheck) and it
 // must not draw a phantom branch for a tunnel whose peer was decommissioned.
 func TestIPSecRollbackAndPhantomPeerUI(t *testing.T) {
-	const path = "../../ui-v2/src/pages/TopologyWorkspace.tsx"
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ui-v2/src/pages/TopologyWorkspace.tsx not found at %s: %v", path, err)
-	}
-	body := string(data)
+	// Comments stripped: a needle that only survives in a comment must not
+	// satisfy this guardrail.
+	body := readRepoCode(t, "ui-v2/src/pages/TopologyWorkspace.tsx")
 
 	for _, needle := range []string{
 		// The Rollback action, behind a confirm dialog.
@@ -128,14 +125,9 @@ func TestIPSecRollbackAndPhantomPeerUI(t *testing.T) {
 	// terminal rule in ui-v2/src/lib/ipsec-ops.ts. The intent is pinned, not
 	// the variable name: the panel GETs the deploy endpoint, and its terminal
 	// set holds both statuses a rollback settles on.
-	panelData, err := os.ReadFile("../../ui-v2/src/components/topology/ipsec-operation-panel.tsx")
-	if err != nil {
-		t.Fatalf("ipsec-operation-panel.tsx not found: %v", err)
-	}
-	opsData, err := os.ReadFile("../../ui-v2/src/lib/ipsec-ops.ts")
-	if err != nil {
-		t.Fatalf("lib/ipsec-ops.ts not found: %v", err)
-	}
+	// Proven by: e2e 5 and 13 (a rollback polled to its terminal).
+	panelData := []byte(readRepoCode(t, "ui-v2/src/components/topology/ipsec-operation-panel.tsx"))
+	opsData := []byte(readRepoCode(t, "ui-v2/src/lib/ipsec-ops.ts"))
 	if !regexp.MustCompile("apiFetch<DeployFrameWire>\\(`/admin/api/ipsec/tunnels/\\$\\{[A-Za-z.]+\\}/deploy`\\)").Match(panelData) {
 		t.Errorf("ipsec-operation-panel.tsx must poll GET /admin/api/ipsec/tunnels/:id/deploy — without the poll a rollback (or deploy) never reaches its terminal in the V2 console")
 	}

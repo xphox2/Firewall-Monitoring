@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { installApiMocks, type ApiHandler } from './mocks';
 
@@ -58,6 +59,15 @@ const FAILED_APPLY = {
   error: 'apply failed',
 };
 
+// The REAL server frames, recorded by TestIPSecFramesGolden
+// (internal/api/handlers/ipsec_frames_golden_test.go): the scenarios below that
+// replay a deploy or a rollback use what the server actually sends. Loaded with
+// readFileSync — this package is ESM and Playwright's loader has no JSON import.
+// The golden tunnel is `fwm-t7` (id 7), its devices 1 and 2.
+const golden = JSON.parse(
+  readFileSync(new URL('../src/lib/__fixtures__/ipsec-frames.golden.json', import.meta.url), 'utf8'),
+) as Record<string, Record<string, unknown>>;
+
 const DEPLOY_GET = (url: URL) => url.pathname === '/admin/api/ipsec/tunnels/7/deploy';
 const PREFLIGHT_GET = (url: URL) => url.pathname === '/admin/api/ipsec/tunnels/7/preflight';
 
@@ -76,7 +86,12 @@ interface Counter {
   posts: Record<string, number>;
 }
 
-async function setup(page: Page, status: string, handlers: ApiHandler[]): Promise<{ counter: Counter; errors: string[] }> {
+async function setup(
+  page: Page,
+  status: string,
+  handlers: ApiHandler[],
+  list: () => unknown[] = () => [tunnel(status)],
+): Promise<{ counter: Counter; errors: string[] }> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const counter: Counter = { gets: 0, posts: {} };
@@ -94,7 +109,7 @@ async function setup(page: Page, status: string, handlers: ApiHandler[]): Promis
   await page.clock.install();
   await installApiMocks(page, [
     { match: (url) => url.pathname === '/admin/api/devices', body: DEVICES },
-    { match: (url) => url.pathname === '/admin/api/ipsec/tunnels', method: 'GET', body: [tunnel(status)] },
+    { match: (url) => url.pathname === '/admin/api/ipsec/tunnels', method: 'GET', onRequest: () => list() },
     ...handlers,
   ]);
   await page.goto('/admin/v2/topology?tab=ipsec');
@@ -192,11 +207,9 @@ test('3 · deploy: deploying → verifying SA → up, then the poll stops; one P
     {
       match: DEPLOY_GET,
       method: 'GET',
-      onRequest: sequence([
-        { tunnel_id: 7, status: 'deploying', note: '', conflict: false, collisions: [], sa_pending: false, ends: [{ end: 0, device_id: 1, status: 'pending' }, { end: 1, device_id: 2, status: 'dispatched' }] },
-        { tunnel_id: 7, status: 'degraded', note: 'both ends deployed and object-verified; verifying SA liveness…', conflict: false, collisions: [], sa_pending: true, ends: [{ end: 0, device_id: 1, status: 'succeeded', report: GOOD_APPLY }, { end: 1, device_id: 2, status: 'succeeded', report: GOOD_APPLY }] },
-        { tunnel_id: 7, status: 'up', note: 'both ends deployed, object-verified, and SA up', sa_pending: false, ends: [{ end: 0, device_id: 1, status: 'succeeded', sa: { ike: 'up', child: 'up' } }, { end: 1, device_id: 2, status: 'succeeded', sa: { ike: 'up', child: 'up' } }] },
-      ]),
+      // The server's own frames: pending → degraded (SA probes in flight) →
+      // the SA transition frame (no apply report) → the settled up frame.
+      onRequest: sequence([golden.deploy_pending, golden.deploy_sa_pending, golden.deploy_up_transition, golden.deploy_up]),
     },
   ]);
 
@@ -218,9 +231,40 @@ test('3 · deploy: deploying → verifying SA → up, then the poll stops; one P
   await expectNoCrash(page, errors);
 });
 
+// 4a: the real server frames of an automatic rollback after a collision —
+// rolling_back (auto, apply_ends, collision evidence), then the cleared
+// rolled_back frame.
+test('4a · deploy failure through the real automatic-rollback frames', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const { errors } = await setup(page, 'draft', [
+    { match: DEPLOY_GET, method: 'GET', onRequest: sequence([golden.auto_rollback_collision, golden.cleared_rolled_back]) },
+  ]);
+  await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+  await page.getByRole('button', { name: 'Deploy tunnel' }).click();
+  await expect(panel(page).getByRole('status').filter({ hasText: 'Rolling back automatically…' })).toBeVisible();
+  await expect(panel(page).getByTestId('ipsec-op-collision-evidence')).toContainText('phase1-interface/fwm-t7');
+  await tick(page, 2);
+  await expect(panel(page).getByText('Deploy failed — automatically rolled back')).toBeVisible();
+  await expect(panel(page).getByText('automatic rollback', { exact: true })).toBeVisible();
+  const reason = panel(page).getByTestId('ipsec-op-reason');
+  // The apply failure from apply_ends, and the server's own terminal note.
+  await expect(reason).toContainText('one or more objects already exist on the device');
+  await expect(reason).toContainText('rolled back — verify failed');
+  await expect(panel(page).getByTestId('ipsec-op-end-0').getByText('removed')).toBeVisible();
+  await panel(page).getByRole('button', { name: 'Copy' }).click();
+  await expect(page.getByText('Reason copied')).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain('one or more objects already exist');
+  await expectNoCrash(page, errors);
+});
+
 for (const variant of [
   {
-    name: '4a · deploy failure: the failed-end frame, then the automatic rollback',
+    // The transition frame (classify `ends` WITH the rollback context) is only
+    // served when the poll itself makes the transition, so the golden set —
+    // recorded with the advancer winning — has no copy of it; this one stays
+    // hand-written in the server's shape.
+    name: '4c · deploy failure: the transition frame carrying ends, then the automatic rollback',
     frames: [
       {
         tunnel_id: 7,
@@ -457,17 +501,9 @@ for (const variant of [
       await page.getByRole('button', { name: 'Deploy', exact: true }).click();
       await page.getByRole('button', { name: 'Deploy tunnel' }).click();
     },
-    frame: {
-      tunnel_id: 7,
-      status: 'error',
-      note: 'the apply results were pruned before the deploy was evaluated — the device may hold the tunnel',
-      conflict: false,
-      collisions: [],
-      sa_pending: false,
-      ends: [{ end: 0, device_id: 1, status: 'missing' }, { end: 1, device_id: 2, status: 'missing' }],
-    },
+    frame: golden.deploy_lost_result,
     title: 'Deploy failed',
-    expectText: 'the apply results were pruned',
+    expectText: 'no longer available',
   },
   {
     name: '12b · the background writer won: the first read is already rollback_failed',
@@ -476,20 +512,9 @@ for (const variant of [
       await page.getByRole('button', { name: 'Rollback' }).click();
       await page.getByRole('button', { name: 'Roll back tunnel' }).click();
     },
-    frame: {
-      tunnel_id: 7,
-      status: 'rollback_failed',
-      op: 'rollback',
-      auto: false,
-      note: 'end A: could not prove the device is clean',
-      conflict: false,
-      collisions: [],
-      sa_pending: false,
-      ends: [{ end: 0, device_id: 1, status: 'succeeded', report: GOOD_APPLY }],
-      rollback_ends: [{ end: 0, device_id: 1, status: 'succeeded', report: { op: 'remove', applied: false, error: 'delete refused', steps: [] }, skipped: false }],
-    },
+    frame: golden.rollback_failed_kept,
     title: 'Rollback did not complete — the device may still hold objects',
-    expectText: 'could not prove the device is clean',
+    expectText: 'object in use',
   },
 ]) {
   test(variant.name, async ({ page }) => {
@@ -501,9 +526,10 @@ for (const variant of [
     await expect(panel(page).getByRole('button', { name: 'Reset…' })).toBeVisible();
     await expect(panel(page).getByText('Object collision — nothing was written')).toHaveCount(0);
     if (variant.frame.status === 'rollback_failed') {
-      await expect(panel(page).getByTestId('ipsec-op-end-0').getByText('delete refused')).toBeVisible();
+      await expect(panel(page).getByTestId('ipsec-op-end-0').getByText('object in use')).toBeVisible();
     } else {
-      await expect(panel(page).getByTestId('ipsec-op-end-0').getByText(/pruned/)).toBeVisible();
+      // Golden: end A applied, end B's apply result was pruned.
+      await expect(panel(page).getByTestId('ipsec-op-end-1').getByText(/pruned/)).toBeVisible();
     }
     await expectNoCrash(page, errors);
   });
@@ -514,10 +540,9 @@ test('13 · View progress on an operator rollback reads "Rollback complete"', as
     {
       match: DEPLOY_GET,
       method: 'GET',
-      onRequest: sequence([
-        { tunnel_id: 7, status: 'rolling_back', op: 'rollback', auto: false, note: '', rollback_ends: [{ end: 0, device_id: 1, status: 'dispatched', skipped: false }] },
-        { tunnel_id: 7, status: 'rolled_back', ends: [], note: 'rolled back — operator-initiated rollback' },
-      ]),
+      // The server's own frames: an operator rollback in flight (auto false),
+      // then the cleared rolled_back frame (no auto, no op).
+      onRequest: sequence([golden.operator_rolling_back, golden.cleared_rolled_back]),
     },
   ]);
   await page.getByRole('button', { name: 'View progress' }).click();
@@ -553,7 +578,9 @@ test('14 · a failing status read shows the error and Check again recovers', asy
   await tick(page);
   await expect(panel(page).getByText(/Could not read the status — Failed to read command/)).toBeVisible();
   const failed = calls;
-  await tick(page, 2);
+  // TanStack keeps an interval running while a query is in error; the panel's
+  // refetchInterval must stop it. Nothing may be read for 7 s (two intervals).
+  await page.clock.fastForward(7_000);
   expect(calls).toBe(failed);
   await panel(page).getByRole('button', { name: 'Check again' }).click();
   await expect(panel(page).getByText(/Tunnel up/)).toBeVisible();
@@ -565,26 +592,74 @@ test('15 · an automatic rollback after a collision shows the collision as evide
     {
       match: DEPLOY_GET,
       method: 'GET',
-      body: {
-        tunnel_id: 7,
-        status: 'rolling_back',
-        frame: 'rollback',
-        op: 'rollback',
-        auto: true,
-        note: 'automatic rollback: a deploy end failed — reversing the tunnel',
-        conflict: true,
-        collisions: ['/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-e2e'],
-        apply_ends: [{ end: 1, device_id: 2, status: 'succeeded', report: { op: 'apply', applied: false, aborted: true, conflict: true, collisions: ['/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-e2e'], error: 'one or more objects already exist on the device' } }],
-        rollback_ends: [{ end: 0, device_id: 1, status: 'dispatched', skipped: false }],
-      },
+      body: golden.auto_rollback_collision,
     },
   ]);
   await page.getByRole('button', { name: 'View progress' }).click();
   const evidence = panel(page).getByTestId('ipsec-op-collision-evidence');
   await expect(evidence).toBeVisible();
-  await expect(evidence).toContainText('phase1-interface/fwm-e2e');
+  await expect(evidence).toContainText('phase1-interface/fwm-t7');
   await expect(evidence).toContainText('leaves them in place');
   // The "roll back first, then deploy" advice would be wrong during a rollback.
   await expect(panel(page).getByText('Object collision — nothing was written')).toHaveCount(0);
+  await expectNoCrash(page, errors);
+});
+
+test('16 · a reopened panel never paints the previous run\'s terminal frame', async ({ page }) => {
+  // Every open is a new run (runId in the query key, gcTime 0): a cached
+  // terminal frame of the LAST run must never be painted first.
+  let listStatus = 'draft';
+  let secondRun = false;
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { errors } = await setup(
+    page,
+    'draft',
+    [
+      {
+        match: DEPLOY_GET,
+        method: 'GET',
+        onRequest: async () => {
+          if (!secondRun) return golden.deploy_up;
+          // The second run's first read is held, so whatever the panel paints
+          // before it arrives can only come from a cache.
+          await held;
+          return golden.deploy_pending;
+        },
+      },
+    ],
+    () => [tunnel(listStatus)],
+  );
+  await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+  await page.getByRole('button', { name: 'Deploy tunnel' }).click();
+  await expect(panel(page).getByText(/Tunnel up/)).toBeVisible();
+  await page.getByRole('button', { name: 'Close drawer' }).click();
+  await expect(panel(page)).toHaveCount(0);
+
+  // Somebody deploys it again elsewhere: the list shows it deploying.
+  listStatus = 'deploying';
+  secondRun = true;
+  await page.clock.fastForward(15_100); // the list's own refetch interval
+  await page.getByRole('button', { name: 'View progress' }).click();
+  // No frame of THIS run yet: the waiting line, never the old banner.
+  await expect(panel(page).getByRole('status').filter({ hasText: 'Checking for results…' })).toBeVisible();
+  await expect(panel(page).getByText(/Tunnel up/)).toHaveCount(0);
+  release();
+  await expect(panel(page).getByRole('status').filter({ hasText: 'Deploying…' })).toBeVisible();
+  await expect(panel(page).getByTestId('ipsec-op-end-0')).toBeVisible();
+  await expect(panel(page).getByText(/Tunnel up/)).toHaveCount(0);
+  await expectNoCrash(page, errors);
+});
+
+test('17 · Deploy is disabled on a deployed row, and says why', async ({ page }) => {
+  // The server refuses a deploy while a deploy record exists (409); the row
+  // offers it disabled with the reason instead.
+  const { counter, errors } = await setup(page, 'up', []);
+  const deploy = page.getByRole('button', { name: 'Deploy', exact: true });
+  await expect(deploy).toBeDisabled();
+  await expect(deploy).toHaveAttribute('title', /Roll back before deploying again/);
+  expect(counter.posts).toEqual({});
   await expectNoCrash(page, errors);
 });
