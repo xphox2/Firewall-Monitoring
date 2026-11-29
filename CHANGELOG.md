@@ -1,6 +1,45 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.466] - 2026-11-28
+
+### Fixed — Admin UI v2 filter bars took one line per filter
+
+- The filter bars on `/admin/v2/events` (both tabs), `/admin/v2/syslog`,
+  `/admin/v2/alerts`, `/admin/v2/traps`, the Threat Intel indicator list and the
+  report preview put every dropdown on a line of its own. The shared `Select`
+  control is full width, and a full-width item in a wrapping row takes the whole
+  line. The bars now use content-sized controls (`FilterSelect`, `FilterInput`,
+  `FilterSearch`, `FilterButton` in `ui-v2/src/components/ui/filter-bar.tsx`),
+  all 28px high, with dropdowns capped at 220px so a long device or alert-type
+  name cannot widen the row.
+- Measured at 1440px with long fixture names: Events 284px to 80px (two lines),
+  Syslog 180px to 46px, Alerts 176px to 46px, Traps 180px to 46px, Threat Intel
+  118px to 46px (one line each).
+- The shared Events / Syslog / Traps bar is laid out like the classic console's:
+  dropdowns, then the page's own controls, then free-text boxes, then Clear, with
+  Refresh at the end of the row. On the Security Events tab the class and
+  severity dropdowns lead. The order of individual dropdowns is not identical to
+  the classic pages. The free-text box grows to at most 360px.
+- Clearing the Events or Syslog bar also drops the debounced search at once, so
+  the cleared page does not first repeat the old search. The Refresh button has a
+  visible keyboard focus ring.
+- "Clear N" on Events, Syslog and Traps now counts and resets the filters the page
+  holds itself (action, class, severity, search, trap type). Before, it did not
+  appear when one of those was the only filter set, and on Syslog and Traps it
+  left them set. Typing in the Syslog search now returns to the first page, as
+  the Events search already did.
+- Traps: the Probe dropdown is removed. The trap endpoint has no probe parameter,
+  so a selection snapped straight back. The page search moves from the header
+  into the filter bar.
+- The Syslog and Threat Intel search boxes and the Threat Intel source/category
+  boxes now have accessible names.
+- Tests: `ui-v2/e2e/filter-bars.spec.ts` measures the six page bars (not the
+  report preview) at 390 / 820 / 1440px for control height and dropdown width,
+  and at 1440px for line count, plus Clear on Events (both tabs), Syslog and
+  Traps. Three Go guardrails pin the content-sized dropdown and its use in the
+  shared bar and in the page-level bars.
+
 ## [0.11.465] - 2026-11-28
 
 ### Fixed — Admin UI v2 Flows page brought to parity with classic `/admin/flows`

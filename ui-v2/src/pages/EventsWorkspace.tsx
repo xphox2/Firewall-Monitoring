@@ -25,8 +25,8 @@ import { BarList } from '@/components/ui/bar-list';
 import { DetailSection } from '@/components/ui/detail-section';
 import { TimeSeriesChart } from '@/components/charts/time-series-chart';
 import { ColumnDef } from '@tanstack/react-table';
-import { Select } from '@/components/ui/input';
-import { EventFilterBar, EventSearchBox } from '@/components/events/event-filter-bar';
+import { EventFilterBar } from '@/components/events/event-filter-bar';
+import { FilterSearch, FilterSelect } from '@/components/ui/filter-bar';
 import { EventPager } from '@/components/events/event-pager';
 import { secDayCountSeries, type SecDayCount } from '@/lib/events';
 import { buildNetEventQuery, buildSecEventQuery, EVENT_PAGE_SIZE, type EventFilters } from '@/lib/event-filters';
@@ -460,8 +460,9 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
 
   return (
     <div className="space-y-3">
-      {/* Compact single-row filter bar so the table starts at y < 380px */}
+      {/* Compact filter bar: two lines at 1440, so the table starts high. */}
       <EventFilterBar
+        testId="events-stream-filter-bar"
         filters={filters}
         onChange={(next) => {
           setFilters(next);
@@ -473,15 +474,37 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
         onClear={() => {
           setActionFilter('');
           setSearchQuery('');
+          // Now, not after the debounce: otherwise the cleared page first
+          // asks for the old source address again.
+          setDebouncedSearch('');
           setPage(0);
         }}
         withSite
         withRuleKey
         withDestination
         withActivity
+        extraActiveCount={(actionFilter !== '' ? 1 : 0) + (searchQuery.trim() !== '' ? 1 : 0)}
+        search={
+          <FilterSearch
+            value={searchQuery}
+            onChange={(next) => {
+              setSearchQuery(next);
+              setPage(0);
+            }}
+            placeholder="src IP or CIDR (exact)"
+            ariaLabel="Filter by exact source IP or CIDR"
+            mono
+          />
+        }
+        trailing={
+          <RefreshButton
+            queryKeys={[['net-events'], ['net-event-analytics'], ['net-event-rollups']]}
+            label="Refresh"
+            className="h-7 py-0"
+          />
+        }
       >
-        <Select
-          className="px-2.5 py-1"
+        <FilterSelect
           value={actionFilter}
           onChange={(e) => {
             setActionFilter(e.target.value);
@@ -493,20 +516,7 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
           <option value="1">Accept / Allow (1)</option>
           <option value="2">Deny / Drop (2)</option>
           <option value="3">Reject / Reset (3)</option>
-        </Select>
-
-        <EventSearchBox
-          value={searchQuery}
-          onChange={(next) => {
-            setSearchQuery(next);
-            setPage(0);
-          }}
-          placeholder="Filter by exact source IP or CIDR..."
-        />
-        <RefreshButton
-          queryKeys={[['net-events'], ['net-event-analytics'], ['net-event-rollups']]}
-          label="Refresh"
-        />
+        </FilterSelect>
       </EventFilterBar>
 
       <ResponsiveDataView
@@ -1371,9 +1381,18 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         }}
         withSecText
         withActivity
-      >
-        <Select
-          className="px-2.5 py-1"
+        testId="events-security-filter-bar"
+        extraActiveCount={(classFilter !== '' ? 1 : 0) + (severityFilter !== '' ? 1 : 0)}
+        trailing={
+          <RefreshButton
+            queryKeys={[['sec-events'], ['sec-event-analytics']]}
+            label="Refresh"
+            className="h-7 py-0"
+          />
+        }
+        leading={
+          <>
+        <FilterSelect
           value={classFilter}
           onChange={(e) => {
             setClassFilter(e.target.value);
@@ -1387,9 +1406,8 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
               {c.label}
             </option>
           ))}
-        </Select>
-        <Select
-          className="px-2.5 py-1"
+        </FilterSelect>
+        <FilterSelect
           value={severityFilter}
           onChange={(e) => {
             setSeverityFilter(e.target.value);
@@ -1403,12 +1421,10 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
               {s.label}
             </option>
           ))}
-        </Select>
-        <RefreshButton
-          queryKeys={[['sec-events'], ['sec-event-analytics']]}
-          label="Refresh"
-        />
-      </EventFilterBar>
+        </FilterSelect>
+          </>
+        }
+      />
 
       <ResponsiveDataView
         data={secEvents}

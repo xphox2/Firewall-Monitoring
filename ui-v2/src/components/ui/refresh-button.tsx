@@ -62,10 +62,14 @@ export function RefreshButton({
       className={cn(
         'inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-2.5 py-1.5',
         'text-[11px] font-medium text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50',
+        'focus:outline-hidden focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-accent',
         className,
       )}
     >
-      <RefreshCw className={cn('h-3 w-3', pending && 'animate-spin motion-reduce:animate-none')} />
+      <RefreshCw
+        className={cn('h-3 w-3', pending && 'animate-spin motion-reduce:animate-none')}
+        aria-hidden="true"
+      />
       {pending ? 'Refreshing…' : label}
     </button>
   );

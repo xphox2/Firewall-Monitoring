@@ -5,11 +5,11 @@ feature-complete. This page is the single source of truth for what is missing,
 so an operator (or a reviewer) never has to guess whether a thin screen is a bug
 or an unbuilt feature.
 
-**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.465.
+**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.466.
 The baseline table is kept for history; the current-state table and the remaining
 gaps list below are the actionable view.
 
-## Current state (v0.11.465)
+## Current state (v0.11.466)
 
 | Area | State | Remaining |
 |---|---|---|
@@ -150,6 +150,8 @@ V2:
   rankings, URL-synced filters/chips, SSE progress + Cancel/Esc, 3-mode bandwidth toggle,
   reclassification status, detections detail drawer, conversations default view, samples pagination,
   and 7 CSV columns).
+- **v0.11.466** — Filter bars on Events, Syslog, Alerts, Traps and Threat Intel are compact wrapping
+  rows again (they had one dropdown per line).
 
 ## Remaining gaps
 

@@ -10,7 +10,6 @@ import {
   Sparkles,
   CheckCheck,
   BellOff,
-  Filter,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
@@ -34,7 +33,8 @@ import { ParsedSyslogFields } from '@/components/alerts/parsed-syslog-fields';
 import { isSyslogAlertType } from '@/lib/syslog-parse';
 import { useToast } from '@/components/ui/toast';
 import { ColumnDef } from '@tanstack/react-table';
-import { Input, Select, Textarea } from '@/components/ui/input';
+import { Input, Textarea } from '@/components/ui/input';
+import { FilterBar, FilterButton, FilterSelect } from '@/components/ui/filter-bar';
 import { Field } from '@/components/ui/field';
 import { Button } from '@/components/ui/button';
 
@@ -746,13 +746,11 @@ function AlertsQueue({ acknowledged }: { acknowledged: boolean }) {
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg-card p-2.5">
-        <Filter className="ml-1 h-3.5 w-3.5 text-text-faint" />
-        <Select className="px-2.5 py-1"
+      <FilterBar testId="alerts-filter-bar">
+        <FilterSelect
           value={filters.deviceId}
           onChange={(e) => updateFilters({ deviceId: e.target.value })}
           aria-label="Filter by device"
-         
         >
           <option value="">All devices</option>
           {devices.map((d) => (
@@ -760,12 +758,11 @@ function AlertsQueue({ acknowledged }: { acknowledged: boolean }) {
               {d.name}
             </option>
           ))}
-        </Select>
-        <Select className="px-2.5 py-1"
+        </FilterSelect>
+        <FilterSelect
           value={filters.siteId}
           onChange={(e) => updateFilters({ siteId: e.target.value })}
           aria-label="Filter by site"
-         
         >
           <option value="">All sites</option>
           <option value="unassigned">Unassigned</option>
@@ -774,23 +771,21 @@ function AlertsQueue({ acknowledged }: { acknowledged: boolean }) {
               {s.name}
             </option>
           ))}
-        </Select>
-        <Select className="px-2.5 py-1"
+        </FilterSelect>
+        <FilterSelect
           value={filters.severity}
           onChange={(e) => updateFilters({ severity: e.target.value })}
           aria-label="Filter by severity"
-         
         >
           <option value="">All severities</option>
           <option value="critical">Critical</option>
           <option value="warning">Warning</option>
           <option value="info">Info</option>
-        </Select>
-        <select
+        </FilterSelect>
+        <FilterSelect
           value={filters.alertType}
           onChange={(e) => updateFilters({ alertType: e.target.value })}
           aria-label="Filter by alert type"
-          className="max-w-[220px] rounded border border-border bg-bg-panel px-2.5 py-1 text-xs text-text"
         >
           <option value="">All types</option>
           {alertTypes.map((type) => (
@@ -798,7 +793,7 @@ function AlertsQueue({ acknowledged }: { acknowledged: boolean }) {
               {type}
             </option>
           ))}
-        </select>
+        </FilterSelect>
         <label className="inline-flex items-center gap-1.5 text-[11px] text-text-dim">
           <input
             type="checkbox"
@@ -807,18 +802,17 @@ function AlertsQueue({ acknowledged }: { acknowledged: boolean }) {
           />
           Include snoozed
         </label>
-        <button
-          type="button"
+        <FilterButton
           // Through updateFilters, like every other filter change: it also
           // drops the cross-page selection. Clearing by hand once kept it, so
           // one ticked row read "Acknowledge all N" and acted on every open
           // alert in the unfiltered set.
           onClick={() => updateFilters(EMPTY_ALERT_FILTERS)}
-          className="ml-auto rounded border border-border bg-bg-panel px-2.5 py-1 text-[11px] text-text-dim hover:text-text"
+          className="ml-auto"
         >
           Clear
-        </button>
-      </div>
+        </FilterButton>
+      </FilterBar>
 
       {selected.size > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2">

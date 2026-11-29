@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { RadioTower, Search } from 'lucide-react';
+import { RadioTower } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import { timeBucketSeries } from '@/lib/events';
@@ -15,7 +15,7 @@ import { BarList } from '@/components/ui/bar-list';
 import { DetailSection } from '@/components/ui/detail-section';
 import { TimeSeriesChart } from '@/components/charts/time-series-chart';
 import { ColumnDef } from '@tanstack/react-table';
-import { Select } from '@/components/ui/input';
+import { FilterInput, FilterSearch, FilterSelect } from '@/components/ui/filter-bar';
 
 interface TrapRow {
   id: number;
@@ -203,16 +203,6 @@ export function TrapsWorkspace() {
               </button>
             ))}
           </div>
-          <div className="relative w-full sm:w-64">
-            <Search className="h-3.5 w-3.5 text-text-faint absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter by OID or trap type..."
-              className="w-full rounded border border-border bg-bg-card pl-8 pr-3 py-1.5 text-xs font-mono text-text focus:border-accent focus:outline-hidden"
-            />
-          </div>
         </div>
       </div>
 
@@ -254,9 +244,42 @@ export function TrapsWorkspace() {
           setDeviceId(next.deviceId ?? '');
           setPage(0);
         }}
+        // The severity, the trap type and the search live in their own state.
+        onClear={() => {
+          setSeverityFilter('');
+          setTrapType('');
+          setSearchQuery('');
+          setPage(0);
+        }}
+        extraActiveCount={
+          (severityFilter !== '' ? 1 : 0) +
+          (trapType.trim() !== '' ? 1 : 0) +
+          (searchQuery.trim() !== '' ? 1 : 0)
+        }
+        // The trap endpoint has no probe parameter.
+        withProbe={false}
+        testId="traps-filter-bar"
+        search={
+          <FilterSearch
+            type="search"
+            value={searchQuery}
+            // No page reset: this box filters the rows already loaded, as
+            // its placeholder says, so changing page would discard them.
+            onChange={setSearchQuery}
+            placeholder="Search this page by OID, type or message..."
+            ariaLabel="Search the loaded traps by OID, type or message"
+            mono
+          />
+        }
+        trailing={
+          <RefreshButton
+            queryKeys={[['snmp-traps'], ['trap-stats']]}
+            label="Refresh"
+            className="h-7 py-0"
+          />
+        }
       >
-        <Select
-          className="px-2.5 py-1"
+        <FilterSelect
           value={severityFilter}
           onChange={(e) => {
             setSeverityFilter(e.target.value);
@@ -270,8 +293,8 @@ export function TrapsWorkspace() {
               {value}
             </option>
           ))}
-        </Select>
-        <input
+        </FilterSelect>
+        <FilterInput
           type="text"
           value={trapType}
           onChange={(e) => {
@@ -280,10 +303,7 @@ export function TrapsWorkspace() {
           }}
           placeholder="Trap type"
           aria-label="Filter by trap type"
-          className="rounded-md border border-border bg-bg-card px-2.5 py-1 text-[11px] text-text focus:border-accent focus:outline-hidden focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-accent w-36"
         />
-      
-        <RefreshButton queryKeys={[['snmp-traps'], ['trap-stats']]} label="Refresh" />
       </EventFilterBar>
 
       <ResponsiveDataView
