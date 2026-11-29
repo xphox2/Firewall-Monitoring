@@ -303,3 +303,282 @@ func TestV2ConnectionEditorSendsOnlyRealColumns(t *testing.T) {
 
 // readRepoFile is the package's existing helper (passkey_ui_test.go): it
 // reads a file from the repository root.
+
+// ---------------------------------------------------------------------------
+// TypeScript / JavaScript comment stripping for the IPSec guardrails.
+//
+// WHY a scanner and not the regex strippers above (stripComments,
+// stripJSComments): a substring guardrail is only worth something if a needle
+// that merely sits in a COMMENT does not satisfy it. A regex stripper cannot
+// tell a comment from a `//` inside a string, a template or a regex literal,
+// and a naive scanner loses string/code parity on a JSX-text apostrophe
+// ("hasn't") or on a `"` inside a regex literal (ui-v2/src/lib/flows.ts:495),
+// after which every comment in the rest of the file survives — silently.
+//
+// So this scanner tracks strings, templates (with ${…} holes as code) and
+// regex literals, and it REPORTS whether it ended cleanly (ok). readV2Code
+// and readRepoCode fail the test when it did not, so a parity break can never
+// pass unnoticed. The regex-literal count is returned too: the whole-file
+// proof (ts_comment_stripper_test.go) pins it per file, so a JSX slash
+// misread as a regex fails loudly instead of swallowing a comment.
+//
+// The existing regex strippers stay as they are for their callers: replacing
+// them would change the line structure some callers compute positions from.
+// ---------------------------------------------------------------------------
+
+// tsScan is the detailed result of scanning one source.
+type tsScan struct {
+	code    string
+	regexes int
+	ok      bool
+	// openQuoteLines are the source texts of quote strings ('…' or "…") that a
+	// NEWLINE ended rather than a closing quote: JSX text apostrophes. A
+	// comment opener inside one would not be stripped, so the whole-file proof
+	// asserts none of them contains one (the scanner's one known blind spot).
+	openQuoteLines []string
+}
+
+// scanTS strips // and /* */ comments from TypeScript / TSX / JavaScript
+// source, keeping every newline, and reports how many regex literals it saw
+// and whether it ended cleanly in code state.
+func scanTS(src string) (code string, regexes int, ok bool) {
+	s := scanTSDetail(src)
+	return s.code, s.regexes, s.ok
+}
+
+// stripTSComments is scanTS without the regex count.
+func stripTSComments(src string) (string, bool) {
+	s := scanTSDetail(src)
+	return s.code, s.ok
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// regexMayStart reports whether a `/` at this point opens a regex literal,
+// judged from the code emitted so far (comments already removed).
+//
+// It opens one after `( , = : [ ! & | ? { ; +`, after an arrow `=>`, and after
+// the whole keywords `return` / `typeof`. Never after `}` (JSX `{expr} />` and
+// `{a}/{b}` text), `)`, `]`, an identifier, a number, a string or `<`/`>`
+// (JSX tags), and never at the start of the source.
+func regexMayStart(out []byte) bool {
+	i := len(out) - 1
+	for i >= 0 && (out[i] == ' ' || out[i] == '\t' || out[i] == '\n' || out[i] == '\r') {
+		i--
+	}
+	if i < 0 {
+		return false
+	}
+	c := out[i]
+	switch c {
+	case '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+':
+		return true
+	case '>':
+		return i > 0 && out[i-1] == '='
+	}
+	if isIdentByte(c) {
+		j := i
+		for j >= 0 && isIdentByte(out[j]) {
+			j--
+		}
+		word := string(out[j+1 : i+1])
+		return word == "return" || word == "typeof"
+	}
+	return false
+}
+
+func scanTSDetail(src string) tsScan {
+	const (
+		stCode = iota
+		stLine
+		stBlock
+		stSingle
+		stDouble
+		stTemplate
+		stRegex
+		stRegexClass
+	)
+	var res tsScan
+	out := make([]byte, 0, len(src))
+	state := stCode
+	// holes is the template stack: one entry per open ${…} hole, holding the
+	// depth of plain { } braces opened inside that hole.
+	var holes []int
+	quoteStart := 0
+	failed := false
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		var next byte
+		if i+1 < len(src) {
+			next = src[i+1]
+		}
+		switch state {
+		case stCode:
+			switch {
+			case c == '/' && next == '/':
+				state = stLine
+				i++
+			case c == '/' && next == '*':
+				state = stBlock
+				i++
+			case c == '/' && regexMayStart(out):
+				state = stRegex
+				res.regexes++
+				out = append(out, c)
+			case c == '\'':
+				state, quoteStart = stSingle, i
+				out = append(out, c)
+			case c == '"':
+				state, quoteStart = stDouble, i
+				out = append(out, c)
+			case c == '`':
+				state = stTemplate
+				out = append(out, c)
+			case c == '{' && len(holes) > 0:
+				holes[len(holes)-1]++
+				out = append(out, c)
+			case c == '}' && len(holes) > 0:
+				if holes[len(holes)-1] == 0 {
+					// The hole closes: back into the template.
+					holes = holes[:len(holes)-1]
+					state = stTemplate
+				} else {
+					holes[len(holes)-1]--
+				}
+				out = append(out, c)
+			default:
+				out = append(out, c)
+			}
+		case stLine:
+			if c == '\n' {
+				state = stCode
+				out = append(out, c)
+			}
+		case stBlock:
+			if c == '*' && next == '/' {
+				state = stCode
+				i++
+				// One space where the comment was, so `foo/* */bar` cannot
+				// join two tokens into a needle.
+				out = append(out, ' ')
+			} else if c == '\n' {
+				out = append(out, c)
+			}
+		case stSingle, stDouble:
+			quote := byte('\'')
+			if state == stDouble {
+				quote = '"'
+			}
+			switch {
+			case c == '\\' && next != 0:
+				out = append(out, c, next)
+				i++
+			case c == quote:
+				state = stCode
+				out = append(out, c)
+			case c == '\n':
+				// A quote string cannot span lines: this was JSX text
+				// ("hasn't"), not a string. Resume code at the newline.
+				res.openQuoteLines = append(res.openQuoteLines, src[quoteStart:i])
+				state = stCode
+				out = append(out, c)
+			default:
+				out = append(out, c)
+			}
+		case stTemplate:
+			switch {
+			case c == '\\' && next != 0:
+				out = append(out, c, next)
+				i++
+			case c == '`':
+				state = stCode
+				out = append(out, c)
+			case c == '$' && next == '{':
+				holes = append(holes, 0)
+				state = stCode
+				out = append(out, c, next)
+				i++
+			default:
+				out = append(out, c)
+			}
+		case stRegex, stRegexClass:
+			switch {
+			case c == '\n':
+				// A regex literal cannot span lines: the `/` was misread.
+				failed = true
+				state = stCode
+				out = append(out, c)
+			case c == '\\' && next != 0 && next != '\n':
+				out = append(out, c, next)
+				i++
+			case state == stRegex && c == '[':
+				state = stRegexClass
+				out = append(out, c)
+			case state == stRegexClass && c == ']':
+				state = stRegex
+				out = append(out, c)
+			case state == stRegex && c == '/':
+				state = stCode
+				out = append(out, c)
+			default:
+				out = append(out, c)
+			}
+		}
+	}
+	res.code = string(out)
+	res.ok = !failed && (state == stCode || state == stLine) && len(holes) == 0
+	return res
+}
+
+// tsScanPins is the number of regex literals the scanner must find in every
+// file a guardrail reads through it, taken from a TypeScript parse
+// (ui-v2/node_modules/typescript). A `/` misread as a regex — which would
+// swallow a comment and let a needle in it pass — changes the count and fails
+// loudly. A file not listed here cannot be read through the scanner at all.
+var tsScanPins = map[string]int{
+	"ui-v2/src/components/topology/ipsec-operation-panel.tsx": 0,
+	"ui-v2/src/pages/TopologyWorkspace.tsx":                   0,
+	"ui-v2/src/components/topology/ipsec-wizard.tsx":          0,
+	"ui-v2/src/lib/ipsec-ops.ts":                              0,
+	"ui-v2/src/lib/ipsec.ts":                                  4,
+	"ui-v2/src/lib/ipsec-ops.test.ts":                         7,
+	"ui-v2/e2e/ipsec-progress.spec.ts":                        11,
+	"cmd/api/static/js/admin-ipsec.js":                        14,
+	"ui-v2/src/lib/flows.ts":                                  20,
+}
+
+// readV2Code reads a V2 source file with its comments stripped, and fails the
+// test when the scanner did not end cleanly.
+func readV2Code(t *testing.T, rel string) string {
+	t.Helper()
+	return mustStripTS(t, "ui-v2/src/"+rel, readV2(t, rel))
+}
+
+// readRepoCode is readV2Code for a path relative to the repository root
+// (e.g. the classic console's cmd/api/static/js files).
+func readRepoCode(t *testing.T, rel string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("../..", rel))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	return mustStripTS(t, rel, string(data))
+}
+
+func mustStripTS(t *testing.T, name, src string) string {
+	t.Helper()
+	want, pinned := tsScanPins[name]
+	if !pinned {
+		t.Fatalf("%s is read through the comment scanner but has no regex-literal pin in tsScanPins — add its count from a TypeScript parse", name)
+	}
+	code, regexes, ok := scanTS(src)
+	if ok && regexes != want {
+		t.Fatalf("%s: the scanner found %d regex literals, the pin says %d — a `/` was misread (fix regexMayStart) or the file really changed (re-derive the pin from a TypeScript parse)", name, regexes, want)
+	}
+	if !ok {
+		t.Fatalf("%s: the comment scanner did not end in code state — a string, template or regex literal was misread, so its comments cannot be trusted as stripped. Fix scanTS (v2_workflow_parity_test.go) before relying on it.", name)
+	}
+	return code
+}

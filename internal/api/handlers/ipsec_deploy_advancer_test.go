@@ -15,6 +15,7 @@ import (
 	"firewall-mon/internal/models"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // These tests drive the deploy saga through the BACKGROUND advancer only —
@@ -71,7 +72,7 @@ func advSetDeployedAt(t *testing.T, db *database.Database, id uint, at time.Time
 	st := deployStateOf(t, db, id)
 	st.DeployedAt = at.UTC().Format(time.RFC3339)
 	blob, _ := json.Marshal(st)
-	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).Update("deploy_json", string(blob)).Error; err != nil {
+	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).Updates(map[string]any{"deploy_json": string(blob), "deploy_rev": gorm.Expr("deploy_rev + 1")}).Error; err != nil {
 		t.Fatalf("set deployed_at: %v", err)
 	}
 }
@@ -637,7 +638,7 @@ func TestTransitionIfUnchanged_StaleSnapshotWritesNothing(t *testing.T) {
 	row, _ := db.GetIPSecTunnel(id)
 	before := advCommandCount(t, db)
 	cmd := &models.ProbeCommand{CommandID: "stale-cmd", ProbeID: 1, DeviceID: row.ADeviceID, Type: database.ProbeCommandTypeIPSecStatus}
-	err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployJSON+" ", "degraded", "", row.DeployJSON, false, []*models.ProbeCommand{cmd})
+	err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployRev+1, "degraded", "", row.DeployJSON, false, []*models.ProbeCommand{cmd})
 	if !errors.Is(err, database.ErrIPSecConcurrentDeploy) {
 		t.Fatalf("err = %v, want ErrIPSecConcurrentDeploy", err)
 	}
@@ -647,7 +648,7 @@ func TestTransitionIfUnchanged_StaleSnapshotWritesNothing(t *testing.T) {
 	if after := advCommandCount(t, db); after != before {
 		t.Errorf("a stale snapshot inserted %d commands", after-before)
 	}
-	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployJSON, "deploying", "", row.DeployJSON, false, nil); err != nil {
+	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployRev, "deploying", "", row.DeployJSON, false, nil); err != nil {
 		t.Errorf("the current snapshot must write: %v", err)
 	}
 }
@@ -691,8 +692,8 @@ func TestAdvancer_InconclusiveDegradedBacksOff(t *testing.T) {
 }
 
 // A recheck wakes a resting degraded tunnel on the next tick: the rest is keyed
-// on the row's updated_at, which the recheck's write moves — even when another
-// API instance served it.
+// on the deploy record's deploy_rev, which the recheck's write moves — even
+// when another API instance served it.
 func TestAdvancer_RecheckWakesARestingTunnel(t *testing.T) {
 	_, db, probe, id, st := advFixture(t)
 	for _, e := range st.Ends {
@@ -726,7 +727,7 @@ func TestAdvancer_RecheckWakesARestingTunnel(t *testing.T) {
 	}
 	blob, _ := json.Marshal(st2)
 	row, _ := db.GetIPSecTunnel(id)
-	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"degraded"}, row.DeployJSON, "degraded", "", string(blob), false, nil); err != nil {
+	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"degraded"}, row.DeployRev, "degraded", "", string(blob), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	AdvanceIPSecDeploys(context.Background(), db)
@@ -758,11 +759,11 @@ func TestRebuildAfterLostRace_DepthOneDegradedKeepsPolling(t *testing.T) {
 func TestTransitionIfUnchanged_RecordChangedIsDistinct(t *testing.T) {
 	_, db, _, id, _ := advFixture(t)
 	row, _ := db.GetIPSecTunnel(id)
-	err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployJSON+" ", "degraded", "", row.DeployJSON, false, nil)
+	err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployRev+1, "degraded", "", row.DeployJSON, false, nil)
 	if !errors.Is(err, database.ErrIPSecDeployRecordChanged) || !errors.Is(err, database.ErrIPSecConcurrentDeploy) {
 		t.Fatalf("record changed: err = %v, want ErrIPSecDeployRecordChanged (which is an ErrIPSecConcurrentDeploy)", err)
 	}
-	err = db.TransitionIPSecDeployIfUnchanged(id, []string{"up"}, row.DeployJSON, "degraded", "", row.DeployJSON, false, nil)
+	err = db.TransitionIPSecDeployIfUnchanged(id, []string{"up"}, row.DeployRev, "degraded", "", row.DeployJSON, false, nil)
 	if errors.Is(err, database.ErrIPSecDeployRecordChanged) || !errors.Is(err, database.ErrIPSecConcurrentDeploy) {
 		t.Fatalf("wrong status: err = %v, want a plain ErrIPSecConcurrentDeploy", err)
 	}
@@ -792,9 +793,15 @@ func TestAdvancer_RetiredPeerMissingRow_IsLostEvidence(t *testing.T) {
 // changed the record first.
 type racingStore struct{ database.Store }
 
-func (racingStore) TransitionIPSecDeployIfUnchanged(uint, []string, string, string, string, string, bool, []*models.ProbeCommand) error {
+func (racingStore) TransitionIPSecDeployIfUnchanged(uint, []string, uint64, string, string, string, bool, []*models.ProbeCommand) error {
 	return database.ErrIPSecDeployRecordChanged
 }
+
+// WithContextStore keeps the wrapper when a handler asks for a request-scoped
+// store (reqDB): the embedded *Database's would return the unwrapped store.
+// Note what it does NOT cover: database methods that write through the inner
+// *Database directly (ResolveIPSecRollback, BankIPSecCapturedUUIDs) bypass it.
+func (r racingStore) WithContextStore(context.Context) database.Store { return r }
 
 // M-b: a discovery whose findings could not be saved (lost twice) says so in
 // the report, so the operator does not roll back on unsaved findings.
@@ -839,7 +846,7 @@ type onceRacingStore struct {
 	lost *bool
 }
 
-func (s onceRacingStore) TransitionIPSecDeployIfUnchanged(id uint, from []string, prev, to, lastErr, blob string, setAt bool, cmds []*models.ProbeCommand) error {
+func (s onceRacingStore) TransitionIPSecDeployIfUnchanged(id uint, from []string, prev uint64, to, lastErr, blob string, setAt bool, cmds []*models.ProbeCommand) error {
 	if !*s.lost {
 		*s.lost = true
 		return database.ErrIPSecDeployRecordChanged
@@ -882,7 +889,7 @@ func TestDiscoveryReport_MergeRetriedOnce(t *testing.T) {
 	if got := deployStateOf(t, db, id).Ends[1].DiscoveryState; got != ipsec.DiscoveryStateClean {
 		t.Errorf("the retried merge was not saved (state %q)", got)
 	}
-	if m.DeployJSON != stored.DeployJSON {
+	if m.DeployJSON != stored.DeployJSON || m.DeployRev != stored.DeployRev {
 		t.Error("the caller's snapshot must be the stored record after the merge")
 	}
 }
@@ -896,14 +903,148 @@ func TestDiscoveryMerge_NoChangeAdoptsTheFreshRecord(t *testing.T) {
 	st2 := deployStateOf(t, db, id)
 	st2.DiscoveryCommandID = "disc-x"
 	blob, _ := json.Marshal(st2)
-	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, stale.DeployJSON, "deploying", "", string(blob), false, nil); err != nil {
+	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, stale.DeployRev, "deploying", "", string(blob), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	var st ipsec.DeployState
 	if err := ipsecMergeDiscovery(db, stale, &st, ipsecDiscoveryOutcome{}, 99); err != nil {
 		t.Fatal(err)
 	}
-	if stale.DeployJSON != string(blob) {
+	if stale.DeployJSON != string(blob) || stale.DeployRev != deployRevOf(t, db, id) {
 		t.Error("a no-change merge must adopt the fresh record into the caller's snapshot")
+	}
+}
+
+// deployRevOf reads a tunnel's deploy record revision.
+func deployRevOf(t *testing.T, db *database.Database, id uint) uint64 {
+	t.Helper()
+	row, err := db.GetIPSecTunnel(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row.DeployRev
+}
+
+// Every write of the deploy record — guarded or not — moves its revision by
+// exactly one, in the same UPDATE. That is what makes "guarded on rev N" mean
+// "nothing wrote the record since I read it".
+func TestDeployRev_EveryWriteBumpsByOne(t *testing.T) {
+	_, db, _, id, _ := advFixture(t)
+	r0 := deployRevOf(t, db, id)
+	if r0 == 0 {
+		t.Fatalf("the deploy POST wrote the record, so its rev must be > 0, got %d", r0)
+	}
+	row, _ := db.GetIPSecTunnel(id)
+	if err := db.TransitionIPSecDeploy(id, []string{"deploying"}, "deploying", "", row.DeployJSON, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := deployRevOf(t, db, id); r != r0+1 {
+		t.Fatalf("unguarded write: rev %d, want %d", r, r0+1)
+	}
+	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, r0+1, "deploying", "", row.DeployJSON, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := deployRevOf(t, db, id); r != r0+2 {
+		t.Fatalf("guarded write: rev %d, want %d", r, r0+2)
+	}
+	// A write that is refused does not move it.
+	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, r0, "deploying", "", row.DeployJSON, false, nil); !errors.Is(err, database.ErrIPSecDeployRecordChanged) {
+		t.Fatalf("stale rev: err = %v", err)
+	}
+	if r := deployRevOf(t, db, id); r != r0+2 {
+		t.Fatalf("a refused write moved the rev to %d", r)
+	}
+}
+
+// Only a write of the DEPLOY RECORD wakes a resting tunnel: a preflight
+// record write (the other production writer that can touch a resting row)
+// does not.
+func TestAdvancer_PreflightWriteDoesNotWakeARestingTunnel(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	now := time.Now()
+	origNow := ipsecAdvanceNow
+	t.Cleanup(func() { ipsecAdvanceNow = origNow })
+	ipsecAdvanceNow = func() time.Time { return now }
+	AdvanceIPSecDeploys(context.Background(), db)
+	for _, e := range deployStateOf(t, db, id).Ends {
+		advComplete(t, db, probe.ID, e.StatusCommandID, "failed", "unknown command type")
+	}
+	AdvanceIPSecDeploys(context.Background(), db) // inconclusive → rests
+	calls := 0
+	orig := ipsecAdvanceTunnel
+	t.Cleanup(func() { ipsecAdvanceTunnel = orig })
+	ipsecAdvanceTunnel = func(db database.Store, m *models.IPSecTunnel, opts advanceOpts) (gin.H, bool, error) {
+		calls++
+		return orig(db, m, opts)
+	}
+	if err := db.SetIPSecPreflightState(id, `{"ends":[]}`); err != nil {
+		t.Fatal(err)
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	if calls != 0 {
+		t.Fatalf("a preflight write woke a resting tunnel (%d evaluations)", calls)
+	}
+}
+
+// The bulk cleanup must not act on a discovery merge that could not be saved:
+// with every guarded write lost, the second bulk call answers "discovering"
+// and removes nothing.
+func TestBulkRollbackOrphaned_UnsavedMergeAnswersDiscovering(t *testing.T) {
+	h, db := setupTestHandler(t)
+	probe, _ := setupProbeAndDevice(t, db)
+	gone := makeFortiDevice(t, db, probe.ID, "203.0.113.9")
+	live := makeOpnsenseDevice(t, db, probe.ID, "198.51.100.7")
+	id := createTunnelRow(t, db, "fortigate", "opnsense", gone.ID, live.ID, 1)
+	deployAndSettle(t, h, db, id, "up")
+	if err := db.RetireDevice(gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	if report := bulkRollback(t, h); len(report) != 1 || report[0]["action"] != "discovering" {
+		t.Fatalf("first call: %+v, want discovering", report)
+	}
+	st := deployStateOf(t, db, id)
+	name := id2name(t, db, id)
+	result, _ := json.Marshal(map[string]any{"steps": []map[string]any{
+		{"path": "/api/ipsec/connections/searchConnection", "status": 200, "body": `{"total":0,"rows":[]}`},
+		{"path": "/api/ipsec/pre_shared_keys/searchItem", "status": 200, "body": `{"total":0,"rows":[]}`},
+		{"path": "/api/firewall/filter/searchRule?searchPhrase=" + name, "status": 200, "body": `{"total":0,"rows":[]}`},
+	}})
+	advComplete(t, db, probe.ID, st.DiscoveryCommandID, "succeeded", string(result))
+	before := advCommandCount(t, db)
+	h.db = racingStore{db} // from here on, every guarded write loses
+	report := bulkRollback(t, h)
+	if len(report) != 1 || report[0]["action"] != "discovering" {
+		t.Fatalf("second call with the merge unsaved: %+v, want discovering", report)
+	}
+	if after := advCommandCount(t, db); after != before {
+		t.Errorf("an unsaved merge queued %d commands", after-before)
+	}
+	if s, _ := advStatus(t, db, id); s != "up" {
+		t.Errorf("status = %q, want unchanged (up)", s)
+	}
+}
+
+// An operator Rollback refused only because the record changed under it says
+// so — not "not in a rollback-able state".
+func TestRollback_RecordChangedAnswersTryAgain(t *testing.T) {
+	h, db, probe, id, st := advFixture(t)
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	for _, e := range deployStateOf(t, db, id).Ends {
+		advComplete(t, db, probe.ID, e.StatusCommandID, "succeeded", advUpDoc(id))
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	if s, _ := advStatus(t, db, id); s != "up" {
+		t.Fatalf("setup: status %q, want up", s)
+	}
+	h.db = racingStore{db}
+	rec := rollbackReq(t, h, id)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed while the rollback was starting") {
+		t.Fatalf("rollback = %d %s, want 409 'changed while the rollback was starting'", rec.Code, rec.Body.String())
 	}
 }

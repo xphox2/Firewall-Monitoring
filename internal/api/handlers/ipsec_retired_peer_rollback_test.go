@@ -15,6 +15,7 @@ import (
 	"firewall-mon/internal/models"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // The retired-peer rollback path (IPSec retired-peer cleanup).
@@ -88,7 +89,7 @@ func captureUUIDs(t *testing.T, db *database.Database, id uint, end int, uuids m
 		t.Fatalf("marshal deploy state: %v", err)
 	}
 	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).
-		Update("deploy_json", string(blob)).Error; err != nil {
+		Updates(map[string]any{"deploy_json": string(blob), "deploy_rev": gorm.Expr("deploy_rev + 1")}).Error; err != nil {
 		t.Fatalf("write deploy record: %v", err)
 	}
 }
@@ -530,7 +531,7 @@ func TestRollback_LegacyRecordWithoutEnds_StillPolls(t *testing.T) {
 		t.Fatalf("marshal legacy state: %v", err)
 	}
 	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).
-		Update("deploy_json", string(blob)).Error; err != nil {
+		Updates(map[string]any{"deploy_json": string(blob), "deploy_rev": gorm.Expr("deploy_rev + 1")}).Error; err != nil {
 		t.Fatalf("write legacy record: %v", err)
 	}
 
@@ -567,7 +568,7 @@ func TestRollback_LegacyRecordWithLostCommands_FailsHonestly(t *testing.T) {
 		t.Fatalf("marshal legacy state: %v", err)
 	}
 	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).
-		Update("deploy_json", string(blob)).Error; err != nil {
+		Updates(map[string]any{"deploy_json": string(blob), "deploy_rev": gorm.Expr("deploy_rev + 1")}).Error; err != nil {
 		t.Fatalf("write legacy record: %v", err)
 	}
 	if err := db.UpdateIPSecTunnelStatus(id, "rolling_back", "operator-initiated rollback"); err != nil {

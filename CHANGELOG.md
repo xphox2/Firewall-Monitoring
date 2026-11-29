@@ -1,6 +1,43 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.469] - 2026-11-29
+
+### Changed — the IPSec deploy record carries a revision
+
+- `ipsec_tunnels` gains `deploy_rev` (migration v84: an additive
+  `NOT NULL DEFAULT 0` column; existing rows start at 0). Every write of a
+  tunnel's deploy record increments it in the same `UPDATE`, and the guarded
+  writes (the deploy poll and background advancer, the captured-UUID banking,
+  Find on device, recheck, the operator and bulk rollbacks, the rollback
+  terminal) now check "still at the revision I read" instead of comparing the
+  whole `deploy_json` text.
+- The background advancer's rest for an inconclusive `degraded` tunnel is keyed
+  on that revision, so only a change to the deploy record (a recheck) wakes it
+  — not an unrelated update to the row.
+- A guardrail test parses the Go sources and fails if anything other than the
+  one transition function writes `deploy_json` — by column or field name, a
+  struct `Save`/`Updates` of a tunnel, or an assignment to `.DeployJSON` — so
+  a future writer cannot forget the revision.
+- **Upgrade all API instances together:** a v0.11.468 instance writes the
+  record without moving the revision. (Production runs a single container.)
+
+### Tests
+
+- The V2 IPSec progress panel's unit tests and Playwright scenarios read frames
+  recorded from the real server: `TestIPSecFramesGolden` drives the deploy,
+  rollback and preflight flows through the handlers and writes
+  `ui-v2/src/lib/__fixtures__/ipsec-frames.golden.json`
+  (`UPDATE_GOLDEN=1`), and fails when the server's frames stop matching it, so
+  the client tests can no longer drift from the server together.
+- The IPSec guardrails check comment-stripped code (a TypeScript-aware scanner
+  with pinned regex-literal counts per file), so a needle in a comment no longer
+  satisfies them; each needle names the behaviour test that proves it.
+- New tests: the revision arithmetic and v84 on an existing row on PostgreSQL;
+  the bulk rollback refusing an unsaved discovery merge; the operator
+  Rollback's "try again" answer; a resting tunnel that a preflight write does
+  not wake.
+
 ## [0.11.468] - 2026-11-29
 
 ### Added — live progress for IPSec preflight, deploy, rollback and recheck in the v2 console

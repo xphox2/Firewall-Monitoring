@@ -5,11 +5,11 @@ feature-complete. This page is the single source of truth for what is missing,
 so an operator (or a reviewer) never has to guess whether a thin screen is a bug
 or an unbuilt feature.
 
-**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.468.
+**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.469.
 The baseline table is kept for history; the current-state table and the remaining
 gaps list below are the actionable view.
 
-## Current state (v0.11.468)
+## Current state (v0.11.469)
 
 | Area | State | Remaining |
 |---|---|---|
@@ -157,6 +157,8 @@ V2:
 - **v0.11.468** — IPSec Preflight, Deploy, Rollback and Recheck open a live progress panel (per-end
   cards, phase timer, failure banner with Copy, inline Rollback/Reset, View progress); the server
   now advances deploys in the background.
+- **v0.11.469** — The IPSec progress panel's tests read frames recorded from the real server (a Go
+  golden fixture), and its guardrails ignore comments; no user-visible change.
 
 ## Remaining gaps
 

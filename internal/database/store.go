@@ -234,7 +234,7 @@ type IPSecStore interface {
 	MarkIPSecTunnelDeployed(id uint, status, lastErr string) error
 	SetIPSecPreflightState(id uint, preflightJSON string) error
 	TransitionIPSecDeploy(id uint, fromStatuses []string, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error
-	TransitionIPSecDeployIfUnchanged(id uint, fromStatuses []string, prevDeployJSON, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error
+	TransitionIPSecDeployIfUnchanged(id uint, fromStatuses []string, prevRev uint64, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error
 	// ResolveIPSecRollback advances a rolling_back tunnel to its terminal state
 	// (one guarded write). Shared by the deploy poll, the bulk orphaned-rollback
 	// endpoint and the background reconciler so all three agree on the rules.
@@ -242,9 +242,9 @@ type IPSecStore interface {
 	// ListIPSecTunnelsByStatus returns the ids of every tunnel in one of the
 	// given statuses (focused query for the rollback reconciler).
 	ListIPSecTunnelsByStatus(statuses []string) ([]uint, error)
-	// ListIPSecTunnelStampsByStatus returns id → updated_at for the tunnels
-	// in the given statuses, without loading them.
-	ListIPSecTunnelStampsByStatus(statuses []string) (map[uint]time.Time, error)
+	// ListIPSecTunnelRevsByStatus returns id → deploy_rev for the tunnels in
+	// the given statuses, without loading them.
+	ListIPSecTunnelRevsByStatus(statuses []string) (map[uint]uint64, error)
 	// MergeIPSecCapturedUUIDs merges the UUIDs the collector captured during an
 	// end's apply back into the deploy state (from the apply command's stored
 	// result). It does NOT write — the caller persists the state.

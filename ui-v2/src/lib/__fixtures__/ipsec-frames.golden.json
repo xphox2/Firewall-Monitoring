@@ -1,0 +1,394 @@
+{
+  "auto_rollback_collision": {
+    "apply_ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": true
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": {
+          "aborted": true,
+          "applied": false,
+          "collisions": [
+            "/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-t7"
+          ],
+          "conflict": true,
+          "error": "one or more objects already exist on the device (see collisions)",
+          "op": "apply",
+          "steps_ok": 0,
+          "steps_total": 6
+        },
+        "status": "succeeded"
+      }
+    ],
+    "auto": true,
+    "collisions": [
+      "/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-t7"
+    ],
+    "conflict": true,
+    "frame": "rollback",
+    "note": "",
+    "op": "rollback",
+    "rollback_ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "skipped": false,
+        "status": "pending"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "skipped": false,
+        "status": "pending"
+      }
+    ],
+    "status": "rolling_back",
+    "tunnel_id": 7
+  },
+  "cleared_rolled_back": {
+    "ends": [],
+    "frame": "cleared",
+    "note": "rolled back — verify failed",
+    "status": "rolled_back",
+    "tunnel_id": 7
+  },
+  "deploy_lost_result": {
+    "collisions": [],
+    "conflict": false,
+    "ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": true
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "status": "missing"
+      }
+    ],
+    "frame": "classify",
+    "note": "an end's apply result is no longer available (command results are kept 30 days), so the deploy cannot be evaluated — the device may hold the tunnel; check it (Find on device), then Roll back or Reset",
+    "sa_pending": false,
+    "status": "error",
+    "tunnel_id": 7
+  },
+  "deploy_pending": {
+    "collisions": [],
+    "conflict": false,
+    "ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "status": "pending"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "status": "pending"
+      }
+    ],
+    "frame": "classify",
+    "note": "",
+    "sa_pending": false,
+    "status": "deploying",
+    "tunnel_id": 7
+  },
+  "deploy_sa_pending": {
+    "collisions": [],
+    "conflict": false,
+    "ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": true
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": true
+        },
+        "status": "succeeded"
+      }
+    ],
+    "frame": "classify",
+    "note": "both ends deployed and object-verified; verifying SA liveness…",
+    "sa_pending": true,
+    "status": "degraded",
+    "tunnel_id": 7
+  },
+  "deploy_up": {
+    "collisions": [],
+    "conflict": false,
+    "ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": true
+        },
+        "sa": {
+          "child": "up",
+          "ike": "up"
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": true
+        },
+        "sa": {
+          "child": "up",
+          "ike": "up"
+        },
+        "status": "succeeded"
+      }
+    ],
+    "frame": "classify",
+    "note": "",
+    "sa_pending": false,
+    "status": "up",
+    "tunnel_id": 7
+  },
+  "deploy_up_transition": {
+    "ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "sa": {
+          "child": "up",
+          "ike": "up"
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "sa": {
+          "child": "up",
+          "ike": "up"
+        },
+        "status": "succeeded"
+      }
+    ],
+    "frame": "sa",
+    "note": "both ends deployed, object-verified, and SA up",
+    "sa_pending": false,
+    "status": "up",
+    "tunnel_id": 7
+  },
+  "operator_rolling_back": {
+    "auto": false,
+    "collisions": [],
+    "conflict": false,
+    "frame": "rollback",
+    "note": "",
+    "op": "rollback",
+    "rollback_ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "skipped": false,
+        "status": "pending"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "skipped": false,
+        "status": "pending"
+      }
+    ],
+    "status": "rolling_back",
+    "tunnel_id": 7
+  },
+  "preflight_report": {
+    "ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "auth_ok": true,
+          "checks": [
+            {
+              "check": "auth",
+              "ok": true,
+              "path": "/api/v2/monitor/system/status",
+              "status_code": 200
+            },
+            {
+              "check": "phase1",
+              "ok": true,
+              "path": "/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-t7",
+              "present": false,
+              "status_code": 404
+            },
+            {
+              "check": "wan",
+              "note": "the API user cannot read interfaces",
+              "ok": false,
+              "path": "/api/v2/cmdb/system/interface/wan1",
+              "status_code": 403
+            }
+          ],
+          "conflict": false,
+          "end": 0,
+          "indeterminate": false,
+          "os_version": "v7.4.4",
+          "reachable": true,
+          "vendor": "fortigate"
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": null,
+        "status": "pending"
+      }
+    ],
+    "tunnel_id": 7
+  },
+  "rollback_failed_kept": {
+    "apply_ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": true
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": {
+          "aborted": true,
+          "applied": false,
+          "collisions": [
+            "/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-t7"
+          ],
+          "conflict": true,
+          "error": "one or more objects already exist on the device (see collisions)",
+          "op": "apply",
+          "steps_ok": 0,
+          "steps_total": 6
+        },
+        "status": "succeeded"
+      }
+    ],
+    "auto": true,
+    "collisions": [
+      "/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-t7"
+    ],
+    "conflict": true,
+    "ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "applied": true,
+          "op": "apply",
+          "steps_ok": 6,
+          "steps_total": 6,
+          "verified": true
+        },
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": {
+          "aborted": true,
+          "applied": false,
+          "collisions": [
+            "/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-t7"
+          ],
+          "conflict": true,
+          "error": "one or more objects already exist on the device (see collisions)",
+          "op": "apply",
+          "steps_ok": 0,
+          "steps_total": 6
+        },
+        "status": "succeeded"
+      }
+    ],
+    "frame": "rollback",
+    "note": "end A: object in use; end B: object in use",
+    "op": "rollback",
+    "rollback_ends": [
+      {
+        "device_id": 1,
+        "end": 0,
+        "report": {
+          "applied": false,
+          "error": "object in use",
+          "op": "remove",
+          "steps_ok": 1,
+          "steps_total": 4
+        },
+        "skipped": false,
+        "status": "succeeded"
+      },
+      {
+        "device_id": 2,
+        "end": 1,
+        "report": {
+          "applied": false,
+          "error": "object in use",
+          "op": "remove",
+          "steps_ok": 1,
+          "steps_total": 4
+        },
+        "skipped": false,
+        "status": "succeeded"
+      }
+    ],
+    "sa_pending": false,
+    "status": "rollback_failed",
+    "tunnel_id": 7
+  }
+}

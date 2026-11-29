@@ -39,7 +39,7 @@ import (
 // on every page load — that lets operators instantly verify whether
 // their redeploy actually shipped (a browser refresh alone won't update
 // embedded JS/HTML, since they're compiled into this binary).
-const ServerVersion = "0.11.468"
+const ServerVersion = "0.11.469"
 
 // runMigrateCmd implements `fwmon-api migrate` (AUDIT-044): connect, apply any
 // pending migrations, print status, exit non-zero on failure.
@@ -616,7 +616,7 @@ func main() {
 	// up/down (and the automatic rollback of a fresh partial failure) used to
 	// advance only while a browser polled GET …/deploy, so a deploy nobody
 	// watched never finished. The two run SERIALLY on purpose: every deploy
-	// write is guarded on the record it read, so a stale writer loses rather
+	// write is guarded on the deploy_rev it read, so a stale writer loses rather
 	// than overwrites, and running one after the other saves the banking those
 	// lost races (see handlers.AdvanceIPSecDeploys).
 	//

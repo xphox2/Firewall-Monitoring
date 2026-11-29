@@ -30,8 +30,18 @@ import {
   windowPolls,
   type DeployFrameWire,
   type IpsecOp,
+  type PreflightResultWire,
   type RunState,
 } from './ipsec-ops';
+// The REAL server frames, recorded by TestIPSecFramesGolden
+// (internal/api/handlers/ipsec_frames_golden_test.go). A change to the
+// server's shape fails that Go test until this file is regenerated — and then
+// the `golden frames` tests below run against the new shape.
+import goldenJSON from './__fixtures__/ipsec-frames.golden.json';
+
+const golden = goldenJSON as unknown as Record<string, DeployFrameWire> & {
+  preflight_report: PreflightResultWire;
+};
 
 // Fold a sequence of wire frames into a run, one second apart.
 function fold(op: IpsecOp, startedHere: boolean, frames: DeployFrameWire[]): RunState {
@@ -469,5 +479,105 @@ describe('preflight normaliser', () => {
       ends: [{ end: 0, device_id: 1, status: 'failed', report: 'collector exploded' as unknown as null }],
     });
     expect(pf.ends[0].report).toBeNull();
+  });
+});
+
+// The frames below are what the SERVER sends (golden fixture), not hand-written
+// copies. Hand-written frames above remain only for the null / older-server
+// shapes the current server never emits.
+describe('golden frames', () => {
+  it('deploy: pending → verifying SA → up keeps polling until up, and keeps the SA', () => {
+    const pending = fold('deploy', true, [golden.deploy_pending]);
+    expect(normaliseDeployFrame(golden.deploy_pending).kind).toBe('classify');
+    expect(runTerminal(pending)).toBe(false);
+
+    const verifying = reduceRun(pending, normaliseDeployFrame(golden.deploy_sa_pending), 2000);
+    expect(verifying.status).toBe('degraded');
+    expect(runTerminal(verifying)).toBe(false);
+    expect(runLabel(verifying)).toBe('Verifying SA liveness…');
+
+    const transition = normaliseDeployFrame(golden.deploy_up_transition);
+    expect(transition.kind).toBe('sa');
+    const up = reduceRun(reduceRun(verifying, transition, 3000), normaliseDeployFrame(golden.deploy_up), 4000);
+    expect(runTerminal(up)).toBe(true);
+    expect(runOutcome(up).title).toMatch(/^Tunnel up/);
+    // The settled frame carries each end's SA, and the apply reports stay.
+    for (const e of up.ends) {
+      expect(saVerdict(e.sa)).toBe('up');
+      expect(e.apply?.applied).toBe(true);
+    }
+  });
+
+  it('deploy: a lost apply result is a failure with the server\'s own reason, and no rollback', () => {
+    const run = fold('deploy', true, [golden.deploy_lost_result]);
+    expect(runTerminal(run)).toBe(true);
+    expect(runOutcome(run).title).toBe('Deploy failed');
+    expect(runReasonText(run)).toContain('no longer available');
+    expect(runAuto(run)).toBe(false);
+    const lost = run.ends.find((e) => e.end === 1)!;
+    expect(applyPhase(lost, true).kind).toBe('no-result');
+  });
+
+  it('automatic rollback after a collision: evidence, not advice; the apply failure is the reason', () => {
+    const frame = normaliseDeployFrame(golden.auto_rollback_collision);
+    expect(frame.kind).toBe('rollback');
+    // Opened with View progress: the frame's explicit auto decides, no inference.
+    const run = fold('rollback', false, [golden.auto_rollback_collision]);
+    expect(runTerminal(run)).toBe(false);
+    expect(runAuto(run)).toBe(true);
+    expect(collisionCard(run)).toBe('evidence');
+    expect(run.collisions.length).toBeGreaterThan(0);
+    expect(showApply(run)).toBe(true);
+    expect(runReasonText(run)).toContain('one or more objects already exist');
+    expect(run.ends.every((e) => e.rollback?.status === 'pending')).toBe(true);
+
+    // The background reconciler then resolves it as failed: the kept-record
+    // frame still carries the rollback context and the remove results.
+    const failed = reduceRun(run, normaliseDeployFrame(golden.rollback_failed_kept), 5000);
+    expect(runTerminal(failed)).toBe(true);
+    expect(runOutcome(failed).title).toMatch(/^Rollback did not complete/);
+    expect(runReasonText(failed)).toContain('object in use');
+    for (const e of failed.ends) {
+      expect(rollbackPhase(e.rollback!, failed.status).kind).toBe('incomplete');
+    }
+  });
+
+  it('a cleared rolled_back frame: automatic for a deploy started here, complete for View progress', () => {
+    expect(normaliseDeployFrame(golden.cleared_rolled_back).kind).toBe('cleared');
+    const startedHere = fold('deploy', true, [golden.cleared_rolled_back]);
+    expect(runAuto(startedHere)).toBe(true);
+    expect(runOutcome(startedHere).title).toBe('Deploy failed — automatically rolled back');
+    expect(runReasonText(startedHere)).toContain('verify failed');
+
+    const viewed = fold('rollback', false, [golden.cleared_rolled_back]);
+    expect(runAuto(viewed)).toBe(false);
+    expect(runOutcome(viewed).title).toBe('Rollback complete');
+  });
+
+  it("an operator rollback is never called automatic, and shows no collision card", () => {
+    const run = fold('rollback', true, [golden.operator_rolling_back]);
+    expect(normaliseDeployFrame(golden.operator_rolling_back).kind).toBe('rollback');
+    expect(runAuto(run)).toBe(false);
+    expect(collisionCard(run)).toBeNull();
+    expect(showApply(run)).toBe(false);
+    expect(runTerminal(run)).toBe(false);
+  });
+
+  it('preflight: one end answered with a failed check, the other still pending', () => {
+    const pf = normalisePreflight(golden.preflight_report);
+    expect(preflightTerminal(pf)).toBe(false);
+    const a = pf.ends.find((e) => e.end === 0)!;
+    expect(a.status).toBe('succeeded');
+    expect(a.report?.checks.map(checkMark)).toEqual(['✓', '✓', '✗']);
+    expect(collisionVerdict(a.report!)).toBe('clear');
+    const b = pf.ends.find((e) => e.end === 1)!;
+    expect(b.report).toBeNull();
+    // Once the pending end answers, the failed check makes it "with problems".
+    const done = normalisePreflight({
+      ...golden.preflight_report,
+      ends: (golden.preflight_report.ends ?? []).map((e) => (e.end === 1 ? { ...e, status: 'succeeded', report: a.report } : e)),
+    });
+    expect(preflightTerminal(done)).toBe(true);
+    expect(preflightOutcome(done).title).toMatch(/with problems/);
   });
 });

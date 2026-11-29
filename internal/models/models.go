@@ -1400,6 +1400,12 @@ type IPSecTunnel struct {
 	// status poll can never see command IDs whose rows don't exist yet. Excluded
 	// from API JSON; carries no secrets.
 	DeployJSON string `json:"-" gorm:"type:text"`
+	// DeployRev counts the writes of DeployJSON. Every write goes through
+	// database.TransitionIPSecDeploy*, which increments it in the same UPDATE,
+	// so a writer that read rev N can guard its write on "still N" — a stale
+	// writer loses instead of overwriting a newer record (and the record need
+	// not be compared as a whole blob).
+	DeployRev uint64 `json:"-" gorm:"not null;default:0"`
 
 	// PreflightJSON records the per-end preflight command IDs of the most recent
 	// preflight run (AUDIT-258), so GetIPSecPreflightResult polls the EXACT command
