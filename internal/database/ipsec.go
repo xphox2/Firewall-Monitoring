@@ -565,6 +565,33 @@ func (d *Database) ListIPSecTunnelsByStatus(statuses []string) ([]uint, error) {
 	return ids, err
 }
 
+// ListIPSecTunnelStampsByStatus returns, for every tunnel in one of the given
+// statuses, the time its row last changed — id and updated_at only, so a
+// caller can tell whether a tunnel changed without loading (and decrypting)
+// it.
+func (d *Database) ListIPSecTunnelStampsByStatus(statuses []string) (map[uint]time.Time, error) {
+	out := map[uint]time.Time{}
+	if len(statuses) == 0 {
+		return out, nil
+	}
+	type row struct {
+		ID        uint
+		UpdatedAt time.Time
+	}
+	var rows []row
+	err := d.db.Model(&models.IPSecTunnel{}).
+		Select("id", "updated_at").
+		Where("status IN ?", statuses).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ID] = r.UpdatedAt
+	}
+	return out, nil
+}
+
 // MergeIPSecCapturedUUIDs re-reads each end's apply command result and merges
 // the UUIDs the collector captured into the deploy state.
 //

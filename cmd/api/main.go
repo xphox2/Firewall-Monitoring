@@ -615,9 +615,10 @@ func main() {
 	// The SAME goroutine then runs the deploy advancer: deploying → degraded →
 	// up/down (and the automatic rollback of a fresh partial failure) used to
 	// advance only while a browser polled GET …/deploy, so a deploy nobody
-	// watched never finished. The two run SERIALLY on purpose — the deploy
-	// writes are guarded on status only, and the UUID banking keeps the status
-	// unchanged (see handlers.AdvanceIPSecDeploys).
+	// watched never finished. The two run SERIALLY on purpose: every deploy
+	// write is guarded on the record it read, so a stale writer loses rather
+	// than overwrites, and running one after the other saves the banking those
+	// lost races (see handlers.AdvanceIPSecDeploys).
 	//
 	// Each call recovers its own panic: logging.SafeGo recovers the goroutine
 	// but does not restart the loop, so one panic would stop both for good.

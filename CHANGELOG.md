@@ -40,7 +40,8 @@ All notable changes to this project are documented in this file.
   advances `deploying` and `degraded` tunnels every 15 s, with the same rules
   as the poll. It shares the rollback reconciler's loop, and each tick recovers
   its own panic so one bad tunnel cannot stop either. A degraded tunnel whose
-  SA stays inconclusive is re-read once a minute rather than every tick.
+  SA stays inconclusive is re-read once a minute rather than every tick, or
+  on the next tick once its row changes (a recheck).
 
 ### Changed — no automatic rollback of an old failure, or of a collision
 

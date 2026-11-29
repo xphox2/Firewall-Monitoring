@@ -990,6 +990,10 @@ type ipsecDiscoveryReport struct {
 	Captures map[string]string `json:"captures"`
 	// Note explains a failure or a partial result.
 	Note string `json:"note,omitempty"`
+	// MergeRaced is set when the findings could not be saved into the deploy
+	// record because another writer changed it first. Reading again saves
+	// them; nothing may be removed on the strength of this read.
+	MergeRaced bool `json:"-"`
 }
 
 // ipsecDiscoveryUUIDRe validates a device-assigned uuid before it is stored.
@@ -1176,10 +1180,17 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 	// merge must not overwrite them with a stale copy. The WHOLE state is
 	// refreshed, not just the ends — the rollback record and the discovery
 	// fields are written by other writers too.
+	//
+	// The write is guarded on the record it merged ONTO, and on success the
+	// caller's snapshot (m.DeployJSON) is moved to what was written: a caller
+	// that goes on to write the record again in the same request (the bulk
+	// rollback) must not then be refused for holding the pre-merge copy.
+	base := m.DeployJSON
 	fresh, ferr := db.GetIPSecTunnel(m.ID)
 	if ferr == nil {
 		if fst, perr := parseDeployState(fresh); perr == nil && fst != nil {
 			*st = *fst
+			base = fresh.DeployJSON
 		}
 	}
 	changed := false
@@ -1244,12 +1255,22 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 	}
 	// The status and last_error are carried through unchanged: the merge is
 	// bookkeeping, not a saga transition.
-	terr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{m.Status}, m.DeployJSON, m.Status, m.LastError, string(blob), false, nil)
+	terr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{m.Status}, base, m.Status, m.LastError, string(blob), false, nil)
 	if errors.Is(terr, database.ErrIPSecConcurrentDeploy) {
-		return nil // lost the race — the next read merges them from the fresh record
+		// Lost the race: the merge is not stored. The next read merges it from
+		// the fresh record (it is idempotent); a caller about to act on it is
+		// told, rather than acting on an unsaved merge.
+		return errIPSecMergeRaced
+	}
+	if terr == nil {
+		m.DeployJSON = string(blob)
 	}
 	return terr
 }
+
+// errIPSecMergeRaced reports a discovery merge that lost its write to another
+// writer. It is not a failure: reading again merges it.
+var errIPSecMergeRaced = errors.New("ipsec: the tunnel changed while the discovery result was being saved — read it again")
 
 // ipsecDiscoveryReportFor renders the report for a tunnel's discovery probe.
 //
@@ -1316,6 +1337,11 @@ func ipsecDiscoveryReportFor(db database.Store, m *models.IPSecTunnel, st *ipsec
 	}
 	// Merge the discovered uuids into the record so the removal can use them.
 	if err := ipsecMergeDiscovery(db, m, st, outcome, st.DiscoveryEnd); err != nil {
+		if errors.Is(err, errIPSecMergeRaced) {
+			// The report is still true; only its bookkeeping was not saved.
+			rep.MergeRaced = true
+			return rep, nil
+		}
 		return rep, err
 	}
 	return rep, nil
@@ -2077,22 +2103,20 @@ func ipsecAttachRollbackContext(db database.Store, st *ipsec.DeployState, frame 
 	frame["frame"] = ipsecFrameRollback
 	frame["auto"] = st.Rollback.Auto
 	frame["rollback_ends"] = rb
-	if st.Rollback.Auto {
-		ae, aerr := ipsecReadApplyEnds(db, st)
-		if aerr != nil {
-			return aerr
-		}
-		frame["apply_ends"] = ae
-		// The collision is the EVIDENCE of why the deploy failed — kept, not
-		// erased. (The client turns the "Rollback, then Deploy" advice into
-		// "the rollback leaves these objects in place": the collector never
-		// removes an object it did not create.)
-		if _, has := frame["conflict"]; !has {
-			frame["conflict"], frame["collisions"] = ipsecApplyCollisions(ae)
-		}
-	} else if _, has := frame["conflict"]; !has {
-		frame["conflict"], frame["collisions"] = false, []string{}
+	ae, aerr := ipsecReadApplyEnds(db, st)
+	if aerr != nil {
+		return aerr
 	}
+	if st.Rollback.Auto {
+		frame["apply_ends"] = ae
+	}
+	// The collision is the EVIDENCE of why the deploy failed — kept, not
+	// erased, and derived the SAME way on every frame of the rollback (in
+	// flight or kept after failing), so the card cannot appear and vanish
+	// between frames. (The client turns the "Rollback, then Deploy" advice
+	// into "the rollback leaves these objects in place": the collector never
+	// removes an object it did not create.)
+	frame["conflict"], frame["collisions"] = ipsecApplyCollisions(ae)
 	return nil
 }
 
@@ -2159,8 +2183,17 @@ func ipsecRebuildAfterLostRace(db database.Store, id uint, opts advanceOpts) (gi
 		return nil, false, advErr("Failed to re-read the tunnel", err)
 	}
 	if opts.depth > 0 {
-		// Lost twice in a row: report the stored row as it stands.
-		return gin.H{"tunnel_id": fresh.ID, "status": fresh.Status, "ends": []ipsecDeployEndReport{}, "note": fresh.LastError, "frame": ipsecFrameCleared}, false, nil
+		// Lost twice in a row: report the stored row as it stands. While a
+		// record exists this is NOT a cleared frame, and a degraded row with
+		// SA probes recorded must keep the panel polling (sa_pending) rather
+		// than read as a settled "inconclusive".
+		frame := gin.H{"tunnel_id": fresh.ID, "status": fresh.Status, "ends": []ipsecDeployEndReport{}, "note": fresh.LastError, "frame": ipsecFrameCleared}
+		if fst, perr := parseDeployState(fresh); perr == nil && fst != nil && len(fst.Ends) > 0 {
+			frame["frame"] = ipsecFrameClassify
+			frame["conflict"], frame["collisions"] = false, []string{}
+			frame["sa_pending"] = fresh.Status == ipsecStatusDegraded && ipsecHasStatusChecks(fst)
+		}
+		return frame, false, nil
 	}
 	frame, _, ferr := advanceIPSecDeploy(db, fresh, advanceOpts{depth: opts.depth + 1})
 	return frame, false, ferr
@@ -2257,7 +2290,11 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 			// not lost EVIDENCE: the compensating rollback can still clean the
 			// live end, as it always has. Only an end whose device still exists
 			// — or could not be read — makes the outcome unprovable.
-			if _, derr := db.GetDevice(e.DeviceID); !errors.Is(derr, gorm.ErrRecordNotFound) {
+			// One light query (no associations, no secret decryption): an
+			// absent row is a purged device; a read error stays conservative.
+			if states, derr := db.GetDeviceLifecycleStates([]uint{e.DeviceID}); derr != nil {
+				anyMissing = true
+			} else if _, exists := states[e.DeviceID]; exists {
 				anyMissing = true
 			}
 			out = append(out, er)
@@ -3028,7 +3065,10 @@ func (h *Handler) RollbackOrphanedIPSecTunnels(c *gin.Context) {
 				report = append(report, rep)
 				continue
 			}
-			if drep.Status == "pending" {
+			if drep.Status == "pending" || drep.MergeRaced {
+				// Pending — or answered, but its findings were not saved (another
+				// writer changed the record first): the removal must not run on
+				// an unsaved merge. The next bulk call saves and proceeds.
 				rep.Action = "discovering"
 				rep.Error = "the device is being asked where this tunnel's objects are — run the bulk cleanup again once it has answered"
 				report = append(report, rep)

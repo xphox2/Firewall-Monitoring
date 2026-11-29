@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"time"
 
@@ -21,12 +22,12 @@ import (
 // edit, delete and redeploy.
 //
 // The API primary calls this every 15 s, right after the rollback reconciler,
-// from the SAME goroutine. Serial matters: the status-only guard on every
-// deploy write does not protect writers that keep the status unchanged — the
-// UUID banking (database.BankIPSecCapturedUUIDs), the discover POST, the
-// discovery merge, the bulk-orphan discovery and recheck (degraded →
-// degraded). Running in one goroutine keeps this from interleaving with the
-// banking; the others race exactly as they already did with the UI poll.
+// from the SAME goroutine. Every deploy write is guarded on the status AND on
+// the record it was computed from (TransitionIPSecDeployIfUnchanged), so a
+// writer that keeps the status — the UUID banking, the discover POST and
+// merge, the bulk-orphan discovery, recheck — is never overwritten by a stale
+// blob: the stale writer loses and re-reads. Running serially with the
+// banking still saves those lost races.
 //
 // It applies the SAME rules as the poll (advanceIPSecDeploy) — including the
 // age guard: neither starts an automatic rollback of a failure older than
@@ -35,15 +36,22 @@ import (
 // A degraded tunnel whose SA stays inconclusive never settles by design (a
 // guessed up/down is worse than an honest degraded), so it would be re-read
 // every tick forever. Once an evaluation of it changed nothing and had no
-// probe in flight, it is re-read only every ipsecDegradedIdleRecheck. A
-// watched one is still evaluated by the panel's own poll.
+// probe in flight, it rests for ipsecDegradedIdleRecheck — unless its row
+// changes (a recheck replacing the SA probes), which wakes it on the next
+// tick. The rest is keyed on the row's updated_at, read without loading the
+// tunnel, so it holds even when another API instance served the recheck.
 func AdvanceIPSecDeploys(ctx context.Context, db database.Store) {
-	ids, err := db.ListIPSecTunnelsByStatus(ipsecAdvanceStatuses)
+	stamps, err := db.ListIPSecTunnelStampsByStatus(ipsecAdvanceStatuses)
 	if err != nil {
 		ipsecAdvanceLog.report(0, "listing the tunnels to advance failed: "+err.Error())
 		return
 	}
 	ipsecAdvanceLog.clear(0)
+	ids := make([]uint, 0, len(stamps))
+	for id := range stamps {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	now := ipsecAdvanceNow()
 	live := make(map[uint]bool, len(ids))
 	for _, id := range ids {
@@ -51,12 +59,12 @@ func AdvanceIPSecDeploys(ctx context.Context, db database.Store) {
 			return
 		}
 		live[id] = true
-		if ipsecAdvanceIdle.resting(id, now) {
+		if ipsecAdvanceIdle.resting(id, now, stamps[id]) {
 			continue
 		}
 		status, saPending, transitioned, ok := advanceOneIPSecTunnel(db, id)
 		if ok && status == ipsecStatusDegraded && !saPending && !transitioned {
-			ipsecAdvanceIdle.rest(id, now.Add(ipsecDegradedIdleRecheck))
+			ipsecAdvanceIdle.rest(id, now.Add(ipsecDegradedIdleRecheck), stamps[id])
 		} else {
 			ipsecAdvanceIdle.wake(id)
 		}
@@ -72,25 +80,33 @@ const ipsecDegradedIdleRecheck = time.Minute
 // ipsecAdvanceNow is the advancer's clock; a variable so a test can move it.
 var ipsecAdvanceNow = time.Now
 
-// ipsecIdleSet remembers the degraded tunnels resting until a given time.
+// ipsecIdleSet remembers the degraded tunnels resting until a given time,
+// and the row stamp the rest was decided on.
 type ipsecIdleSet struct {
 	mu    sync.Mutex
-	until map[uint]time.Time
+	until map[uint]ipsecRest
 }
 
-var ipsecAdvanceIdle = &ipsecIdleSet{until: map[uint]time.Time{}}
-
-func (s *ipsecIdleSet) resting(id uint, now time.Time) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	t, ok := s.until[id]
-	return ok && now.Before(t)
+type ipsecRest struct {
+	until time.Time
+	stamp time.Time
 }
 
-func (s *ipsecIdleSet) rest(id uint, until time.Time) {
+var ipsecAdvanceIdle = &ipsecIdleSet{until: map[uint]ipsecRest{}}
+
+// resting reports whether id is still resting: its rest has not run out AND
+// its row has not changed since the rest was decided.
+func (s *ipsecIdleSet) resting(id uint, now, stamp time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.until[id] = until
+	r, ok := s.until[id]
+	return ok && now.Before(r.until) && r.stamp.Equal(stamp)
+}
+
+func (s *ipsecIdleSet) rest(id uint, until, stamp time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.until[id] = ipsecRest{until: until, stamp: stamp}
 }
 
 func (s *ipsecIdleSet) wake(id uint) {

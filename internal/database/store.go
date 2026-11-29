@@ -244,6 +244,9 @@ type IPSecStore interface {
 	// ListIPSecTunnelsByStatus returns the ids of every tunnel in one of the
 	// given statuses (focused query for the rollback reconciler).
 	ListIPSecTunnelsByStatus(statuses []string) ([]uint, error)
+	// ListIPSecTunnelStampsByStatus returns id → updated_at for the tunnels
+	// in the given statuses, without loading them.
+	ListIPSecTunnelStampsByStatus(statuses []string) (map[uint]time.Time, error)
 	// MergeIPSecCapturedUUIDs merges the UUIDs the collector captured during an
 	// end's apply back into the deploy state (from the apply command's stored
 	// result). It does NOT write — the caller persists the state.

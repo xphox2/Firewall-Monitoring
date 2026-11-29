@@ -689,3 +689,65 @@ func TestAdvancer_InconclusiveDegradedBacksOff(t *testing.T) {
 		t.Fatalf("status = %q, want degraded (inconclusive)", s)
 	}
 }
+
+// A recheck wakes a resting degraded tunnel on the next tick: the rest is keyed
+// on the row's updated_at, which the recheck's write moves — even when another
+// API instance served it.
+func TestAdvancer_RecheckWakesARestingTunnel(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	now := time.Now()
+	origNow := ipsecAdvanceNow
+	t.Cleanup(func() { ipsecAdvanceNow = origNow })
+	ipsecAdvanceNow = func() time.Time { return now }
+	AdvanceIPSecDeploys(context.Background(), db)
+	for _, e := range deployStateOf(t, db, id).Ends {
+		advComplete(t, db, probe.ID, e.StatusCommandID, "failed", "unknown command type")
+	}
+	AdvanceIPSecDeploys(context.Background(), db) // inconclusive → rests
+	calls := 0
+	orig := ipsecAdvanceTunnel
+	t.Cleanup(func() { ipsecAdvanceTunnel = orig })
+	ipsecAdvanceTunnel = func(db database.Store, m *models.IPSecTunnel, opts advanceOpts) (gin.H, bool, error) {
+		calls++
+		return orig(db, m, opts)
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	if calls != 0 {
+		t.Fatalf("a resting tunnel was evaluated %d times", calls)
+	}
+	// A recheck rewrites the record (new SA probes): the row changes.
+	time.Sleep(5 * time.Millisecond)
+	st2 := deployStateOf(t, db, id)
+	for i := range st2.Ends {
+		st2.Ends[i].StatusCommandID = "recheck-" + strconv.Itoa(i)
+	}
+	blob, _ := json.Marshal(st2)
+	row, _ := db.GetIPSecTunnel(id)
+	if err := db.TransitionIPSecDeployIfUnchanged(id, []string{"degraded"}, row.DeployJSON, "degraded", "", string(blob), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	if calls != 1 {
+		t.Fatalf("after a recheck: evaluations = %d, want 1 (the changed row wakes it)", calls)
+	}
+}
+
+// Losing twice on a degraded row with SA probes recorded must keep the panel
+// polling: the frame is not "cleared" and carries sa_pending.
+func TestRebuildAfterLostRace_DepthOneDegradedKeepsPolling(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	AdvanceIPSecDeploys(context.Background(), db) // → degraded, SA probes recorded
+	frame, _, err := ipsecRebuildAfterLostRace(db, id, advanceOpts{depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame["frame"] != "classify" || frame["sa_pending"] != true || frame["status"] != "degraded" {
+		t.Errorf("frame = %v, want a classify frame, degraded, sa_pending", frame)
+	}
+}

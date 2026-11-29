@@ -736,3 +736,46 @@ func TestDiscover_ProbeCarriesOnlyReadOnlyGets(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+// The bulk cleanup's SECOND call — the one after the device answered — must
+// start the rollback. Its discovery merge writes the record, and the rollback
+// write in the same call must be guarded on what the merge wrote, not on the
+// copy read before it (it used to be refused as "tunnel busy" until a third
+// call).
+func TestBulkRollbackOrphaned_SecondCallAfterTheAnswerStartsTheRollback(t *testing.T) {
+	h, db := setupTestHandler(t)
+	probe, _ := setupProbeAndDevice(t, db)
+	gone := makeFortiDevice(t, db, probe.ID, "203.0.113.9")
+	live := makeOpnsenseDevice(t, db, probe.ID, "198.51.100.7")
+	id := createTunnelRow(t, db, "fortigate", "opnsense", gone.ID, live.ID, 1)
+	deployAndSettle(t, h, db, id, "up")
+	if err := db.RetireDevice(gone.ID); err != nil {
+		t.Fatalf("retire peer: %v", err)
+	}
+	if report := bulkRollback(t, h); len(report) != 1 || report[0]["action"] != "discovering" {
+		t.Fatalf("first call: %+v, want discovering", report)
+	}
+	// The device answers: it holds nothing of the tunnel's.
+	st := deployStateOf(t, db, id)
+	name := id2name(t, db, id)
+	result, _ := json.Marshal(map[string]any{
+		"steps": []map[string]any{
+			{"path": "/api/ipsec/connections/searchConnection", "status": 200, "body": `{"total":0,"rows":[]}`},
+			{"path": "/api/ipsec/pre_shared_keys/searchItem", "status": 200, "body": `{"total":0,"rows":[]}`},
+			{"path": "/api/firewall/filter/searchRule?searchPhrase=" + name, "status": 200, "body": `{"total":0,"rows":[]}`},
+		},
+	})
+	if _, _, err := db.CompleteProbeCommand(probe.ID, st.DiscoveryCommandID, "succeeded", string(result)); err != nil {
+		t.Fatalf("complete the discovery: %v", err)
+	}
+	report := bulkRollback(t, h)
+	if len(report) != 1 || report[0]["action"] != "rolling_back" {
+		t.Fatalf("second call: %+v, want rolling_back", report)
+	}
+	if row, _ := db.GetIPSecTunnel(id); row.Status != "rolling_back" {
+		t.Fatalf("status = %q, want rolling_back", row.Status)
+	}
+	if got := deployStateOf(t, db, id).Ends[1].DiscoveryState; got != ipsec.DiscoveryStateClean {
+		t.Errorf("the merged discovery must be in the record the rollback wrote, got %q", got)
+	}
+}
