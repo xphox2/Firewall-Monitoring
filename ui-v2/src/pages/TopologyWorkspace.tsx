@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState, useMemo } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -13,6 +13,7 @@ import {
   ArrowRight,
   Undo2,
   Search,
+  Activity,
 } from 'lucide-react';
 import { apiFetch, type MeResponse } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -33,6 +34,15 @@ import {
 } from '@/components/topology/connection-detail-panels';
 import { activeTopologyDevices, linkState } from '@/lib/topology';
 import { IpsecWizard, type WizardDevice } from '@/components/topology/ipsec-wizard';
+import { IpsecOperationPanel } from '@/components/topology/ipsec-operation-panel';
+import {
+  canDeploy,
+  canRecheck,
+  canViewProgress,
+  matchRun,
+  viewProgressOp,
+  type IpsecOp,
+} from '@/lib/ipsec-ops';
 import {
   ConnectionEditor,
   type ConnectionDevice,
@@ -764,8 +774,49 @@ const IPSEC_ROLLBACKABLE = new Set([
   'deploying',
 ]);
 
-// IPSEC_ROLLBACK_TERMINAL: the two statuses a rollback can settle on.
+// IPSEC_ROLLBACK_TERMINAL: the two statuses a rollback can settle on. Once one
+// is reached, the "On the device" card describes objects that may no longer be
+// there, so it is cleared.
 const IPSEC_ROLLBACK_TERMINAL = new Set(['rolled_back', 'rollback_failed']);
+
+// ipsecOpPath is the POST that STARTS an operation. Each path is written out in
+// full so a search for the endpoint finds its caller; the progress panel only
+// polls — the start is issued here, from the click or confirm handler, exactly
+// once per run.
+function ipsecOpPath(tunnel: Pick<IPSecTunnelIntent, 'id'>, op: IpsecOp): string {
+  switch (op) {
+    case 'preflight':
+      return `/admin/api/ipsec/tunnels/${tunnel.id}/preflight`;
+    case 'deploy':
+      return `/admin/api/ipsec/tunnels/${tunnel.id}/deploy`;
+    case 'rollback':
+      return `/admin/api/ipsec/tunnels/${tunnel.id}/rollback`;
+    case 'recheck':
+      return `/admin/api/ipsec/tunnels/${tunnel.id}/recheck`;
+  }
+}
+
+// ipsecDeployDisabledReason explains why Deploy is not offered. The server
+// refuses a deploy while a deploy record exists (409), so the button says what
+// to do first instead of answering with an error.
+function ipsecDeployDisabledReason(status: string): string {
+  if (status === 'deploying' || status === 'rolling_back') {
+    return 'A deploy or rollback is in flight — open View progress';
+  }
+  return 'Roll back before deploying again — the tunnel already has a deployment recorded';
+}
+
+// The open progress panel. `polling` turns true only once the start POST
+// succeeded, so the first poll can never read the previous run's record.
+interface IpsecOpPanelState {
+  tunnelId: number;
+  tunnelName: string;
+  op: IpsecOp;
+  runId: number;
+  startedHere: boolean;
+  polling: boolean;
+  startError?: string;
+}
 
 // IPSEC_DELETABLE mirrors the legacy console's delete rule (admin-ipsec.js
 // canDelete): the intent row can only be removed once the tunnel carries no
@@ -887,61 +938,78 @@ function IpsecTunnelsSubTab() {
   const [tunnelToDelete, setTunnelToDelete] = useState<IPSecTunnelIntent | null>(null);
   const [previewText, setPreviewText] = useState<IpsecPreview | null>(null);
 
-  const actionMutation = useMutation({
-    mutationFn: async ({ id, action }: { id: number; action: string }) =>
-      apiFetch(`/admin/api/ipsec/tunnels/${id}/${action}`, { method: 'POST' }),
-    onSuccess: (_, vars) => {
-      toast({ title: `IPSec ${vars.action} triggered`, variant: 'success' });
+  // The operation in progress, shown in the progress panel. The panel polls;
+  // the START is the POST below, issued from the click / confirm handler so it
+  // runs exactly once per run — never from a mount effect, which React's
+  // StrictMode runs twice (a second deploy answers 409, a second recheck
+  // orphans the first set of SA probes).
+  const [opPanel, setOpPanel] = useState<IpsecOpPanelState | null>(null);
+  const runSeq = useRef(0);
+  // The run the operator is looking at, readable from a mutation callback
+  // (which would otherwise see the render-time panel). null when closed.
+  const visibleRun = useRef<number | null>(null);
+
+  const startOpMutation = useMutation({
+    mutationFn: async ({ tunnel, op }: { tunnel: Pick<IPSecTunnelIntent, 'id' | 'name'>; op: IpsecOp; runId: number }) =>
+      apiFetch(ipsecOpPath(tunnel, op), { method: 'POST' }),
+    onSuccess: (_res, vars) => {
+      // A late reply for a closed or replaced panel must not start polling a
+      // different run — the functional update compares the CURRENT panel.
+      setOpPanel((p) => matchRun(p, vars.runId, (cur) => ({ ...cur, polling: true })));
       queryClient.invalidateQueries({ queryKey: ['ipsec-tunnels'] });
     },
-    onError: (err: Error) => {
-      toast({ title: 'IPSec action failed', description: err.message, variant: 'error' });
+    onError: (err: Error, vars) => {
+      setOpPanel((p) => matchRun(p, vars.runId, (cur) => ({ ...cur, startError: err.message })));
+      // The panel shows the error itself; a toast is only needed when the
+      // operator already closed it.
+      if (visibleRun.current !== vars.runId) {
+        toast({ title: `IPSec ${vars.op} failed: ${vars.tunnel.name}`, description: err.message, variant: 'error' });
+      }
     },
   });
+  const startOp = startOpMutation.mutate;
 
-  // Rollback reverses the deployed configuration on the devices. The POST only
-  // STARTS the saga — the terminal status is poll-driven, so the UI polls the
-  // deploy endpoint until the rollback settles (the legacy admin console does
-  // the same). Without this the operator had no way to run a rollback from the
-  // V2 console at all.
-  const rollbackMutation = useMutation({
-    mutationFn: async (tunnel: IPSecTunnelIntent) => {
-      await apiFetch(`/admin/api/ipsec/tunnels/${tunnel.id}/rollback`, { method: 'POST' });
-      for (let attempt = 0; attempt < 60; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        const res = await apiFetch<{ status?: string; note?: string }>(
-          `/admin/api/ipsec/tunnels/${tunnel.id}/deploy`,
-        );
-        const status = (res?.status || '').toLowerCase();
-        if (IPSEC_ROLLBACK_TERMINAL.has(status)) return res;
-      }
-      return null;
+  // openRun opens the panel on a FRESH run id — View progress included — so a
+  // reopened panel never paints the previous run's cached terminal frame.
+  const openRun = useCallback(
+    (tunnel: Pick<IPSecTunnelIntent, 'id' | 'name'>, op: IpsecOp, start: boolean) => {
+      runSeq.current += 1;
+      const runId = runSeq.current;
+      visibleRun.current = runId;
+      setOpPanel({
+        tunnelId: tunnel.id,
+        tunnelName: tunnel.name,
+        op,
+        runId,
+        startedHere: start,
+        polling: !start,
+      });
+      if (start) startOp({ tunnel, op, runId });
     },
-    onSuccess: (res, tunnel) => {
-      const status = (res?.status || '').toLowerCase();
-      if (status === 'rolled_back') {
-        toast({
-          title: `IPSec rollback complete: ${tunnel.name}`,
-          description: res?.note,
-          variant: 'success',
-        });
-      } else if (status) {
-        toast({
-          title: `IPSec rollback ended as ${status}: ${tunnel.name}`,
-          description: res?.note,
-          variant: 'error',
-        });
-      } else {
-        toast({
-          title: `IPSec rollback still in progress: ${tunnel.name}`,
-          description: 'The rollback has not reached a terminal state yet — refresh to check again.',
-          variant: 'warning',
-        });
-      }
+    [startOp],
+  );
+
+  const closeOpPanel = useCallback(() => {
+    visibleRun.current = null;
+    setOpPanel(null);
+  }, []);
+
+  // Reset force-clears a stuck deploy record without touching the devices; the
+  // server's warning says exactly that, so it is shown, not swallowed.
+  const resetMutation = useMutation({
+    mutationFn: async ({ tunnel }: { tunnel: Pick<IPSecTunnelIntent, 'id' | 'name'>; runId: number }) =>
+      apiFetch<{ warning?: string }>(`/admin/api/ipsec/tunnels/${tunnel.id}/deploy/reset`, { method: 'POST' }),
+    onSuccess: (res, { tunnel, runId }) => {
+      toast({ title: `Tunnel reset to draft: ${tunnel.name}`, description: res?.warning, variant: 'warning' });
+      // Close only the panel that asked for the reset: by the time the reply
+      // arrives the operator may have opened another tunnel's.
+      if (visibleRun.current === runId) visibleRun.current = null;
+      setOpPanel((p) => matchRun(p, runId, () => null));
       queryClient.invalidateQueries({ queryKey: ['ipsec-tunnels'] });
+      queryClient.invalidateQueries({ queryKey: ['vpn-map-data'] });
     },
     onError: (err: Error) => {
-      toast({ title: 'IPSec rollback failed', description: err.message, variant: 'error' });
+      toast({ title: 'Reset failed', description: err.message, variant: 'error' });
     },
   });
 
@@ -1015,7 +1083,7 @@ function IpsecTunnelsSubTab() {
     },
   });
 
-  const loadPreview = async (tunnel: IPSecTunnelIntent) => {
+  const loadPreview = useCallback(async (tunnel: IPSecTunnelIntent) => {
     setSelectedTunnel(tunnel);
     // Clear the previous tunnel's render so the drawer cannot show it under the
     // new tunnel's title while the fetch is in flight.
@@ -1026,7 +1094,23 @@ function IpsecTunnelsSubTab() {
     } catch (err) {
       setPreviewText({ error: err instanceof Error ? err.message : 'Preview failed' });
     }
-  };
+  }, []);
+
+  // A run reached its terminal state: the list and the map show the new
+  // status now rather than on the next 15 s refetch.
+  const onOpTerminal = useCallback(
+    (status: string) => {
+      queryClient.invalidateQueries({ queryKey: ['ipsec-tunnels'] });
+      queryClient.invalidateQueries({ queryKey: ['vpn-map-data'] });
+      if (IPSEC_ROLLBACK_TERMINAL.has(status)) setDiscovery(null);
+    },
+    [queryClient],
+  );
+
+  const deviceName = useCallback(
+    (id: number) => wizardDevices?.find((d) => d.id === id)?.name,
+    [wizardDevices],
+  );
 
   const columns = useMemo<ColumnDef<IPSecTunnelIntent, unknown>[]>(
     () => [
@@ -1063,7 +1147,9 @@ function IpsecTunnelsSubTab() {
         id: 'actions',
         header: '',
         cell: ({ row }) => (
-          <div className="flex items-center justify-end gap-1.5">
+          // flex-wrap: nine actions do not fit one line of a phone card, and
+          // an unwrapped row scrolled the whole page sideways.
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             <button
               type="button"
               onClick={() => loadPreview(row.original)}
@@ -1097,23 +1183,63 @@ function IpsecTunnelsSubTab() {
             </button>
             <button
               type="button"
-              onClick={() => actionMutation.mutate({ id: row.original.id, action: 'preflight' })}
-              className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
+              onClick={() => openRun(row.original, 'preflight', true)}
+              disabled={!isAdmin}
+              title={
+                isAdmin
+                  ? 'Read-only check of both ends: reachability, login and object collisions'
+                  : 'Admin only — a preflight is an admin action'
+              }
+              className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
             >
               <CheckCircle2 className="h-3 w-3 text-accent" /> Preflight
             </button>
+            {/*
+              View progress reopens the panel on a saga in flight WITHOUT a POST
+              — the operator closed it mid-deploy, or the run was started in
+              another tab or by the background advancer.
+            */}
+            {canViewProgress(ipsecTunnelStatus(row.original)) && (
+              <button
+                type="button"
+                onClick={() =>
+                  openRun(row.original, viewProgressOp(ipsecTunnelStatus(row.original)), false)
+                }
+                className="flex items-center gap-1 rounded border border-accent/40 bg-accent/10 px-2 py-1 text-[11px] font-semibold text-accent-text"
+                title="Watch the deploy or rollback in progress"
+              >
+                <Activity className="h-3 w-3" /> View progress
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setTunnelToDeploy(row.original)}
-              className="flex items-center gap-1 rounded border border-sig-ok/40 bg-sig-ok/10 px-2 py-1 text-[11px] font-semibold text-sig-ok-text"
+              disabled={!isAdmin || !canDeploy(ipsecTunnelStatus(row.original))}
+              title={
+                !isAdmin
+                  ? 'Admin only — a deploy is an admin action'
+                  : canDeploy(ipsecTunnelStatus(row.original))
+                    ? 'Push the validated configuration to both ends'
+                    : ipsecDeployDisabledReason(ipsecTunnelStatus(row.original))
+              }
+              className="flex items-center gap-1 rounded border border-sig-ok/40 bg-sig-ok/10 px-2 py-1 text-[11px] font-semibold text-sig-ok-text disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Play className="h-3 w-3" /> Deploy
             </button>
-            <Button  variant="icon"
+            <Button
+              variant="icon"
               type="button"
-              onClick={() => actionMutation.mutate({ id: row.original.id, action: 'recheck' })}
-              
-              title="Re-verify SA liveness"
+              onClick={() => openRun(row.original, 'recheck', true)}
+              disabled={!isAdmin || !canRecheck(ipsecTunnelStatus(row.original))}
+              aria-label="Recheck SA liveness"
+              title={
+                !isAdmin
+                  ? 'Admin only — a recheck is an admin action'
+                  : canRecheck(ipsecTunnelStatus(row.original))
+                    ? 'Re-verify SA liveness'
+                    : 'Only a deployed tunnel (up, down or degraded) can be rechecked'
+              }
+              className="disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </Button>
@@ -1159,7 +1285,7 @@ function IpsecTunnelsSubTab() {
         ),
       },
     ],
-    [actionMutation]
+    [isAdmin, discoverMutation.mutate, loadPreview, openRun]
   );
 
   return (
@@ -1291,10 +1417,9 @@ function IpsecTunnelsSubTab() {
         title={`Deploy ${tunnelToDeploy?.name ?? 'this tunnel'} to the live firewall?`}
         description="Deploy pushes the validated Phase 1/Phase 2 configuration and can interrupt traffic on the tunnel."
         confirmLabel="Deploy tunnel"
-        pending={actionMutation.isPending}
         onConfirm={() => {
           if (!tunnelToDeploy) return;
-          actionMutation.mutate({ id: tunnelToDeploy.id, action: 'deploy' });
+          openRun(tunnelToDeploy, 'deploy', true);
           setTunnelToDeploy(null);
         }}
       />
@@ -1307,13 +1432,39 @@ function IpsecTunnelsSubTab() {
         title={`Roll back ${tunnelToRollback?.name ?? 'this tunnel'}?`}
         description="Rollback removes this tunnel's Phase 1/Phase 2 configuration from every endpoint it was deployed to (connection, local/remote auth, child SAs, PSK and the floating firewall rules). Traffic on the tunnel stops. An endpoint that has been retired or removed is skipped — its objects, if any, must be cleaned by hand."
         confirmLabel="Roll back tunnel"
-        pending={rollbackMutation.isPending}
         onConfirm={() => {
           if (!tunnelToRollback) return;
-          rollbackMutation.mutate(tunnelToRollback);
+          openRun(tunnelToRollback, 'rollback', true);
           setTunnelToRollback(null);
         }}
       />
+
+      {opPanel ? (
+        <IpsecOperationPanel
+          key={opPanel.runId}
+          tunnelId={opPanel.tunnelId}
+          tunnelName={opPanel.tunnelName}
+          op={opPanel.op}
+          runId={opPanel.runId}
+          startedHere={opPanel.startedHere}
+          polling={opPanel.polling}
+          startError={opPanel.startError}
+          onClose={closeOpPanel}
+          onRollback={() =>
+            openRun({ id: opPanel.tunnelId, name: opPanel.tunnelName }, 'rollback', true)
+          }
+          onReset={() =>
+            resetMutation.mutate({
+              tunnel: { id: opPanel.tunnelId, name: opPanel.tunnelName },
+              runId: opPanel.runId,
+            })
+          }
+          resetPending={resetMutation.isPending}
+          canAct={isAdmin}
+          onTerminal={onOpTerminal}
+          deviceName={deviceName}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={!!tunnelToDelete}

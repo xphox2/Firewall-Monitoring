@@ -2001,6 +2001,16 @@
     function collisionGuidance(data) {
         if (!data || !data.conflict) return '';
         var paths = (data.collisions || []).map(function (p) { return esc(p); }).join(', ');
+        // During a rollback the "roll back first / do NOT roll back" advice is
+        // wrong — one is already running. The collision is still why the deploy
+        // failed, and the collector never removes an object it did not create.
+        if (data.op === 'rollback') {
+            return '<div class="card" style="padding:12px;border-left:3px solid var(--fwmon-sig-warn);margin-bottom:10px;">' +
+                '<div style="font-weight:600;color:var(--fwmon-sig-warn);margin-bottom:4px;">Object collision — why the deploy failed</div>' +
+                '<div style="font-size:0.85rem;color:var(--fwmon-text-mute);">These objects already existed on the device' +
+                (paths ? ': <span style="font-family:monospace;">' + paths + '</span>' : '') +
+                '. The rollback leaves them in place — the collector never removes an object it did not create. Resolve them on the device before deploying again.</div></div>';
+        }
         return '<div class="card" style="padding:12px;border-left:3px solid var(--fwmon-sig-warn);margin-bottom:10px;">' +
             '<div style="font-weight:600;color:var(--fwmon-sig-warn);margin-bottom:4px;">Object collision — nothing was written</div>' +
             '<div style="font-size:0.85rem;color:var(--fwmon-text-mute);">One or more objects already exist at this tunnel\'s keys' +
@@ -2078,7 +2088,12 @@
     // overwrite a captured reason).
     function deployApplyFailure(data) {
         var reasons = [];
-        (data && data.ends || []).forEach(function (e) {
+        // A rollback frame carries no `ends`, but an automatic one carries the
+        // apply reports as `apply_ends`. The background advancer can make the
+        // deploying → rolling_back transition before this modal polls, so this
+        // is then the only place the failing steps are.
+        var ends = (data && data.ends && data.ends.length) ? data.ends : ((data && data.apply_ends) || []);
+        ends.forEach(function (e) {
             var r = e.report;
             if (!r || typeof r !== 'object') return;
             if (r.op === 'remove') return;      // removes succeeding is not the failure

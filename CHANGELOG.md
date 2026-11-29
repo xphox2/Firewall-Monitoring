@@ -1,6 +1,104 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.468] - 2026-11-29
+
+### Added — live progress for IPSec preflight, deploy, rollback and recheck in the v2 console
+
+- In `/admin/v2/topology?tab=ipsec`, Preflight, Deploy, Rollback and Recheck
+  only showed a toast ("IPSec deploy triggered"). The preflight result was
+  never read, a deploy was never followed, and a rollback ran silently for up
+  to two minutes. Each action now opens a progress panel, as the classic
+  console's progress window does:
+  - a per-phase timer, with a note that the collector picks each step up on
+    its next check-in;
+  - one card per end: reachable/auth/collision badges and the checks for a
+    preflight; applied/verified, the failed steps and the SA state for a
+    deploy; removed/skipped for each end of a rollback;
+  - object-collision guidance and the preflight advisories;
+  - a failure banner whose reason survives an automatic rollback, with Copy,
+    and inline Rollback and Reset buttons for `error` and `rollback_failed`.
+- A **View progress** button reopens the panel for a tunnel that is
+  `deploying` or `rolling_back`. Deploy is offered only for `draft` and
+  `rolled_back`, and Recheck only for `up`, `down` and `degraded`, as in the
+  classic console; the server refused the others.
+- The panel is titled correctly for an operator-initiated rollback. The
+  classic console called that "Deploy failed".
+- The panel's inline Rollback and Reset are offered to admins only, like the
+  row actions; View progress stays open to every viewer.
+- During an automatic rollback after a collision, the panel keeps the
+  colliding objects as the reason the deploy failed and says the rollback
+  leaves them in place, instead of the "roll back, then deploy" advice. The
+  classic console's progress window does the same.
+- The action buttons wrap on a phone instead of overflowing the card.
+
+### Fixed — a deploy nobody watched never finished
+
+- A deploy only moved forward (deploying → degraded → up/down, or the
+  automatic rollback of a partial failure) while a browser polled its status.
+  A deploy started from the v2 console, or a classic progress window closed
+  early, left the tunnel at `deploying` indefinitely. The API primary now
+  advances `deploying` and `degraded` tunnels every 15 s, with the same rules
+  as the poll. It shares the rollback reconciler's loop, and each tick recovers
+  its own panic so one bad tunnel cannot stop either. A degraded tunnel whose
+  SA stays inconclusive is re-read once a minute rather than every tick, or
+  on the next tick once its row changes (a recheck).
+
+### Changed — no automatic rollback of an old failure, or of a collision
+
+- An automatic (compensating) rollback is no longer started for a deploy that
+  failed more than an hour ago — by the background advancer or by a status
+  poll. Opening a progress view on an old failure used to be what removed the
+  tunnel from both firewalls. That tunnel now goes to `error` with its record
+  kept ("automatic rollback withheld", with the deploy's age), and the
+  operator decides. A fresh failure is still compensated automatically.
+- An end that reported an object collision is treated as "nothing written"
+  whatever the report's `aborted` flag says, so a collision can never turn
+  into a rollback. (The collector already marks a collision as aborted; the
+  server no longer depends on it.)
+
+### Changed — a deploy whose results were pruned is no longer rolled back
+
+- When an end's apply result had been pruned (command results are kept 30
+  days) before anything evaluated the deploy, the poll started an automatic
+  rollback that removed the tunnel from both firewalls, although nothing proved
+  the deploy had failed. It now moves the tunnel to `error` with its record
+  kept and the reason "the apply results were pruned before the deploy was
+  evaluated"; Find on device, Roll back and Reset all remain available. An
+  end whose device was purged (which deletes its command rows too) does not
+  count: there is nothing on it to remove, so a fresh partial deploy still
+  cleans the live end automatically, as before.
+- Every write of a tunnel's deploy record is now guarded on the record it was
+  computed from, not only on the status: the poll and advancer transitions,
+  the captured-UUID banking, Find on device (single and bulk), recheck, the
+  operator and bulk rollbacks, and the rollback terminal. A write computed a
+  moment before another one could overwrite it — an orphaned SA probe, a lost
+  discovery result, or a rollback record replaced by an older one. The stale
+  writer now loses and re-reads. A Rollback refused only because the record
+  changed in the background now says so ("try again") instead of "not in a
+  rollback-able state", and a Find on device whose findings could not be saved
+  says to read them again before rolling back.
+- A rollback end whose device could not be READ (any error other than "not
+  found") was skipped as if the device were gone, so a transient database
+  error could finish a rollback as clean with a live end untouched. That end
+  now fails, with a reason that says to roll back again.
+
+### API
+
+- `GET /admin/api/ipsec/tunnels/:id/deploy` additions (the classic console
+  ignores them): while a rollback record exists the frame carries `op:
+  "rollback"`, `auto` and `rollback_ends` (each end's remove command, report,
+  skip or failure reason); an automatic rollback also carries `apply_ends`.
+  `collisions` is always a list (it was `null`). A terminal `error` or
+  `rollback_failed` re-poll now carries its `last_error` as `note`, as `down`
+  already did. A settled `up`/`down` frame carries each end's `sa`. Every
+  frame names its kind in `frame` (`classify`, `sa`, `rollback`, `cleared`),
+  and an automatic rollback's frames keep the apply's `conflict` and
+  `collisions`. A poll
+  that loses the write race to the background advancer reports the stored
+  row. The classic console reads `apply_ends` for the
+  failing steps when the advancer made the transition first.
+
 ## [0.11.467] - 2026-11-28
 
 ### Fixed — the v2 IPSec wizard crashed the Topology workspace on preview

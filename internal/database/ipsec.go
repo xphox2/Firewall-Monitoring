@@ -19,6 +19,14 @@ import (
 // HTTP 409 so a second concurrent deploy can't double-write the device.
 var ErrIPSecConcurrentDeploy = errors.New("ipsec: tunnel busy or not in a deployable state")
 
+// ErrIPSecDeployRecordChanged is the guarded write refused because the deploy
+// record changed under the caller while its status still allowed the move
+// (another writer kept the status: the captured-UUID banking, a discovery).
+// It IS an ErrIPSecConcurrentDeploy — every caller's lost-race handling still
+// applies — but a caller that answers an operator can say "try again" instead
+// of "not in a deployable state".
+var ErrIPSecDeployRecordChanged = fmt.Errorf("%w: the deploy record changed while this was being written — try again", ErrIPSecConcurrentDeploy)
+
 // IPSec tunnel persistence for the provisioning wizard. The structured
 // vendor-neutral intent (ipsec.TunnelIntent) is stored as IntentJSON WITHOUT the
 // PSK; the PSK lives in its own column, encrypted at rest via the field crypto,
@@ -270,22 +278,6 @@ func (d *Database) MarkIPSecTunnelDeployed(id uint, status, lastErr string) erro
 		Updates(map[string]interface{}{"status": status, "last_error": lastErr, "last_deployed_at": now}).Error
 }
 
-// ClearIPSecDeployState sets status + last_error AND clears deploy_json — the
-// successful-rollback path, so the tunnel becomes eligible for edit/delete again
-// (the "delete-allowed-from-empty-deploy" rule).
-func (d *Database) ClearIPSecDeployState(id uint, status, lastErr string) error {
-	return d.db.Model(&models.IPSecTunnel{}).Where("id = ?", id).
-		Updates(map[string]interface{}{"status": status, "last_error": lastErr, "deploy_json": ""}).Error
-}
-
-// SetIPSecRollbackState updates status + deploy_json only (records the rollback
-// command IDs on an existing deploy record). Used when the rollback poll needs to
-// persist intermediate state without touching last_deployed_at.
-func (d *Database) SetIPSecRollbackState(id uint, status, deployJSON string) error {
-	return d.db.Model(&models.IPSecTunnel{}).Where("id = ?", id).
-		Updates(map[string]interface{}{"status": status, "deploy_json": deployJSON}).Error
-}
-
 // SetIPSecPreflightState records the per-end preflight command IDs on the tunnel
 // (AUDIT-258). Written after the preflight commands are enqueued so the status
 // poll can read each end's OWN command by ID (tunnel-scoped) rather than the
@@ -308,6 +300,23 @@ func (d *Database) SetIPSecPreflightState(id uint, preflightJSON string) error {
 // reopens the terminal-write race). The caller pre-generates each cmd.CommandID
 // and records it in deployJSON before calling.
 func (d *Database) TransitionIPSecDeploy(id uint, fromStatuses []string, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error {
+	return d.transitionIPSecDeploy(id, fromStatuses, nil, toStatus, lastErr, deployJSON, setDeployedAt, cmds)
+}
+
+// TransitionIPSecDeployIfUnchanged is TransitionIPSecDeploy guarded ALSO on
+// the deploy record the caller read (prevDeployJSON).
+//
+// WHY: the status guard alone does not see a writer that keeps the status —
+// the captured-UUID banking, the discover POST and merge, and a recheck
+// (degraded → degraded with fresh SA probes). A transition computed from the
+// record read BEFORE such a write would otherwise overwrite it with the stale
+// blob: an orphaned probe, a lost discovery state. With this guard the stale
+// writer loses the race (ErrIPSecConcurrentDeploy) and re-reads instead.
+func (d *Database) TransitionIPSecDeployIfUnchanged(id uint, fromStatuses []string, prevDeployJSON, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error {
+	return d.transitionIPSecDeploy(id, fromStatuses, &prevDeployJSON, toStatus, lastErr, deployJSON, setDeployedAt, cmds)
+}
+
+func (d *Database) transitionIPSecDeploy(id uint, fromStatuses []string, prevDeployJSON *string, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error {
 	return d.db.Transaction(func(tx *gorm.DB) error {
 		fields := map[string]interface{}{
 			"status":      toStatus,
@@ -317,9 +326,21 @@ func (d *Database) TransitionIPSecDeploy(id uint, fromStatuses []string, toStatu
 		if setDeployedAt {
 			fields["last_deployed_at"] = time.Now()
 		}
-		res := tx.Model(&models.IPSecTunnel{}).
-			Where("id = ? AND status IN ?", id, fromStatuses).
-			Updates(fields)
+		q := tx.Model(&models.IPSecTunnel{}).Where("id = ? AND status IN ?", id, fromStatuses)
+		if prevDeployJSON != nil {
+			q = q.Where("deploy_json = ?", *prevDeployJSON)
+		}
+		res := q.Updates(fields)
+		if res.Error == nil && res.RowsAffected == 0 && prevDeployJSON != nil {
+			// Tell the two refusals apart: the status still allows the move
+			// but the record changed under the caller (another writer kept the
+			// status) — a retry will succeed — versus a status that no longer
+			// allows it.
+			var n int64
+			if cerr := tx.Model(&models.IPSecTunnel{}).Where("id = ? AND status IN ?", id, fromStatuses).Count(&n).Error; cerr == nil && n > 0 {
+				return ErrIPSecDeployRecordChanged
+			}
+		}
 		if res.Error != nil {
 			return res.Error
 		}
@@ -513,7 +534,10 @@ func (d *Database) ResolveIPSecRollback(id uint) (status, reason string, done bo
 // write affects 0 rows and the current row is re-read so the caller still sees
 // the winner's status and reason.
 func (d *Database) writeIPSecRollbackTerminal(id uint, m models.IPSecTunnel, status, reason, deployJSON string) (string, string, bool, error) {
-	terr := d.TransitionIPSecDeploy(id, []string{IPSecRollbackStatusRollingBack}, status, reason, deployJSON, false, nil)
+	// Guarded on the record read too: the captured-UUID banking keeps the
+	// status, and a terminal computed from the record before it must not
+	// write the stale record back.
+	terr := d.TransitionIPSecDeployIfUnchanged(id, []string{IPSecRollbackStatusRollingBack}, m.DeployJSON, status, reason, deployJSON, false, nil)
 	if terr == nil {
 		return status, reason, true, nil
 	}
@@ -541,6 +565,33 @@ func (d *Database) ListIPSecTunnelsByStatus(statuses []string) ([]uint, error) {
 		Order("id ASC").
 		Pluck("id", &ids).Error
 	return ids, err
+}
+
+// ListIPSecTunnelStampsByStatus returns, for every tunnel in one of the given
+// statuses, the time its row last changed — id and updated_at only, so a
+// caller can tell whether a tunnel changed without loading (and decrypting)
+// it.
+func (d *Database) ListIPSecTunnelStampsByStatus(statuses []string) (map[uint]time.Time, error) {
+	out := map[uint]time.Time{}
+	if len(statuses) == 0 {
+		return out, nil
+	}
+	type row struct {
+		ID        uint
+		UpdatedAt time.Time
+	}
+	var rows []row
+	err := d.db.Model(&models.IPSecTunnel{}).
+		Select("id", "updated_at").
+		Where("status IN ?", statuses).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ID] = r.UpdatedAt
+	}
+	return out, nil
 }
 
 // MergeIPSecCapturedUUIDs re-reads each end's apply command result and merges
@@ -621,7 +672,7 @@ func (d *Database) BankIPSecCapturedUUIDs(id uint) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	terr := d.TransitionIPSecDeploy(id, []string{m.Status}, m.Status, m.LastError, string(blob), false, nil)
+	terr := d.TransitionIPSecDeployIfUnchanged(id, []string{m.Status}, m.DeployJSON, m.Status, m.LastError, string(blob), false, nil)
 	if errors.Is(terr, ErrIPSecConcurrentDeploy) {
 		return false, nil // lost the race — the poll merged them already
 	}
