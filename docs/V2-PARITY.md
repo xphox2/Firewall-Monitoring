@@ -152,8 +152,8 @@ V2:
   and 7 CSV columns).
 - **v0.11.466** — Filter bars on Events, Syslog, Alerts, Traps and Threat Intel are compact wrapping
   rows again (they had one dropdown per line).
-- **v0.11.467** — The IPSec wizard's preview no longer crashes the Topology workspace when the
-  server sends an empty list as null (a blocked design, or a clean one with no findings).
+- **v0.11.467** — The IPSec wizard's preview and "Find on device" no longer crash the Topology
+  workspace when the server sends an empty list as null.
 
 ## Remaining gaps
 

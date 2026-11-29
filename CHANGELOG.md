@@ -10,16 +10,23 @@ All notable changes to this project are documented in this file.
   null (reading 'length')". The preview endpoints sent empty lists as JSON
   `null`: `ends` whenever a finding blocked the render (a missing LAN interface,
   an invalid identity, and so on), and `validation` whenever the design had no
-  findings at all. So the preview crashed whether the design was wrong or right.
+  findings at all. Only a design with warnings but nothing blocking previewed.
   The classic console was not affected.
-- `POST /admin/api/ipsec/preview` and `GET /admin/api/ipsec/tunnels/:id/preview`
-  now always send `ends`, `validation` and each end's `auto_objects` as arrays.
-  The v2 wizard also treats a missing or null list as empty, so an older server
-  cannot crash it either.
+- "Find on device" on a deployed tunnel crashed the same workspace in the same
+  way when the device held nothing of the tunnel's, when the probe failed, or
+  when no probe had been run: the discovery report sent `found` and
+  `unresolved` as `null`.
+- `POST /admin/api/ipsec/preview`, `GET /admin/api/ipsec/tunnels/:id/preview`
+  and `GET /admin/api/ipsec/tunnels/:id/discover` now always send those lists
+  (and each preview end's `auto_objects`) as arrays. The v2 console also treats
+  a missing or `null` list as empty, so an older server cannot crash it either,
+  and its types now say the server's lists may be `null`.
 - Tests: the Go tests read the raw JSON (decoding into a Go value hides the
-  difference between `null` and `[]`); a new Playwright spec,
-  `ui-v2/e2e/ipsec-wizard.spec.ts`, opens the wizard and previews against both
-  null shapes on desktop, tablet and mobile.
+  difference between `null` and `[]`) for both preview endpoints and for the
+  "none", "failed" and clean discovery reports. A new Playwright spec,
+  `ui-v2/e2e/ipsec-wizard.spec.ts`, previews against both `null` shapes on
+  desktop, tablet and mobile, and runs "Find on device" against a clean device
+  and a failed probe. Each fails without the fix.
 
 ## [0.11.466] - 2026-11-28
 

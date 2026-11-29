@@ -394,7 +394,7 @@ describe('normalisePreview', () => {
       validation: null,
       psk_autogen: true,
       provisional: true,
-    } as unknown as Parameters<typeof normalisePreview>[0]);
+    });
     expect(res.ends).toEqual([]);
     expect(res.validation).toEqual([]);
     expect(res.psk_autogen).toBe(true);
@@ -406,7 +406,7 @@ describe('normalisePreview', () => {
       validation: [],
       psk_autogen: false,
       provisional: false,
-    } as unknown as Parameters<typeof normalisePreview>[0]);
+    });
     expect(res.ends[0].auto_objects).toEqual([]);
     expect(res.ends[0].steps).toBe(2);
   });

@@ -140,7 +140,12 @@ export interface PreviewResponse {
  * reads took the whole workspace down. The server now always sends arrays;
  * this keeps an older server (or the next nil slice) from doing it again.
  */
-export function normalisePreview(res: PreviewResponse): PreviewResponse {
+export type PreviewResponseWire = Omit<PreviewResponse, 'ends' | 'validation'> & {
+  ends?: Array<Omit<EndPreview, 'auto_objects'> & { auto_objects?: string[] | null }> | null;
+  validation?: Finding[] | null;
+};
+
+export function normalisePreview(res: PreviewResponseWire): PreviewResponse {
   return {
     ...res,
     ends: (res.ends ?? []).map((e) => ({ ...e, auto_objects: e.auto_objects ?? [] })),

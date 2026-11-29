@@ -66,3 +66,42 @@ test('a clean preview (validation: null, auto_objects: null) renders both ends',
   await expect(page.getByText('This workspace failed to render')).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
+
+// The same trap on the same page: "Find on device" reads `found.length` and
+// `unresolved.length`, and the server sent both as null for a failed probe and
+// for a device that holds nothing of the tunnel's. The row action is on the
+// desktop table only.
+for (const scenario of [
+  {
+    name: 'a clean device',
+    report: { tunnel_id: 7, end: 1, status: 'complete', found: null, unresolved: null, captures: {}, note: 'it may already be clean' },
+    toast: 'The device reports no object for fwm-e2e',
+  },
+  {
+    name: 'a failed probe',
+    report: { tunnel_id: 7, end: 1, status: 'failed', found: null, unresolved: null, captures: {}, note: 'the device is unreachable' },
+    toast: 'The device could not be searched for fwm-e2e',
+  },
+]) {
+  test(`Find on device with ${scenario.name} (found: null) does not crash`, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'the row action is on the desktop table');
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+
+    await installApiMocks(page, [
+      { match: (url) => url.pathname === '/admin/api/devices', body: DEVICES },
+      {
+        match: (url) => url.pathname === '/admin/api/ipsec/tunnels',
+        method: 'GET',
+        body: [{ id: 7, name: 'fwm-e2e', status: 'up', a_device_id: 1, b_device_id: 2, a_vendor: 'fortigate', b_vendor: 'opnsense' }],
+      },
+      { match: (url) => url.pathname === '/admin/api/ipsec/tunnels/7/discover', method: 'GET', body: scenario.report },
+    ]);
+
+    await page.goto('/admin/v2/topology?tab=ipsec');
+    await page.getByRole('button', { name: 'Find on device' }).click();
+    await expect(page.getByText(scenario.toast)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('This workspace failed to render')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+}
