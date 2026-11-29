@@ -263,7 +263,10 @@ export function TrapsWorkspace() {
           <FilterSearch
             type="search"
             value={searchQuery}
-            onChange={setSearchQuery}
+            onChange={(next) => {
+              setSearchQuery(next);
+              setPage(0);
+            }}
             placeholder="Search this page by OID, type or message..."
             ariaLabel="Search the loaded traps by OID, type or message"
             mono

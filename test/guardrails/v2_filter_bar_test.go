@@ -28,3 +28,32 @@ func TestV2TheFilterSelectIsContentSized(t *testing.T) {
 		t.Error("FilterSelect must cap its width: one long device name otherwise pushes the rest of the bar onto another line")
 	}
 }
+
+// TestV2TheEventFilterBarHasNoFullWidthSelect pins the shared bar itself.
+//
+// Events, Syslog and Traps all render through it, so one form-sized Select
+// here puts a full line into three pages at once.
+func TestV2TheEventFilterBarHasNoFullWidthSelect(t *testing.T) {
+	src := stripComments(readV2(t, "components/events/event-filter-bar.tsx"))
+	if regexp.MustCompile(`<Select[\s/>]`).MatchString(src) {
+		t.Error("event-filter-bar.tsx renders the form-sized <Select>: a filter bar uses <FilterSelect>, which is not full width")
+	}
+	if !regexp.MustCompile(`<FilterSelect[\s/>]`).MatchString(src) {
+		t.Error("event-filter-bar.tsx no longer uses <FilterSelect>")
+	}
+}
+
+// TestV2ThePageFilterBarsUseTheFilterSelect covers the bars that are written
+// in the page itself rather than through the shared event bar.
+func TestV2ThePageFilterBarsUseTheFilterSelect(t *testing.T) {
+	for _, rel := range []string{
+		"pages/AlertsWorkspace.tsx",
+		"pages/ThreatIntelWorkspace.tsx",
+		"pages/SystemWorkspace.tsx",
+	} {
+		src := stripComments(readV2(t, rel))
+		if !regexp.MustCompile(`<FilterSelect[\s/>]`).MatchString(src) {
+			t.Errorf("%s has a filter row with no <FilterSelect>: the form-sized <Select> is full width and takes a whole line of a wrapping row", rel)
+		}
+	}
+}

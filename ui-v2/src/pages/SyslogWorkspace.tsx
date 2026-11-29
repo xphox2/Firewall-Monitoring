@@ -283,6 +283,9 @@ export function SyslogWorkspace() {
         onClear={() => {
           setSeverityFilter('');
           setSearchQuery('');
+          // Now, not after the debounce: otherwise the cleared page first
+          // runs the old full-text scan again.
+          setDebouncedSearch('');
           setPage(0);
         }}
         // The typed text, not the debounced one: Clear appears as the
@@ -293,7 +296,10 @@ export function SyslogWorkspace() {
           <FilterSearch
             type="search"
             value={searchQuery}
-            onChange={setSearchQuery}
+            onChange={(next) => {
+              setSearchQuery(next);
+              setPage(0);
+            }}
             placeholder="Full-text search raw syslog messages..."
             ariaLabel="Full-text search raw syslog messages"
             mono

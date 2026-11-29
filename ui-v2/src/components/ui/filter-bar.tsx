@@ -36,7 +36,10 @@ export interface FilterSearchProps {
   type?: 'text' | 'search';
 }
 
-/** The free-text box: it takes whatever width the row has left. */
+/**
+ * The free-text box: it grows into the row's spare width, up to a cap, so it
+ * does not end up wider than all the other filters together.
+ */
 export function FilterSearch({
   value,
   onChange,
@@ -46,7 +49,7 @@ export function FilterSearch({
   type = 'text',
 }: FilterSearchProps) {
   return (
-    <div className="relative min-w-[200px] flex-1">
+    <div className="relative min-w-[200px] max-w-[360px] flex-1">
       <Search
         className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-faint"
         aria-hidden="true"

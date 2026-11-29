@@ -151,7 +151,7 @@ V2:
   reclassification status, detections detail drawer, conversations default view, samples pagination,
   and 7 CSV columns).
 - **v0.11.466** — Filter bars on Events, Syslog, Alerts, Traps and Threat Intel are compact wrapping
-  rows again (they had one dropdown per line), ordered as in the classic console.
+  rows again (they had one dropdown per line).
 
 ## Remaining gaps
 

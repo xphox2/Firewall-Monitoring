@@ -474,6 +474,9 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
         onClear={() => {
           setActionFilter('');
           setSearchQuery('');
+          // Now, not after the debounce: otherwise the cleared page first
+          // asks for the old source address again.
+          setDebouncedSearch('');
           setPage(0);
         }}
         withSite
