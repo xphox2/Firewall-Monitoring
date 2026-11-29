@@ -132,6 +132,12 @@ export interface PreviewResponse {
   provisional: boolean;
 }
 
+/** The preview as the server may send it: an older server sends an empty list as null. */
+export type PreviewResponseWire = Omit<PreviewResponse, 'ends' | 'validation'> & {
+  ends?: Array<Omit<EndPreview, 'auto_objects'> & { auto_objects?: string[] | null }> | null;
+  validation?: Finding[] | null;
+};
+
 /**
  * Fill the preview's lists with [] where the server sent null or nothing.
  *
@@ -140,11 +146,6 @@ export interface PreviewResponse {
  * reads took the whole workspace down. The server now always sends arrays;
  * this keeps an older server (or the next nil slice) from doing it again.
  */
-export type PreviewResponseWire = Omit<PreviewResponse, 'ends' | 'validation'> & {
-  ends?: Array<Omit<EndPreview, 'auto_objects'> & { auto_objects?: string[] | null }> | null;
-  validation?: Finding[] | null;
-};
-
 export function normalisePreview(res: PreviewResponseWire): PreviewResponse {
   return {
     ...res,

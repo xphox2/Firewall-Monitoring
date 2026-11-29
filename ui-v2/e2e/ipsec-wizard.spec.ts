@@ -69,8 +69,7 @@ test('a clean preview (validation: null, auto_objects: null) renders both ends',
 
 // The same trap on the same page: "Find on device" reads `found.length` and
 // `unresolved.length`, and the server sent both as null for a failed probe and
-// for a device that holds nothing of the tunnel's. The row action is on the
-// desktop table only.
+// for a device that holds nothing of the tunnel's.
 for (const scenario of [
   {
     name: 'a clean device',
@@ -83,8 +82,7 @@ for (const scenario of [
     toast: 'The device could not be searched for fwm-e2e',
   },
 ]) {
-  test(`Find on device with ${scenario.name} (found: null) does not crash`, async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'desktop', 'the row action is on the desktop table');
+  test(`Find on device with ${scenario.name} (found: null) does not crash`, async ({ page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
 

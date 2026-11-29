@@ -13,9 +13,8 @@ All notable changes to this project are documented in this file.
   findings at all. Only a design with warnings but nothing blocking previewed.
   The classic console was not affected.
 - "Find on device" on a deployed tunnel crashed the same workspace in the same
-  way when the device held nothing of the tunnel's, when the probe failed, or
-  when no probe had been run: the discovery report sent `found` and
-  `unresolved` as `null`.
+  way when the device held nothing of the tunnel's or when the probe failed:
+  the discovery report sent `found` and `unresolved` as `null`.
 - `POST /admin/api/ipsec/preview`, `GET /admin/api/ipsec/tunnels/:id/preview`
   and `GET /admin/api/ipsec/tunnels/:id/discover` now always send those lists
   (and each preview end's `auto_objects`) as arrays. The v2 console also treats
@@ -24,9 +23,9 @@ All notable changes to this project are documented in this file.
 - Tests: the Go tests read the raw JSON (decoding into a Go value hides the
   difference between `null` and `[]`) for both preview endpoints and for the
   "none", "failed" and clean discovery reports. A new Playwright spec,
-  `ui-v2/e2e/ipsec-wizard.spec.ts`, previews against both `null` shapes on
-  desktop, tablet and mobile, and runs "Find on device" against a clean device
-  and a failed probe. Each fails without the fix.
+  `ui-v2/e2e/ipsec-wizard.spec.ts`, previews against both `null` shapes and
+  runs "Find on device" against a clean device and a failed probe, on desktop,
+  tablet and mobile. Each fails without the fix.
 
 ## [0.11.466] - 2026-11-28
 
