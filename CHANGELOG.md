@@ -84,8 +84,8 @@ All notable changes to this project are documented in this file.
 - A preflight whose start time lies in the future no longer passes the 1-hour
   freshness check.
 - A port field that is not 1-65535 (FortiOS allows nothing else) names the
-  value it got and says to check the device, instead of suggesting a port
-  change.
+  value it got and says to check the device first, before the general
+  remedies.
 - A preflight is tied to the collector that ran it and to a fingerprint of the
   device's API token (never the token itself). Moving the device to another
   collector, or changing its token (which can point at another VDOM), means

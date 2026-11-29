@@ -140,8 +140,9 @@ func unparseable(what string) *readFail {
 
 // badPort explains a port field that did not read as 1..65535. FortiOS only
 // accepts 1-65535 for both fields, so a 0, null or out-of-range value is a
-// read problem, not a device setting — the fix is to look at the device, never
-// to change the port on its account.
+// read problem, not a device setting. Its fix leads with checking the device;
+// Guards still appends the general remedies (which include moving a port),
+// since those make the lockout impossible whatever the read returned.
 func badPort(what string, raw json.RawMessage) *readFail {
 	v := strings.TrimSpace(string(raw))
 	if v == "" {
