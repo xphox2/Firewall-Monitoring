@@ -9,6 +9,7 @@ import {
   checkMark,
   collisionVerdict,
   initialRun,
+  isGuardCheck,
   normaliseDeployFrame,
   normalisePreflight,
   preflightOutcome,
@@ -28,11 +29,13 @@ import {
   type DeployFrameWire,
   type EndView,
   type IpsecOp,
+  type ManualCleanup,
   type PreflightEnd,
   type PreflightResult,
   type PreflightResultWire,
   type RunState,
   type Tone,
+  type DeployBlocker,
 } from '@/lib/ipsec-ops';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -68,6 +71,10 @@ export interface IpsecOperationPanelProps {
   polling: boolean;
   /** The POST's error, when it failed. */
   startError?: string;
+  /** A refused deploy's structured blockers (HTTP 409), when there are any. */
+  startBlockers?: DeployBlocker[];
+  /** Start a preflight for this tunnel (offered when a blocker asks for one). */
+  onPreflight?: () => void;
   onClose: () => void;
   /** The operator confirmed an inline rollback. */
   onRollback: () => void;
@@ -304,6 +311,76 @@ function DeployEndCard({
   );
 }
 
+/**
+ * The hand-cleanup CLI for a rollback that reached an end's API on no step
+ * (a FortiGate whose IPsec gateway interface carries its management address
+ * loses HTTPS to IKE-over-TCP; SSH still works). Pasted CLI has no ownership
+ * check, so the server splits the keys: `cli` holds only objects this deploy
+ * created; `verify_first` must be confirmed by comment before deleting.
+ */
+function ManualCleanupView({
+  items,
+  deviceName,
+}: {
+  items: ManualCleanup[];
+  deviceName: (id: number) => string | undefined;
+}) {
+  const { toast } = useToast();
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ title: 'CLI copied', variant: 'success' });
+    } catch {
+      toast({ title: 'Copy failed — select the text instead', variant: 'warning' });
+    }
+  };
+  return (
+    <div className="space-y-3 rounded-md border border-sig-warn/40 bg-sig-warn/10 p-2.5" data-testid="ipsec-op-manual-cleanup">
+      <div className="text-xs font-semibold text-sig-warn-text">
+        Clean up by hand — the device API could not be reached
+      </div>
+      {items.map((m) => (
+        <div key={m.end} className="space-y-1.5 text-xs">
+          <div className="font-semibold text-text">
+            End {m.end === 0 ? 'A' : 'B'} ({m.device_name || deviceName(m.device_id) || `device ${m.device_id}`})
+            {m.cause ? <span className="font-normal text-text-dim"> — {m.cause}</span> : null}
+          </div>
+          <div className="break-words text-text-dim">
+            Over SSH, delete in this order (FortiOS refuses a phase1 that is still referenced). Before
+            deleting, confirm each object's comment is <code className="font-mono">{m.owner_tag}</code>{' '}
+            (e.g. <code className="font-mono">show firewall policy &lt;id&gt;</code>). On a multi-VDOM box, run{' '}
+            <code className="font-mono">config vdom</code> / <code className="font-mono">edit &lt;vdom&gt;</code> first.
+            If a delete still says the object is in use,{' '}
+            <code className="font-mono">diagnose sys cmdb refcnt show system.interface.name {m.owner_tag}</code> lists
+            what references it. Then Retry rollback: objects already gone count as removed.
+          </div>
+          {m.cli ? (
+            <>
+              <pre className="overflow-auto whitespace-pre rounded-md bg-bg-panel p-2.5 font-mono text-[11px] text-text select-text">
+                {m.cli}
+              </pre>
+              <Button variant="secondary" size="sm" onClick={() => void copy(m.cli)}>
+                Copy CLI
+              </Button>
+            </>
+          ) : null}
+          {m.verify_first ? (
+            <>
+              <div className="break-words text-sig-warn-text">
+                Delete these only if <code className="font-mono">show</code> reports comment{' '}
+                <code className="font-mono">{m.owner_tag}</code> — this deploy may not have created them:
+              </div>
+              <pre className="overflow-auto whitespace-pre rounded-md bg-bg-panel p-2.5 font-mono text-[11px] text-text select-text">
+                {m.verify_first}
+              </pre>
+            </>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function PreflightEndCard({
   end,
   exhausted,
@@ -314,6 +391,30 @@ function PreflightEndCard({
   deviceName: (id: number) => string | undefined;
 }) {
   const r = end.report;
+  // Blockers render whether or not the report parsed: a failed, expired or
+  // truncated preflight has no report yet still carries the "run preflight"
+  // blocker the banner above announces.
+  const blockersEl: ReactNode =
+    end.blockers.length > 0 ? (
+      <div
+        className="rounded-md border border-sig-crit/40 bg-sig-crit/10 p-2.5"
+        data-testid={`ipsec-op-blockers-${end.end}`}
+      >
+        <div className="text-xs font-semibold text-sig-crit-text">
+          Blocks deploy · {end.blockers.length} item{end.blockers.length === 1 ? '' : 's'} — Deploy
+          is refused until this is resolved
+        </div>
+        <ul className="mt-1.5 space-y-1.5">
+          {end.blockers.map((b, i) => (
+            <li key={i} className="text-xs">
+              <div className="font-semibold text-text">{b.title || b.code}</div>
+              {b.detail ? <div className="break-words text-text-dim">{b.detail}</div> : null}
+              {b.remedy ? <div className="break-words text-text-faint">{b.remedy}</div> : null}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
   let body: ReactNode;
   if (!r) {
     // A terminal end with no parseable report must never spin: show what the
@@ -345,6 +446,14 @@ function PreflightEndCard({
     } else {
       body = <Waiting text="Waiting for the collector to run this check…" />;
     }
+    if (blockersEl) {
+      body = (
+        <div className="space-y-1.5">
+          {body}
+          {blockersEl}
+        </div>
+      );
+    }
   } else {
     const verdict = collisionVerdict(r);
     body = (
@@ -356,6 +465,7 @@ function PreflightEndCard({
           {verdict === 'not-run' ? <Badge tone="warn">collision check not run</Badge> : null}
           {verdict === 'inconclusive' ? <Badge tone="warn">collision check inconclusive</Badge> : null}
           {verdict === 'clear' ? <Badge tone="ok">no collision</Badge> : null}
+          {end.blockers.length > 0 ? <Badge tone="crit">blocks deploy</Badge> : null}
           {end.advisories.length > 0 ? (
             <Badge tone="warn">
               {end.advisories.length} advisor{end.advisories.length === 1 ? 'y' : 'ies'}
@@ -366,14 +476,23 @@ function PreflightEndCard({
         {r.error ? <div className="break-words text-xs text-sig-crit-text">{r.error}</div> : null}
         {r.checks.length > 0 ? (
           <ul className="space-y-0.5">
-            {r.checks.map((c, i) => (
-              <li key={i} className="break-all font-mono text-[11px] text-text-dim">
-                {checkMark(c)} {c.check} (HTTP {c.status_code ?? 0})
-                {c.note ? ` — ${c.note}` : ''}
-              </li>
-            ))}
+            {r.checks.map((c, i) =>
+              isGuardCheck(c.check) ? (
+                // A guard read's verdict is the blocker/advisory below; its
+                // collector note ("advisory read … check skipped") is not.
+                <li key={i} className="break-all font-mono text-[11px] text-text-faint">
+                  · {c.check} — port-ownership read (HTTP {c.status_code ?? 0})
+                </li>
+              ) : (
+                <li key={i} className="break-all font-mono text-[11px] text-text-dim">
+                  {checkMark(c)} {c.check} (HTTP {c.status_code ?? 0})
+                  {c.note ? ` — ${c.note}` : ''}
+                </li>
+              ),
+            )}
           </ul>
         ) : null}
+        {blockersEl}
         {end.advisories.length > 0 ? (
           <div className="rounded-md border border-sig-warn/40 bg-sig-warn/10 p-2.5">
             <div className="text-xs font-semibold text-sig-warn-text">
@@ -415,6 +534,8 @@ export function IpsecOperationPanel({
   startedHere,
   polling,
   startError,
+  startBlockers = [],
+  onPreflight,
   onClose,
   onRollback,
   onReset,
@@ -537,7 +658,29 @@ export function IpsecOperationPanel({
         <div className="text-sm font-semibold text-sig-crit-text">
           The {op === 'preflight' ? 'preflight' : op} could not be started
         </div>
-        <div className="mt-1 break-words text-xs text-text">{startError}</div>
+        {startBlockers.length > 0 ? (
+          <ul className="mt-1.5 space-y-1.5" data-testid="ipsec-op-refused-blockers">
+            {startBlockers.map((b, i) => (
+              <li key={i} className="text-xs">
+                <div className="font-semibold text-text">
+                  End {b.end === 0 ? 'A' : 'B'}
+                  {b.device_name ? ` (${b.device_name})` : ''}: {b.title || b.code}
+                </div>
+                {b.detail ? <div className="break-words text-text-dim">{b.detail}</div> : null}
+                {b.remedy ? <div className="break-words text-text-faint">{b.remedy}</div> : null}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="mt-1 break-words text-xs text-text">{startError}</div>
+        )}
+        {onPreflight && canAct && startBlockers.some((b) => b.code === 'preflight_required') ? (
+          <div className="mt-2">
+            <Button size="sm" onClick={onPreflight}>
+              Run preflight
+            </Button>
+          </div>
+        ) : null}
       </div>
     );
   } else if (!polling) {
@@ -660,6 +803,9 @@ export function IpsecOperationPanel({
             </Button>
           ) : null}
         </div>
+        {run.manualCleanup.length > 0 ? (
+          <ManualCleanupView items={run.manualCleanup} deviceName={deviceName} />
+        ) : null}
       </div>
     );
   }

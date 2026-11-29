@@ -1,0 +1,30 @@
+{
+  "http_method":"GET",
+  "results":{
+    "port1":{
+      "id":"port1",
+      "name":"port1",
+      "alias":"",
+      "mac":"00:09:0f:09:00:00",
+      "ip":"10.0.5.254",
+      "mask":24,
+      "link":true,
+      "speed":10000.000000,
+      "duplex":1,
+      "tx_packets":0,
+      "rx_packets":0,
+      "tx_bytes":0,
+      "rx_bytes":0,
+      "tx_errors":0,
+      "rx_errors":0
+    }
+  },
+  "vdom":"root",
+  "path":"system",
+  "name":"interface",
+  "action":"",
+  "status":"success",
+  "serial":"FGVMSYNTHETIC254",
+  "version":"v7.6.8",
+  "build":3744
+}

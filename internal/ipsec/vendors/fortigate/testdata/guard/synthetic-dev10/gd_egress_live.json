@@ -1,0 +1,24 @@
+{
+  "http_method":"GET",
+  "results":{
+    "port3":{
+      "id":"port3",
+      "name":"port3",
+      "alias":"",
+      "mac":"00:09:0f:09:00:02",
+      "ip":"203.0.113.155",
+      "mask":29,
+      "link":true,
+      "speed":10000.000000,
+      "duplex":1
+    }
+  },
+  "vdom":"root",
+  "path":"system",
+  "name":"interface",
+  "action":"",
+  "status":"success",
+  "serial":"FGVMSYNTHETIC010",
+  "version":"v7.6.8",
+  "build":3744
+}

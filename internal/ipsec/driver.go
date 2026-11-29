@@ -359,6 +359,103 @@ type Advisory struct {
 	Subject string `json:"subject,omitempty"` // the object/prefix concerned
 }
 
+// Guarder is implemented by the vendors whose deploy can lock the collector
+// out of the device's own management API.
+//
+// WHY: on FortiOS 7.6.1+ `ike-tcp-port` defaults to 443, and TCP 443 arriving
+// at an interface that is an IPsec local gateway is handed to the IKE daemon,
+// not the HTTPS admin. A phase1 on the interface that carries the management
+// address therefore kills the REST API the moment it is written — and with it
+// the rollback, which needs that same API (fwm-t13/fwm-t14, 2026-11-29). The
+// deploy cannot detect it afterwards (its verify GETs still pass); it has to be
+// refused BEFORE the write.
+//
+// It is a separate interface — not AdvisoryProbe — so "an advisory can never
+// block a deploy" stays structural: GuardProbe's steps ride the preflight
+// command beside the advisory reads, are never ExpectAbsent and never reach
+// the collector's collision precheck, and only Guards' Blockers can refuse a
+// deploy (DeployIPSecTunnel evaluates them server-side).
+type Guarder interface {
+	// GuardProbe returns READ-ONLY ReturnBody GETs whose results feed Guards.
+	// Their Check names must be unique and disjoint from PreflightProbe's.
+	GuardProbe(v RenderView) []PreflightStep
+	// Guards evaluates the GuardProbe reads against the CURRENT intent. It must
+	// fail closed: a read it cannot use yields a Blocker unless the lockout is
+	// excluded by another read.
+	Guards(v RenderView, in GuardInput) GuardResult
+}
+
+// GuardInput is what Guards decides from.
+type GuardInput struct {
+	// Reads holds each GuardProbe step's outcome keyed by its Check. A step
+	// with no row in the collector report is absent from the map.
+	Reads map[string]GuardRead
+	// Mgmt is the address and port the collector dials for this device.
+	Mgmt MgmtAccess
+	// OSVersion is the firmware version the preflight auth step reported
+	// (e.g. "v7.6.8"); empty when unknown.
+	OSVersion string
+	// OldCollector is true when the report carries no body on ANY ReturnBody
+	// row while at least one of them answered 2xx — a collector that predates
+	// ReturnBody (1.3.29) and echoes nothing.
+	OldCollector bool
+}
+
+// GuardRead is one GuardProbe step's outcome as the collector reported it.
+type GuardRead struct {
+	StatusCode int
+	Body       string
+	Note       string
+}
+
+// MgmtAccess is the host and port the collector uses to reach the device API.
+type MgmtAccess struct {
+	Host string
+	Port int
+}
+
+// Blocker codes. A blocker refuses a deploy (HTTP 409).
+const (
+	// BlockerIKETCPLockout: the deploy WOULD lock the API out.
+	BlockerIKETCPLockout = "ike_tcp_lockout"
+	// BlockerLockoutUndecidable: the reads cannot rule the lockout out.
+	BlockerLockoutUndecidable = "lockout_undecidable"
+	// BlockerPreflightRequired: no usable, fresh preflight for this end.
+	BlockerPreflightRequired = "preflight_required"
+)
+
+// Blocker is a BLOCKING pre-deploy finding. Same shape as Advisory plus a
+// machine-readable Code the UIs act on (e.g. offering "Run preflight").
+type Blocker struct {
+	Code    string `json:"code"`
+	Check   string `json:"check,omitempty"`
+	Title   string `json:"title"`
+	Detail  string `json:"detail,omitempty"`
+	Remedy  string `json:"remedy,omitempty"`
+	Subject string `json:"subject,omitempty"`
+}
+
+// GuardResult is what Guards returns: blockers refuse the deploy; advisories
+// are shown beside the preflight's other advisories and never block.
+type GuardResult struct {
+	Blockers   []Blocker
+	Advisories []Advisory
+}
+
+// ManualCleanup is implemented by the vendors that can render a stored remove
+// snapshot as device CLI, for the operator to paste when the API is
+// unreachable (the IKE-TCP lockout above leaves SSH working).
+type ManualCleanup interface {
+	// RemoveCLI renders steps (the deploy's stored remove snapshot) as CLI.
+	// confirmed holds only objects this deploy created and prechecked absent;
+	// verifyFirst holds every other key the remove sweeps, which the operator
+	// must confirm belongs to this tunnel before deleting.
+	RemoveCLI(v RenderView, steps []ApplyStep) (confirmed, verifyFirst string)
+	// RemoveCLIAll renders every step as verify-first (an apply whose outcome
+	// is partial or unknown cannot vouch for any key).
+	RemoveCLIAll(steps []ApplyStep) string
+}
+
 var (
 	registryMu sync.RWMutex
 	registry   = map[string]VendorDriver{}

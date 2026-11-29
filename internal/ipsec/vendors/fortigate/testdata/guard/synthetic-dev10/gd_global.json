@@ -1,0 +1,14 @@
+{
+  "http_method":"GET",
+  "results":{
+    "admin-sport":443
+  },
+  "vdom":"root",
+  "path":"system",
+  "name":"global",
+  "status":"success",
+  "http_status":200,
+  "serial":"FGVMSYNTHETIC010",
+  "version":"v7.6.8",
+  "build":3744
+}

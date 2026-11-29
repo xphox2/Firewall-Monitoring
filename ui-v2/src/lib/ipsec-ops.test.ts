@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  deployRefusalBlockers,
   applyFailureText,
   applyPhase,
   canDeploy,
@@ -10,6 +11,7 @@ import {
   collisionVerdict,
   deployTerminal,
   initialRun,
+  isGuardCheck,
   matchRun,
   normaliseDeployFrame,
   normalisePreflight,
@@ -85,19 +87,24 @@ describe('normalisers', () => {
       ends: [{ end: 0, device_id: 1, status: 'succeeded', report: { ...GOOD_APPLY, steps: null, collisions: null } }],
       apply_ends: null,
       rollback_ends: null,
+      manual_cleanup: null,
     });
     expect(f.collisions).toEqual([]);
     expect(f.applyEnds).toEqual([]);
     expect(f.rollbackEnds).toEqual([]);
+    expect(f.manualCleanup).toEqual([]);
     expect(f.ends[0].report?.steps).toEqual([]);
     expect(f.ends[0].report?.collisions).toEqual([]);
     const empty = normaliseDeployFrame(null);
     expect(empty.ends).toEqual([]);
     const pf = normalisePreflight({
-      ends: [{ end: 0, device_id: 1, status: 'succeeded', report: { reachable: true, auth_ok: true, checks: null }, advisories: null }],
+      ends: [
+        { end: 0, device_id: 1, status: 'succeeded', report: { reachable: true, auth_ok: true, checks: null }, advisories: null, blockers: null },
+      ],
     });
     expect(pf.ends[0].report?.checks).toEqual([]);
     expect(pf.ends[0].advisories).toEqual([]);
+    expect(pf.ends[0].blockers).toEqual([]);
     expect(normalisePreflight({ ends: null }).ends).toEqual([]);
   });
 
@@ -568,7 +575,9 @@ describe('golden frames', () => {
     expect(preflightTerminal(pf)).toBe(false);
     const a = pf.ends.find((e) => e.end === 0)!;
     expect(a.status).toBe('succeeded');
-    expect(a.report?.checks.map(checkMark)).toEqual(['✓', '✓', '✗']);
+    expect(a.report?.checks.filter((c) => !isGuardCheck(c.check)).map(checkMark)).toEqual(['✓', '✓', '✗']);
+    expect(a.report?.checks.some((c) => isGuardCheck(c.check))).toBe(true);
+    expect(a.blockers).toEqual([]);
     expect(collisionVerdict(a.report!)).toBe('clear');
     const b = pf.ends.find((e) => e.end === 1)!;
     expect(b.report).toBeNull();
@@ -579,5 +588,77 @@ describe('golden frames', () => {
     });
     expect(preflightTerminal(done)).toBe(true);
     expect(preflightOutcome(done).title).toMatch(/with problems/);
+  });
+
+  it('a rollback that reached an end on no step carries that end\'s cleanup CLI', () => {
+    const run = fold('rollback', false, [golden.rollback_failed_unreachable]);
+    expect(run.status).toBe('rollback_failed');
+    expect(run.manualCleanup).toHaveLength(1);
+    const m = run.manualCleanup[0];
+    expect(m.end).toBe(0);
+    expect(m.cause).toBe('connection reset by peer');
+    // FortiOS order: policies before the phase1 that they reference.
+    expect(m.cli.indexOf('config firewall policy')).toBeLessThan(m.cli.indexOf('config vpn ipsec phase1-interface'));
+    expect(m.verify_first).toBe('');
+  });
+});
+
+describe('IKE-TCP lockout guard', () => {
+  const end = (over: Record<string, unknown>) => ({
+    end: 0,
+    device_id: 1,
+    status: 'succeeded',
+    report: {
+      reachable: true,
+      auth_ok: true,
+      checks: [
+        { check: 'auth', status_code: 200, ok: true },
+        // A guard read that failed is not itself a problem: the blockers say.
+        { check: 'gd_global', status_code: 403, ok: false, note: 'advisory read returned HTTP 403 — check skipped' },
+      ],
+    },
+    advisories: [],
+    blockers: [],
+    ...over,
+  });
+
+  it('a blocker turns the preflight verdict critical', () => {
+    const pf = normalisePreflight({
+      ends: [
+        end({ blockers: [{ code: 'ike_tcp_lockout', title: 'Deploying would lock Firewall-Mon out' }] }),
+        end({ end: 1 }),
+      ],
+    });
+    expect(preflightOutcome(pf)).toEqual({ tone: 'crit', title: 'Preflight found a blocker — Deploy will be refused' });
+  });
+
+  it('a failed guard read alone does not mark the preflight as having problems', () => {
+    const pf = normalisePreflight({ ends: [end({}), end({ end: 1 })] });
+    expect(preflightOutcome(pf).tone).toBe('ok');
+  });
+
+  it('only gd_* checks are guard reads', () => {
+    expect(isGuardCheck('gd_settings')).toBe(true);
+    expect(isGuardCheck('route_table')).toBe(false);
+    expect(isGuardCheck(undefined)).toBe(false);
+  });
+
+  it('a preflight still running has no blockers to show', () => {
+    const pf = normalisePreflight({ ends: [{ end: 0, device_id: 1, status: 'pending', report: null, advisories: null, blockers: [] }] });
+    expect(pf.ends[0].blockers).toEqual([]);
+    expect(preflightTerminal(pf)).toBe(false);
+  });
+});
+
+describe('deployRefusalBlockers', () => {
+  it('reads the 409 body blockers kept on ApiError.details', () => {
+    const err = { status: 409, details: { success: false, error: 'refused', data: { blockers: [{ end: 0, code: 'preflight_required', title: 'Run preflight' }] } } };
+    expect(deployRefusalBlockers(err)).toEqual([{ end: 0, code: 'preflight_required', title: 'Run preflight' }]);
+  });
+  it('yields [] for another status, no body, or a null list', () => {
+    expect(deployRefusalBlockers({ status: 500, details: { data: { blockers: [{ end: 0, code: 'x' }] } } })).toEqual([]);
+    expect(deployRefusalBlockers({ status: 409 })).toEqual([]);
+    expect(deployRefusalBlockers({ status: 409, details: { data: { blockers: null } } })).toEqual([]);
+    expect(deployRefusalBlockers(null)).toEqual([]);
   });
 });

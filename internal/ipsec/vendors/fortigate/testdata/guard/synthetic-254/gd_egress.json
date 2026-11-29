@@ -1,0 +1,25 @@
+{
+  "http_method":"GET",
+  "results":[
+    {
+      "name":"port1",
+      "q_origin_key":"port1",
+      "type":"physical",
+      "mode":"static",
+      "ip":"10.0.5.254 255.255.255.0",
+      "secondaryip":[],
+      "vrrp":[],
+      "management-ip":"0.0.0.0 0.0.0.0",
+      "allowaccess":"ping https ssh http fgfm"
+    }
+  ],
+  "vdom":"root",
+  "path":"system",
+  "name":"interface",
+  "mkey":"port1",
+  "status":"success",
+  "http_status":200,
+  "serial":"FGVMSYNTHETIC254",
+  "version":"v7.6.8",
+  "build":3744
+}

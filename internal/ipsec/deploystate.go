@@ -94,10 +94,25 @@ type PreflightState struct {
 }
 
 // PreflightEndState records one end's preflight command for the latest run.
+//
+// Host and Port are the address the preflight probed. The deploy's IKE-TCP
+// lockout guard judges the preflight's device reads against the device's
+// CURRENT address, so a device whose address or API port was edited after the
+// preflight must not be judged by the old box's reads: a mismatch — and a
+// record from before these fields existed — means "run preflight again".
+//
+// ProbeID and TokenFP bind the same way: a different collector may reach the
+// box over a different path, and a different API token may be scoped to a
+// different VDOM (the guard reads carry no ?vdom=, so they hit the token's
+// VDOM). TokenFP is a short one-way fingerprint, never the token itself.
 type PreflightEndState struct {
 	End       int    `json:"end"`
 	DeviceID  uint   `json:"device_id"`
 	CommandID string `json:"command_id"`
+	Host      string `json:"host,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	ProbeID   uint   `json:"probe_id,omitempty"`
+	TokenFP   string `json:"token_fp,omitempty"`
 }
 
 // RollbackEndState records ONE end's rollback outcome.

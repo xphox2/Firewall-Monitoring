@@ -39,8 +39,10 @@ import {
   canDeploy,
   canRecheck,
   canViewProgress,
+  deployRefusalBlockers,
   matchRun,
   viewProgressOp,
+  type DeployBlocker,
   type IpsecOp,
 } from '@/lib/ipsec-ops';
 import {
@@ -816,6 +818,7 @@ interface IpsecOpPanelState {
   startedHere: boolean;
   polling: boolean;
   startError?: string;
+  startBlockers?: DeployBlocker[];
 }
 
 // IPSEC_DELETABLE mirrors the legacy console's delete rule (admin-ipsec.js
@@ -959,7 +962,9 @@ function IpsecTunnelsSubTab() {
       queryClient.invalidateQueries({ queryKey: ['ipsec-tunnels'] });
     },
     onError: (err: Error, vars) => {
-      setOpPanel((p) => matchRun(p, vars.runId, (cur) => ({ ...cur, startError: err.message })));
+      setOpPanel((p) =>
+        matchRun(p, vars.runId, (cur) => ({ ...cur, startError: err.message, startBlockers: deployRefusalBlockers(err) })),
+      );
       // The panel shows the error itself; a toast is only needed when the
       // operator already closed it.
       if (visibleRun.current !== vars.runId) {
@@ -1449,6 +1454,8 @@ function IpsecTunnelsSubTab() {
           startedHere={opPanel.startedHere}
           polling={opPanel.polling}
           startError={opPanel.startError}
+          startBlockers={opPanel.startBlockers}
+          onPreflight={() => openRun({ id: opPanel.tunnelId, name: opPanel.tunnelName }, 'preflight', true)}
           onClose={closeOpPanel}
           onRollback={() =>
             openRun({ id: opPanel.tunnelId, name: opPanel.tunnelName }, 'rollback', true)

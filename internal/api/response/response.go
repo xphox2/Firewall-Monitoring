@@ -34,6 +34,17 @@ func Error(err string) APIResponse {
 	}
 }
 
+// ErrorWithData wraps an error message plus a machine-readable payload as a
+// failed response — for a refusal the client must act on (e.g. the IPSec
+// deploy's blockers, whose codes decide whether to offer "Run preflight").
+func ErrorWithData(err string, data interface{}) APIResponse {
+	return APIResponse{
+		Success: false,
+		Error:   err,
+		Data:    data,
+	}
+}
+
 // Message wraps a human-readable note as a successful response with no payload.
 func Message(msg string) APIResponse {
 	return APIResponse{

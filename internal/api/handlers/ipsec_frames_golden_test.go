@@ -111,6 +111,13 @@ func TestIPSecFramesGolden(t *testing.T) {
 		record("operator_rolling_back", advRawPoll(t, h, id))
 	}
 
+	// rollback_failed_unreachable: end A's remove reached the API on no step
+	// (the fwm-t14 IKE-TCP lockout) — the frame carries its hand-cleanup CLI.
+	{
+		h, _, id := rollbackToFailed(t, fullApply, allUnreachableRemove("fwm-tN"))
+		record("rollback_failed_unreachable", advRawPoll(t, h, id))
+	}
+
 	// preflight_report: end A answered (one failed check), end B pending.
 	{
 		h, db, _, id, _ := advFixture(t)
@@ -132,7 +139,10 @@ func TestIPSecFramesGolden(t *testing.T) {
 			result := `{"vendor":"fortigate","end":0,"reachable":true,"auth_ok":true,"os_version":"v7.4.4","conflict":false,"indeterminate":false,"checks":[` +
 				`{"check":"auth","path":"/api/v2/monitor/system/status","status_code":200,"ok":true},` +
 				`{"check":"phase1","path":"/api/v2/cmdb/vpn.ipsec/phase1-interface/fwm-t` + strconv.Itoa(int(id)) + `","status_code":404,"ok":true,"present":false},` +
-				`{"check":"wan","path":"/api/v2/cmdb/system/interface/wan1","status_code":403,"ok":false,"note":"the API user cannot read interfaces"}]}`
+				`{"check":"wan","path":"/api/v2/cmdb/system/interface/wan1","status_code":403,"ok":false,"note":"the API user cannot read interfaces"},` +
+				// The IKE-TCP lockout guard's reads: ike-tcp-port 4500 rules the
+				// lockout out, so this end carries no blocker.
+				clearGuardChecks + `]}`
 			if err := db.Gorm().Model(&models.ProbeCommand{}).Where("command_id = ?", e.CommandID).
 				Updates(map[string]any{"status": "succeeded", "result": result}).Error; err != nil {
 				t.Fatalf("complete preflight: %v", err)

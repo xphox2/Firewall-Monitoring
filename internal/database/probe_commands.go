@@ -131,6 +131,15 @@ const (
 	// every other type.
 	probeCommandTelemetryResultMaxLen = 512 * 1024
 
+	// probeCommandPreflightResultMaxLen is the cap for ipsec_preflight. Besides
+	// the per-object checks, a preflight echoes up to SIX device bodies (the
+	// route-table advisory plus five IKE-TCP lockout guard reads), each up to
+	// the collector's 24 KiB echo cap and JSON-escaped (+20-25%) inside the
+	// report. A cut report is invalid JSON, which would hide the collision
+	// display and the advisories and turn every deploy into "run preflight"
+	// for good — so the cap clears that worst case with room to spare.
+	probeCommandPreflightResultMaxLen = 256 * 1024
+
 	// probeCommandClaimBatch caps how many commands one heartbeat response
 	// carries; the remainder rides the next heartbeat (60s later).
 	probeCommandClaimBatch = 20
@@ -295,8 +304,11 @@ const probeCommandTruncatedMarker = "\n[truncated: result exceeded the stored-re
 
 // probeCommandResultCap is the stored-result limit for a command type.
 func probeCommandResultCap(cmdType string) int {
-	if cmdType == ProbeCommandTypeIPSecTelemetry {
+	switch cmdType {
+	case ProbeCommandTypeIPSecTelemetry:
 		return probeCommandTelemetryResultMaxLen
+	case ProbeCommandTypeIPSecPreflight:
+		return probeCommandPreflightResultMaxLen
 	}
 	return probeCommandResultMaxLen
 }
