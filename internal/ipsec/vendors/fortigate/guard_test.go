@@ -439,12 +439,19 @@ func TestGuards_Golden(t *testing.T) {
 		want outcome
 		real bool
 	}{
+		// CLI-confirmed incident state (over SSH, 2026-11-29, before the
+		// remediation): FortiOS v7.6.8 build3744, ike-tcp-port 443,
+		// admin-sport 443, the management address on the egress port1, API on
+		// 443. Addresses are renumbered to a neutral range (public repo).
 		{"synthetic-254", self, ipsec.MgmtAccess{Host: "10.0.5.254", Port: 443}, lockout, false},
 		{"synthetic-dev10", 0, ipsec.MgmtAccess{Host: "10.0.25.5", Port: 443}, clearAdvisory, false},
-		// Real captures (the owner saves the five guard URLs per box). Adding
-		// the directory turns the case on.
-		{"fgt-254", self, ipsec.MgmtAccess{}, lockout, true},
-		{"fgt-dev10", 0, ipsec.MgmtAccess{}, clearAdvisory, true},
+		// Real captures (the owner saves the five guard URLs per box, plus
+		// mgmt.json). Adding the directory turns the case on. They are
+		// POST-REMEDIATION: both boxes moved admin-sport (and Firewall-Mon's API
+		// port) to 4433 while ike-tcp-port stays 443, so IKE no longer takes
+		// the API port and both are clear.
+		{"fgt-254", self, ipsec.MgmtAccess{}, clear, true},
+		{"fgt-dev10", 0, ipsec.MgmtAccess{}, clear, true},
 	}
 	g := fgDriver(t).(ipsec.Guarder)
 	for _, tc := range cases {
@@ -464,6 +471,21 @@ func TestGuards_Golden(t *testing.T) {
 				t.Fatalf("%s: outcome = %s, want %s (%+v)", tc.box, outcomeName[o], outcomeName[tc.want], got)
 			}
 		})
+	}
+}
+
+// The incident box after remediation: admin-sport and the API port moved to
+// 4433, ike-tcp-port still 443 — the same egress now clears.
+func TestGuards_PostRemediation_Clear(t *testing.T) {
+	in14, self := t14EndB()
+	in, ok := fixtureInput(t, "synthetic-254", ipsec.MgmtAccess{Host: "10.0.5.254", Port: 4433})
+	if !ok {
+		t.Fatal("synthetic-254 fixture missing")
+	}
+	in.Reads[gdGlobal] = ok200(globalBody("4433"))
+	got := fgDriver(t).(ipsec.Guarder).Guards(ipsec.ViewFor(in14, self), in)
+	if o := classify(got); o != clear {
+		t.Fatalf("outcome = %s, want clear (%+v)", outcomeName[o], got)
 	}
 }
 
