@@ -30,6 +30,7 @@ import { useToast } from '@/components/ui/toast';
 import { ColumnDef } from '@tanstack/react-table';
 import { Field } from '@/components/ui/field';
 import { Input, Select } from '@/components/ui/input';
+import { FilterButton, FilterSelect } from '@/components/ui/filter-bar';
 import { Button } from '@/components/ui/button';
 
 type SystemSubTab = 'users' | 'tokens' | 'display' | 'reports' | 'audit' | 'profile';
@@ -1492,40 +1493,33 @@ function EmailReportsSubTab() {
         size="2xl"
       >
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <Select
-            className="px-2.5 py-1"
+          <FilterSelect
             value={previewPeriod}
             onChange={(e) => setPreviewPeriod(e.target.value as 'daily' | 'weekly')}
             aria-label="Preview period"
           >
             <option value="daily">Daily</option>
             <option value="weekly">Weekly</option>
-          </Select>
-          <Select
-            className="px-2.5 py-1"
+          </FilterSelect>
+          <FilterSelect
             value={previewTheme}
             onChange={(e) => setPreviewTheme(e.target.value as 'dark' | 'light')}
             aria-label="Preview theme"
           >
             <option value="dark">Dark</option>
             <option value="light">Light</option>
-          </Select>
-          <Select
-            className="px-2.5 py-1"
+          </FilterSelect>
+          <FilterSelect
             value={previewLayout}
             onChange={(e) => setPreviewLayout(e.target.value as 'web' | 'email')}
             aria-label="Preview layout"
           >
             <option value="web">Web</option>
             <option value="email">Email</option>
-          </Select>
-          <button
-            type="button"
-            onClick={() => void loadPreview()}
-            className="rounded-md border border-border bg-bg-panel px-2.5 py-1 text-[11px] text-text-dim hover:text-text"
-          >
+          </FilterSelect>
+          <FilterButton onClick={() => void loadPreview()}>
             Re-render
-          </button>
+          </FilterButton>
         </div>
         <div className="rounded-lg border border-border overflow-hidden bg-white">
           <iframe

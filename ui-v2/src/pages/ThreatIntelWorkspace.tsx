@@ -28,6 +28,13 @@ import {
   type ThreatLookup,
 } from '@/lib/threat-intel';
 import { Select } from '@/components/ui/input';
+import {
+  FilterBar,
+  FilterButton,
+  FilterInput,
+  FilterSearch,
+  FilterSelect,
+} from '@/components/ui/filter-bar';
 import { Button } from '@/components/ui/button';
 
 type ThreatTab = 'lookup' | 'feeds' | 'storm';
@@ -725,52 +732,55 @@ function IndicatorsSection() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg-card p-2.5">
-        <Search className="ml-1 h-3.5 w-3.5 text-text-faint" />
-        <input
+      <FilterBar testId="threat-intel-filter-bar">
+        <FilterSearch
           type="search"
           value={filters.q}
-          onChange={(e) => {
-            setFilters((f) => ({ ...f, q: e.target.value }));
+          onChange={(next) => {
+            setFilters((f) => ({ ...f, q: next }));
             setPage(0);
           }}
           placeholder="Search indicator…"
-          className="min-w-[160px] flex-1 rounded border border-border bg-bg-panel px-2.5 py-1 font-mono text-xs text-text"
+          ariaLabel="Search indicators"
+          mono
         />
-        <input
+        <FilterInput
           type="text"
+          mono
           value={filters.source}
           onChange={(e) => {
             setFilters((f) => ({ ...f, source: e.target.value }));
             setPage(0);
           }}
           placeholder="source"
-          className="w-28 rounded border border-border bg-bg-panel px-2.5 py-1 font-mono text-xs text-text"
+          aria-label="Filter by source"
+          className="w-28"
         />
-        <input
+        <FilterInput
           type="text"
+          mono
           value={filters.category}
           onChange={(e) => {
             setFilters((f) => ({ ...f, category: e.target.value }));
             setPage(0);
           }}
           placeholder="category"
-          className="w-28 rounded border border-border bg-bg-panel px-2.5 py-1 font-mono text-xs text-text"
+          aria-label="Filter by category"
+          className="w-28"
         />
-        <Select className="px-2.5 py-1"
+        <FilterSelect
           value={filters.severity}
           onChange={(e) => {
             setFilters((f) => ({ ...f, severity: e.target.value }));
             setPage(0);
           }}
           aria-label="Filter by severity"
-         
         >
           <option value="">All severities</option>
           <option value="critical">Critical</option>
           <option value="warning">Warning</option>
           <option value="info">Info</option>
-        </Select>
+        </FilterSelect>
         <label className="inline-flex items-center gap-1.5 text-[11px] text-text-dim">
           <input
             type="checkbox"
@@ -782,17 +792,16 @@ function IndicatorsSection() {
           />
           Active only
         </label>
-        <button
-          type="button"
+        <FilterButton
           onClick={() => {
             setFilters(EMPTY_INDICATOR_FILTERS);
             setPage(0);
           }}
-          className="ml-auto rounded border border-border bg-bg-panel px-2.5 py-1 text-[11px] text-text-dim hover:text-text"
+          className="ml-auto"
         >
           Clear
-        </button>
-      </div>
+        </FilterButton>
+      </FilterBar>
 
       {searchError && (
         <div className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text">

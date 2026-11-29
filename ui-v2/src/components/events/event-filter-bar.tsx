@@ -1,9 +1,8 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Filter, Search, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn } from '@/lib/utils';
-import { Select } from '@/components/ui/input';
+import { FilterBar, FilterButton, FilterInput, FilterSelect } from '@/components/ui/filter-bar';
 import { ACTIVITY_NAMES } from '@/lib/events';
 import type { EventFilters } from '@/lib/event-filters';
 
@@ -41,8 +40,30 @@ export interface EventFilterBarProps {
    * nothing — the selection would snap straight back.
    */
   withActivity?: boolean;
-  /** Rendered before the filters — the action/class selects. */
+  /**
+   * The probe filter.
+   *
+   * The trap endpoint has no probe parameter, so the traps page turns this
+   * off: a select whose choice the server ignores snaps straight back.
+   */
+  withProbe?: boolean;
+  /** Page selects that come first — the security class and severity. */
+  leading?: React.ReactNode;
+  /** Page controls rendered after the bar's own selects. */
   children?: React.ReactNode;
+  /** The page's free-text search, placed before the bar's own text boxes. */
+  search?: React.ReactNode;
+  /** Right-aligned at the end of the row — the manual refresh. */
+  trailing?: React.ReactNode;
+  /**
+   * How many filters the PAGE holds outside `filters`.
+   *
+   * The bar only counts its own fields, so a page with a severity or a
+   * search of its own passes the count here — otherwise "Clear" does not
+   * appear while such a filter is the only one set.
+   */
+  extraActiveCount?: number;
+  testId?: string;
   /**
    * Called when the operator clears the bar.
    *
@@ -74,7 +95,13 @@ export function EventFilterBar({
   withDestination = false,
   withSecText = false,
   withActivity = false,
+  withProbe = true,
+  leading,
   children,
+  search,
+  trailing,
+  extraActiveCount = 0,
+  testId,
   onClear,
   className,
 }: EventFilterBarProps) {
@@ -88,6 +115,7 @@ export function EventFilterBar({
     queryKey: ['probes'],
     queryFn: () => apiFetch<ProbeOption[]>('/admin/api/probes'),
     staleTime: 300_000,
+    enabled: withProbe,
   });
 
   const { data: sites } = useQuery({
@@ -107,67 +135,29 @@ export function EventFilterBar({
     [filters],
   );
 
-  const text = (
-    label: string,
-    key: keyof EventFilters,
-    placeholder: string,
-    width = 'w-36',
-  ) => (
-    <input
+  const total = active + extraActiveCount;
+
+  const text = (label: string, key: keyof EventFilters, placeholder: string) => (
+    <FilterInput
       type="text"
       value={String(filters[key] ?? '')}
       onChange={(e) => set({ [key]: e.target.value } as Partial<EventFilters>)}
       placeholder={placeholder}
       aria-label={label}
-      className={cn(
-        'rounded-md border border-border bg-bg-card px-2.5 py-1 text-[11px] text-text',
-        'focus:border-accent focus:outline-hidden focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-accent',
-        width,
-      )}
     />
   );
 
+  /*
+   * The order is the one the operator already knows from the old console:
+   * the selects, then the page's own controls, then the free-text boxes,
+   * then Clear, and the refresh at the far end of the row.
+   */
   return (
-    <div
-      className={cn(
-        'flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg-card p-2.5',
-        className,
-      )}
-    >
-      <Filter className="ml-1 h-3.5 w-3.5 text-text-faint" />
-      {children}
-
-      <Select
-        className="px-2.5 py-1"
-        value={filters.deviceId ?? ''}
-        onChange={(e) => set({ deviceId: e.target.value })}
-        aria-label="Filter by device"
-      >
-        <option value="">All devices</option>
-        {(devices ?? []).map((d) => (
-          <option key={d.id} value={String(d.id)}>
-            {d.name}
-          </option>
-        ))}
-      </Select>
-
-      <Select
-        className="px-2.5 py-1"
-        value={filters.probeId ?? ''}
-        onChange={(e) => set({ probeId: e.target.value })}
-        aria-label="Filter by probe"
-      >
-        <option value="">All probes</option>
-        {(probes ?? []).map((p) => (
-          <option key={p.id} value={String(p.id)}>
-            {p.name}
-          </option>
-        ))}
-      </Select>
+    <FilterBar testId={testId} className={className}>
+      {leading}
 
       {withSite ? (
-        <Select
-          className="px-2.5 py-1"
+        <FilterSelect
           value={filters.siteId ?? ''}
           onChange={(e) => set({ siteId: e.target.value })}
           aria-label="Filter by site"
@@ -178,12 +168,39 @@ export function EventFilterBar({
               {s.name}
             </option>
           ))}
-        </Select>
+        </FilterSelect>
+      ) : null}
+
+      <FilterSelect
+        value={filters.deviceId ?? ''}
+        onChange={(e) => set({ deviceId: e.target.value })}
+        aria-label="Filter by device"
+      >
+        <option value="">All devices</option>
+        {(devices ?? []).map((d) => (
+          <option key={d.id} value={String(d.id)}>
+            {d.name}
+          </option>
+        ))}
+      </FilterSelect>
+
+      {withProbe ? (
+        <FilterSelect
+          value={filters.probeId ?? ''}
+          onChange={(e) => set({ probeId: e.target.value })}
+          aria-label="Filter by probe"
+        >
+          <option value="">All probes</option>
+          {(probes ?? []).map((p) => (
+            <option key={p.id} value={String(p.id)}>
+              {p.name}
+            </option>
+          ))}
+        </FilterSelect>
       ) : null}
 
       {withActivity ? (
-        <Select
-          className="px-2.5 py-1"
+        <FilterSelect
           value={filters.activity ?? ''}
           onChange={(e) => set({ activity: e.target.value })}
           aria-label="Filter by activity"
@@ -194,11 +211,14 @@ export function EventFilterBar({
               {label}
             </option>
           ))}
-        </Select>
+        </FilterSelect>
       ) : null}
 
-      {withRuleKey ? text('Filter by rule key', 'ruleKey', 'rule key') : null}
+      {children}
+      {search}
+
       {withDestination ? text('Filter by destination address', 'dstIp', 'dst IP') : null}
+      {withRuleKey ? text('Filter by rule key', 'ruleKey', 'rule key') : null}
       {withSecText ? (
         <>
           {text('Filter by admin user', 'adminUser', 'admin user')}
@@ -208,44 +228,19 @@ export function EventFilterBar({
         </>
       ) : null}
 
-      {active > 0 ? (
-        <button
-          type="button"
+      {total > 0 ? (
+        <FilterButton
           onClick={() => {
             onChange({});
             onClear?.();
           }}
-          className="inline-flex items-center gap-1 rounded-md border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
         >
-          <X className="h-3 w-3" />
-          Clear {active}
-        </button>
+          <X className="h-3 w-3" aria-hidden="true" />
+          Clear {total}
+        </FilterButton>
       ) : null}
-    </div>
-  );
-}
 
-/** The search box the net-event stream already had. */
-export function EventSearchBox({
-  value,
-  onChange,
-  placeholder,
-}: {
-  value: string;
-  onChange: (next: string) => void;
-  placeholder: string;
-}) {
-  return (
-    <div className="relative flex-1 min-w-[200px]">
-      <Search className="h-3.5 w-3.5 text-text-faint absolute left-2.5 top-1/2 -translate-y-1/2" />
-      <input
-        type="text"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        aria-label={placeholder}
-        className="w-full rounded-md border border-border bg-bg-card pl-8 pr-3 py-1 text-xs text-text focus:border-accent focus:outline-hidden focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-accent"
-      />
-    </div>
+      {trailing ? <div className="ml-auto flex items-center gap-1.5">{trailing}</div> : null}
+    </FilterBar>
   );
 }

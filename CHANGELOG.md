@@ -1,6 +1,36 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.466] - 2026-11-28
+
+### Fixed — Admin UI v2 filter bars took one line per filter
+
+- The filter bars on `/admin/v2/events` (both tabs), `/admin/v2/syslog`,
+  `/admin/v2/alerts`, `/admin/v2/traps`, the Threat Intel indicator list and the
+  report preview put every dropdown on a line of its own. The shared `Select`
+  control is full width, and a full-width item in a wrapping row takes the whole
+  line. The bars now use content-sized controls (`FilterSelect`, `FilterInput`,
+  `FilterSearch`, `FilterButton` in `ui-v2/src/components/ui/filter-bar.tsx`),
+  all 28px high, with dropdowns capped at 220px so a long device or alert-type
+  name cannot widen the row.
+- Measured at 1440px with long fixture names: Events 284px to 80px (two lines),
+  Syslog 180px to 46px, Alerts 176px to 46px, Traps 180px to 46px, Threat Intel
+  118px to 46px (one line each).
+- Controls follow the classic console's order: dropdowns, then the page's own
+  controls, then free-text boxes, then Clear, with Refresh at the end of the row.
+- "Clear N" on Events, Syslog and Traps now counts and resets the filters the page
+  holds itself (action, class, severity, search, trap type). Before, it did not
+  appear when one of those was the only filter set, and on Syslog and Traps it
+  left them set.
+- Traps: the Probe dropdown is removed. The trap endpoint has no probe parameter,
+  so a selection snapped straight back. The page search moves from the header
+  into the filter bar.
+- The Syslog and Threat Intel search boxes and the Threat Intel source/category
+  boxes now have accessible names.
+- Tests: `ui-v2/e2e/filter-bars.spec.ts` measures each bar at 390 / 820 / 1440px
+  (line count, control height, dropdown width) and the Syslog and Traps Clear;
+  `TestV2TheFilterSelectIsContentSized` pins the content-sized dropdown.
+
 ## [0.11.465] - 2026-11-28
 
 ### Fixed — Admin UI v2 Flows page brought to parity with classic `/admin/flows`

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ScrollText, Search } from 'lucide-react';
+import { ScrollText } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import { timeBucketSeries } from '@/lib/events';
@@ -15,7 +15,7 @@ import { buildSyslogQuery, LIST_PAGE_SIZE, type SyslogFilters } from '@/lib/list
 import { EventFilterBar } from '@/components/events/event-filter-bar';
 import { EventPager } from '@/components/events/event-pager';
 import { ColumnDef } from '@tanstack/react-table';
-import { Select } from '@/components/ui/input';
+import { FilterSearch, FilterSelect } from '@/components/ui/filter-bar';
 
 interface SyslogRow {
   id: number;
@@ -279,9 +279,35 @@ export function SyslogWorkspace() {
           setProbeId(next.probeId ?? '');
           setPage(0);
         }}
+        // The severity and the search live in their own state.
+        onClear={() => {
+          setSeverityFilter('');
+          setSearchQuery('');
+          setPage(0);
+        }}
+        // The typed text, not the debounced one: Clear appears as the
+        // operator types rather than a third of a second later.
+        extraActiveCount={(severityFilter !== '' ? 1 : 0) + (searchQuery.trim() !== '' ? 1 : 0)}
+        testId="syslog-filter-bar"
+        search={
+          <FilterSearch
+            type="search"
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="Full-text search raw syslog messages..."
+            ariaLabel="Full-text search raw syslog messages"
+            mono
+          />
+        }
+        trailing={
+          <RefreshButton
+            queryKeys={[['raw-syslog'], ['syslog-stats']]}
+            label="Refresh"
+            className="h-7 py-0"
+          />
+        }
       >
-        <Select
-          className="px-2.5 py-1"
+        <FilterSelect
           value={severityFilter}
           onChange={(e) => {
             setSeverityFilter(e.target.value);
@@ -295,20 +321,7 @@ export function SyslogWorkspace() {
               {v.label}
             </option>
           ))}
-        </Select>
-
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="h-3.5 w-3.5 text-text-faint absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Full-text search raw syslog messages..."
-            className="w-full rounded border border-border bg-bg-panel pl-8 pr-3 py-1 text-xs font-mono text-text focus:border-accent focus:outline-hidden"
-          />
-        </div>
-      
-        <RefreshButton queryKeys={[['raw-syslog'], ['syslog-stats']]} label="Refresh" />
+        </FilterSelect>
       </EventFilterBar>
 
       <ResponsiveDataView

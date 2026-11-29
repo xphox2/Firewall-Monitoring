@@ -102,5 +102,5 @@ export async function installApiMocks(
     }
     return fulfill(route, []);
   });
-  await page.route('**/api/version', (route) => fulfill(route, { version: '0.11.465-e2e' }));
+  await page.route('**/api/version', (route) => fulfill(route, { version: '0.11.466-e2e' }));
 }
