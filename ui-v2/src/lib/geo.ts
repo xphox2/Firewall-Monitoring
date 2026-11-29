@@ -140,6 +140,15 @@ export function parseGeoLookupResponse(raw: unknown): Record<string, GeoInfo> {
 
 export type GeoBatchFetcher = (ips: string[]) => Promise<unknown>;
 
+export interface GeoStoreDebugSizes {
+  mounted: number;
+  cache: number;
+  inFlight: number;
+  pending: number;
+  failedCooldown: number;
+  listeners: number;
+}
+
 export interface GeoStore {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => number;
@@ -147,6 +156,7 @@ export interface GeoStore {
   registerSubscriber: (id: symbol, addressKey: string, uniqueAddresses: string[]) => void;
   unregisterSubscriber: (id: symbol) => void;
   retryFailed: () => void;
+  getDebugSizes: () => GeoStoreDebugSizes;
 }
 
 /**
@@ -164,7 +174,6 @@ export function createGeoStore(
   const failedCooldown = new Set<string>();
   const listeners = new Set<() => void>();
   const mounted = new Map<symbol, { key: string; addresses: string[] }>();
-  const recentlyUnmounted = new Set<symbol>();
 
   let version = 0;
   let flushScheduled = false;
@@ -243,17 +252,14 @@ export function createGeoStore(
     },
     registerSubscriber: (id, addressKey, uniqueAddresses) => {
       const wasEmpty = mounted.size === 0;
-      const prev = mounted.get(id);
-      const isFreshMount = wasEmpty && prev === undefined && !recentlyUnmounted.has(id);
-      recentlyUnmounted.delete(id);
-      if (isFreshMount) {
+      if (wasEmpty) {
         failedCooldown.clear();
-        recentlyUnmounted.clear();
       }
+      const prev = mounted.get(id);
       mounted.set(id, { key: addressKey, addresses: uniqueAddresses });
       const nextGlobalKey = computeGlobalKey();
       const setChanged =
-        isFreshMount ||
+        wasEmpty ||
         (lastGlobalKey !== '' && nextGlobalKey !== lastGlobalKey) ||
         (prev !== undefined && prev.key !== addressKey);
       lastGlobalKey = nextGlobalKey;
@@ -261,7 +267,6 @@ export function createGeoStore(
     },
     unregisterSubscriber: (id) => {
       mounted.delete(id);
-      recentlyUnmounted.add(id);
       lastGlobalKey = computeGlobalKey();
     },
     retryFailed: () => {
@@ -271,6 +276,14 @@ export function createGeoStore(
         enqueue(sub.addresses, false);
       }
     },
+    getDebugSizes: () => ({
+      mounted: mounted.size,
+      cache: cache.size,
+      inFlight: inFlight.size,
+      pending: pending.size,
+      failedCooldown: failedCooldown.size,
+      listeners: listeners.size,
+    }),
   };
 }
 

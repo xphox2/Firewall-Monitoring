@@ -110,34 +110,14 @@ describe('createGeoStore', () => {
     expect(store.get('203.0.113.7')?.country).toBe('DE');
   });
 
-  it('contrasts old (register A, unregister, register B) vs new (register A, register B) hook order, skips same-set retries, and retries on unmount + fresh mount', async () => {
+  it('retries failed addresses on set change, suppresses same-set re-registers, and retries on unmount + fresh mount', async () => {
     const setA = normalizeLookupList(['203.0.113.7']);
     const setB = normalizeLookupList(['203.0.113.7', '203.0.113.8']);
 
-    // 1. Old broken hook sequence: cleanup unregistered on every key change (register A -> unregister -> register B),
-    // wiping both `prev` and `lastGlobalKey` so failed addresses in cooldown (`203.0.113.7`) were NOT retried.
-    const oldBatches: string[][] = [];
-    const oldStore = createGeoStore(async (ips) => {
-      oldBatches.push(ips);
-      throw new Error('503');
-    });
-    const oldId = Symbol('old-sub');
-    oldStore.registerSubscriber(oldId, setA.key, setA.unique);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(oldBatches).toEqual([['203.0.113.7']]);
-
-    oldStore.unregisterSubscriber(oldId);
-    oldStore.registerSubscriber(oldId, setB.key, setB.unique);
-    await new Promise((r) => setTimeout(r, 0));
-    // Only the new address was fetched; failed `203.0.113.7` stayed suppressed by cooldown.
-    expect(oldBatches).toEqual([['203.0.113.7'], ['203.0.113.8']]);
-
-    // 2. New hook effect ordering (`registerGeoSubscriberEffect` without cleanup + `mountGeoSubscriberEffect` on unmount):
-    // changing A -> B keeps the subscriber mounted (`register A -> register B`), so `203.0.113.7` IS retried.
     let shouldFail = true;
-    const newBatches: string[][] = [];
-    const newStore = createGeoStore(async (ips) => {
-      newBatches.push(ips);
+    const batches: string[][] = [];
+    const store = createGeoStore(async (ips) => {
+      batches.push(ips);
       if (shouldFail) throw new Error('503');
       return {
         '203.0.113.7': { country: 'DE', asn: 64510, asn_org: 'Example DE' },
@@ -146,42 +126,44 @@ describe('createGeoStore', () => {
     });
 
     const subId = Symbol('geo-subscriber');
-    registerGeoSubscriberEffect(newStore, subId, setA.key, setA.unique);
-    const unmount = mountGeoSubscriberEffect(newStore, subId);
+    registerGeoSubscriberEffect(store, subId, setA.key, setA.unique);
+    const unmount = mountGeoSubscriberEffect(store, subId);
     await new Promise((r) => setTimeout(r, 0));
-    expect(newBatches).toEqual([['203.0.113.7']]);
+    expect(batches).toEqual([['203.0.113.7']]);
 
-    // Filter/range change updates `[subscriberId, key, stableUnique]` without running unmount cleanup.
-    registerGeoSubscriberEffect(newStore, subId, setB.key, setB.unique);
+    // Filter/range change updates `[subscriberId, key, stableUnique]` without running unmount cleanup,
+    // so `prev.key !== addressKey` clears cooldown and retries `203.0.113.7` once.
+    registerGeoSubscriberEffect(store, subId, setB.key, setB.unique);
     await new Promise((r) => setTimeout(r, 0));
-    expect(newBatches).toEqual([
+    expect(batches).toEqual([
       ['203.0.113.7'],
       ['203.0.113.7', '203.0.113.8'],
     ]);
 
     // Re-registering with the same set does NOT retry addresses in failure cooldown.
-    registerGeoSubscriberEffect(newStore, subId, setB.key, setB.unique);
+    registerGeoSubscriberEffect(store, subId, setB.key, setB.unique);
     await new Promise((r) => setTimeout(r, 0));
-    expect(newBatches).toHaveLength(2);
+    expect(batches).toHaveLength(2);
 
-    // Unmount (`unregisterSubscriber`) followed by a fresh mount (`new Symbol`) retries failed addresses.
+    // Unmount (`mounted` becomes empty) followed by a fresh mount clears `failedCooldown` via `wasEmpty` and retries.
     unmount();
+    expect(store.getDebugSizes().mounted).toBe(0);
     shouldFail = false;
     const freshId = Symbol('geo-subscriber');
-    registerGeoSubscriberEffect(newStore, freshId, setB.key, setB.unique);
-    const unmountFresh = mountGeoSubscriberEffect(newStore, freshId);
+    registerGeoSubscriberEffect(store, freshId, setB.key, setB.unique);
+    const unmountFresh = mountGeoSubscriberEffect(store, freshId);
     await new Promise((r) => setTimeout(r, 0));
-    expect(newBatches).toEqual([
+    expect(batches).toEqual([
       ['203.0.113.7'],
       ['203.0.113.7', '203.0.113.8'],
       ['203.0.113.7', '203.0.113.8'],
     ]);
-    expect(newStore.get('203.0.113.7')?.country).toBe('DE');
-    expect(newStore.get('203.0.113.8')?.country).toBe('NL');
+    expect(store.get('203.0.113.7')?.country).toBe('DE');
+    expect(store.get('203.0.113.8')?.country).toBe('NL');
     unmountFresh();
   });
 
-  it('keeps the subscriber registered after React StrictMode double effect invocation on mount', async () => {
+  it('sends one request across React StrictMode mount, ends registered, and retries persistent failures only on set change', async () => {
     let shouldFail = true;
     const batches: string[][] = [];
     const store = createGeoStore(async (ips) => {
@@ -194,19 +176,23 @@ describe('createGeoStore', () => {
     const setA = normalizeLookupList(['198.51.100.9']);
     const setB = normalizeLookupList(['198.51.100.9', '198.51.100.10']);
 
-    // StrictMode mount pass 1: setup effect 1, setup effect 2.
+    // StrictMode mount pass 1 -> simulated unmount -> remount pass 2 (all synchronous before microtask flush).
     registerGeoSubscriberEffect(store, subId, setA.key, setA.unique);
     const cleanupMount1 = mountGeoSubscriberEffect(store, subId);
-    // StrictMode simulated unmount: effect 1 has no cleanup; effect 2 cleanup runs.
     cleanupMount1();
-    // StrictMode remount pass 2: setup effect 1, setup effect 2.
     registerGeoSubscriberEffect(store, subId, setA.key, setA.unique);
     const cleanupMount2 = mountGeoSubscriberEffect(store, subId);
 
+    expect(store.getDebugSizes().mounted).toBe(1);
     await new Promise((r) => setTimeout(r, 0));
     expect(batches).toEqual([['198.51.100.9']]);
 
-    // Because `subId` ended registered with `setA`, changing to `setB` detects `prev.key !== setB.key` and retries `198.51.100.9`.
+    // Same-set re-render never re-requests a persistent failure.
+    registerGeoSubscriberEffect(store, subId, setA.key, setA.unique);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(batches).toHaveLength(1);
+
+    // Changing to `setB` detects `prev.key !== setB.key` and requests once.
     registerGeoSubscriberEffect(store, subId, setB.key, setB.unique);
     await new Promise((r) => setTimeout(r, 0));
     expect(batches).toEqual([
@@ -214,12 +200,57 @@ describe('createGeoStore', () => {
       ['198.51.100.10', '198.51.100.9'],
     ]);
 
-    // And `retryFailed()` also sees `subId` in `mounted`.
+    // Re-render on `setB` again still sends no extra request.
+    registerGeoSubscriberEffect(store, subId, setB.key, setB.unique);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(batches).toHaveLength(2);
+
     shouldFail = false;
     store.retryFailed();
     await new Promise((r) => setTimeout(r, 0));
     expect(batches).toHaveLength(3);
     expect(store.get('198.51.100.9')?.country).toBe('US');
     cleanupMount2();
+  });
+
+  it('retains no per-unmount state and sends no extra requests across repeated sibling mount/unmount cycles', async () => {
+    const batches: string[][] = [];
+    const store = createGeoStore(async (ips) => {
+      batches.push(ips);
+      throw new Error('503');
+    });
+
+    const primaryId = Symbol('flow-rankings');
+    const sharedSet = normalizeLookupList(['203.0.113.20', '203.0.113.21']);
+    const subset = normalizeLookupList(['203.0.113.20']);
+
+    registerGeoSubscriberEffect(store, primaryId, sharedSet.key, sharedSet.unique);
+    const unmountPrimary = mountGeoSubscriberEffect(store, primaryId);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(batches).toHaveLength(1);
+
+    const baselineSizes = store.getDebugSizes();
+    expect(baselineSizes).toEqual({
+      mounted: 1,
+      cache: 0,
+      inFlight: 0,
+      pending: 0,
+      failedCooldown: 2,
+      listeners: 0,
+    });
+
+    for (let i = 0; i < 25; i += 1) {
+      const siblingId = Symbol(`tab-${i}`);
+      registerGeoSubscriberEffect(store, siblingId, subset.key, subset.unique);
+      const unmountSibling = mountGeoSubscriberEffect(store, siblingId);
+      expect(store.getDebugSizes().mounted).toBe(2);
+      await new Promise((r) => setTimeout(r, 0));
+      unmountSibling();
+      expect(store.getDebugSizes()).toEqual(baselineSizes);
+    }
+
+    expect(batches).toHaveLength(1);
+    unmountPrimary();
+    expect(store.getDebugSizes().mounted).toBe(0);
   });
 });
