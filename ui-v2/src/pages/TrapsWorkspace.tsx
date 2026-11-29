@@ -263,10 +263,9 @@ export function TrapsWorkspace() {
           <FilterSearch
             type="search"
             value={searchQuery}
-            onChange={(next) => {
-              setSearchQuery(next);
-              setPage(0);
-            }}
+            // No page reset: this box filters the rows already loaded, as
+            // its placeholder says, so changing page would discard them.
+            onChange={setSearchQuery}
             placeholder="Search this page by OID, type or message..."
             ariaLabel="Search the loaded traps by OID, type or message"
             mono

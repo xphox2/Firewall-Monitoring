@@ -27,8 +27,8 @@ All notable changes to this project are documented in this file.
 - "Clear N" on Events, Syslog and Traps now counts and resets the filters the page
   holds itself (action, class, severity, search, trap type). Before, it did not
   appear when one of those was the only filter set, and on Syslog and Traps it
-  left them set. Typing in the Syslog or Traps search now returns to the first
-  page, as the Events search already did.
+  left them set. Typing in the Syslog search now returns to the first page, as
+  the Events search already did.
 - Traps: the Probe dropdown is removed. The trap endpoint has no probe parameter,
   so a selection snapped straight back. The page search moves from the header
   into the filter bar.

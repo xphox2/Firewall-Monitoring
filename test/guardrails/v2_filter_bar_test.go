@@ -44,16 +44,32 @@ func TestV2TheEventFilterBarHasNoFullWidthSelect(t *testing.T) {
 }
 
 // TestV2ThePageFilterBarsUseTheFilterSelect covers the bars that are written
-// in the page itself rather than through the shared event bar.
+// in the page itself rather than through the shared event bar: inside a
+// <FilterBar> there is a <FilterSelect> and no form-sized <Select>.
+//
+// The report preview's row in SystemWorkspace.tsx is not a <FilterBar>, so
+// for that file this is a file-level tripwire only.
 func TestV2ThePageFilterBarsUseTheFilterSelect(t *testing.T) {
+	block := regexp.MustCompile(`(?s)<FilterBar[\s>].*?</FilterBar>`)
 	for _, rel := range []string{
 		"pages/AlertsWorkspace.tsx",
 		"pages/ThreatIntelWorkspace.tsx",
-		"pages/SystemWorkspace.tsx",
 	} {
 		src := stripComments(readV2(t, rel))
-		if !regexp.MustCompile(`<FilterSelect[\s/>]`).MatchString(src) {
-			t.Errorf("%s has a filter row with no <FilterSelect>: the form-sized <Select> is full width and takes a whole line of a wrapping row", rel)
+		bars := block.FindAllString(src, -1)
+		if len(bars) == 0 {
+			t.Errorf("%s has no <FilterBar>", rel)
 		}
+		for _, bar := range bars {
+			if !regexp.MustCompile(`<FilterSelect[\s/>]`).MatchString(bar) {
+				t.Errorf("%s: a <FilterBar> has no <FilterSelect>", rel)
+			}
+			if regexp.MustCompile(`<Select[\s/>]`).MatchString(bar) {
+				t.Errorf("%s: a <FilterBar> renders the form-sized <Select>, which is full width and takes a whole line of the row", rel)
+			}
+		}
+	}
+	if !regexp.MustCompile(`<FilterSelect[\s/>]`).MatchString(stripComments(readV2(t, "pages/SystemWorkspace.tsx"))) {
+		t.Error("pages/SystemWorkspace.tsx: the report preview row no longer uses <FilterSelect>")
 	}
 }

@@ -210,11 +210,18 @@ test('events security: Clear resets the class and the severity the page holds', 
   await expect(bar.getByRole('button', { name: /^Clear/ })).toHaveCount(0);
 });
 
-test('the free-text box does not swallow the row', async ({ page }) => {
-  await installApiMocks(page, HANDLERS);
-  await page.goto('/admin/v2/syslog');
-  const bar = page.getByTestId('syslog-filter-bar');
-  await expect(bar).toBeVisible();
-  const box = await bar.getByLabel('Full-text search raw syslog messages').boundingBox();
-  expect(box?.width ?? 0).toBeLessThanOrEqual(360);
-});
+for (const [route, testId, label] of [
+  ['/admin/v2/events?tab=stream', 'events-stream-filter-bar', 'Filter by exact source IP or CIDR'],
+  ['/admin/v2/syslog', 'syslog-filter-bar', 'Full-text search raw syslog messages'],
+] as const) {
+  test(`the free-text box does not swallow the row (${testId})`, async ({ page }) => {
+    await installApiMocks(page, HANDLERS);
+    await page.goto(route);
+    const bar = page.getByTestId(testId);
+    await expect(bar).toBeVisible();
+    const box = await bar.getByLabel(label).boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(0);
+    expect(box!.width).toBeLessThanOrEqual(360);
+  });
+}
