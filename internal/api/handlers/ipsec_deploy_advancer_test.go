@@ -1,0 +1,417 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"firewall-mon/internal/database"
+	"firewall-mon/internal/ipsec"
+	"firewall-mon/internal/models"
+
+	"github.com/gin-gonic/gin"
+)
+
+// These tests drive the deploy saga through the BACKGROUND advancer only —
+// never an HTTP poll unless the test says so — because the point of the
+// advancer is that a deploy finishes when nobody is watching.
+
+// advFixture deploys a FortiGate⇄FortiGate tunnel and returns its id and
+// deploy state, with both apply commands still pending.
+func advFixture(t *testing.T) (*Handler, *database.Database, *models.Probe, uint, ipsec.DeployState) {
+	t.Helper()
+	h, db := setupTestHandler(t)
+	probe, _ := setupProbeAndDevice(t, db)
+	devA := makeFortiDevice(t, db, probe.ID, "203.0.113.9")
+	devB := makeFortiDevice(t, db, probe.ID, "203.0.113.10")
+	id := createTunnelRow(t, db, "fortigate", "fortigate", devA.ID, devB.ID, 1)
+	if _, code := deployReq(t, h, id); code != http.StatusOK {
+		t.Fatalf("deploy = %d", code)
+	}
+	return h, db, probe, id, deployStateOf(t, db, id)
+}
+
+func advStatus(t *testing.T, db *database.Database, id uint) (string, string) {
+	t.Helper()
+	row, err := db.GetIPSecTunnel(id)
+	if err != nil {
+		t.Fatalf("get tunnel: %v", err)
+	}
+	return row.Status, row.LastError
+}
+
+func advCommandCount(t *testing.T, db *database.Database) int64 {
+	t.Helper()
+	var n int64
+	if err := db.Gorm().Model(&models.ProbeCommand{}).Count(&n).Error; err != nil {
+		t.Fatalf("count commands: %v", err)
+	}
+	return n
+}
+
+func advComplete(t *testing.T, db *database.Database, probeID uint, cid, status, result string) {
+	t.Helper()
+	if _, _, err := db.CompleteProbeCommand(probeID, cid, status, result); err != nil {
+		t.Fatalf("complete %s: %v", cid, err)
+	}
+}
+
+// advSetDeployedAt rewrites the deploy record's age.
+func advSetDeployedAt(t *testing.T, db *database.Database, id uint, at time.Time) {
+	t.Helper()
+	st := deployStateOf(t, db, id)
+	st.DeployedAt = at.UTC().Format(time.RFC3339)
+	blob, _ := json.Marshal(st)
+	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).Update("deploy_json", string(blob)).Error; err != nil {
+		t.Fatalf("set deployed_at: %v", err)
+	}
+}
+
+func advPruneCommand(t *testing.T, db *database.Database, cid string) {
+	t.Helper()
+	if err := db.Gorm().Where("command_id = ?", cid).Delete(&models.ProbeCommand{}).Error; err != nil {
+		t.Fatalf("prune %s: %v", cid, err)
+	}
+}
+
+// advRawPoll returns the raw JSON body of GET …/deploy: a null-vs-[] check
+// must read the bytes, not a decoded []any.
+func advRawPoll(t *testing.T, h *Handler, id uint) string {
+	t.Helper()
+	c, rec := jsonReq(http.MethodGet, "/x", "")
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(id))}}
+	h.GetIPSecDeployResult(c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("poll = %d (%s)", rec.Code, rec.Body.String())
+	}
+	return rec.Body.String()
+}
+
+// (a) both ends applied + verified → degraded with the SA probes queued.
+func TestAdvancer_AllGood_ToDegradedWithSAProbes(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	if s, _ := advStatus(t, db, id); s != "degraded" {
+		t.Fatalf("status = %q, want degraded", s)
+	}
+	st2 := deployStateOf(t, db, id)
+	for _, e := range st2.Ends {
+		cmd, _ := db.GetProbeCommandByCommandID(e.StatusCommandID)
+		if cmd == nil || cmd.Type != database.ProbeCommandTypeIPSecStatus {
+			t.Errorf("end %d: SA probe not queued: %+v", e.End, cmd)
+		}
+	}
+}
+
+// (b) one end applied, one failed, fresh deploy → automatic rollback.
+func TestAdvancer_FreshPartialFailure_AutoRollback(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	advComplete(t, db, probe.ID, st.Ends[0].CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	advComplete(t, db, probe.ID, st.Ends[1].CommandID, "succeeded", `{"applied":true,"verified":false,"error":"verify failed"}`)
+	AdvanceIPSecDeploys(context.Background(), db)
+	if s, _ := advStatus(t, db, id); s != "rolling_back" {
+		t.Fatalf("status = %q, want rolling_back", s)
+	}
+	st2 := deployStateOf(t, db, id)
+	if st2.Rollback == nil || !st2.Rollback.Auto || len(st2.Rollback.Ends) != 2 {
+		t.Fatalf("want an automatic two-end rollback, got %+v", st2.Rollback)
+	}
+	for _, re := range st2.Rollback.Ends {
+		cmd, _ := db.GetProbeCommandByCommandID(re.CommandID)
+		if cmd == nil || cmd.Type != database.ProbeCommandTypeIPSecRemove {
+			t.Errorf("end %d: remove command not queued", re.End)
+		}
+	}
+}
+
+// (c) still pending → nothing changes and nothing is written.
+func TestAdvancer_Pending_NoWrite(t *testing.T) {
+	_, db, _, id, _ := advFixture(t)
+	before := advCommandCount(t, db)
+	rowBefore, _ := db.GetIPSecTunnel(id)
+	AdvanceIPSecDeploys(context.Background(), db)
+	rowAfter, _ := db.GetIPSecTunnel(id)
+	if rowAfter.Status != "deploying" || rowAfter.DeployJSON != rowBefore.DeployJSON {
+		t.Fatalf("pending deploy must not change: %q", rowAfter.Status)
+	}
+	if after := advCommandCount(t, db); after != before {
+		t.Fatalf("pending deploy queued %d commands", after-before)
+	}
+}
+
+// (d) degraded → up when every end's SA is up, down when one is not.
+func TestAdvancer_Degraded_ToUpAndDown(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body func(id uint) string
+		want string
+	}{
+		{"up", func(id uint) string {
+			return `{"results":[{"name":"fwm-t` + strconv.Itoa(int(id)) + `","connection-phase":"up","proxyid":[{"status":"up"}]}]}`
+		}, "up"},
+		{"down", func(uint) string { return `{"results":[]}` }, "down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, db, probe, id, st := advFixture(t)
+			for _, e := range st.Ends {
+				advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+			}
+			AdvanceIPSecDeploys(context.Background(), db)
+			doc, _ := json.Marshal(map[string]any{"vendor": "fortigate", "steps": []map[string]any{{"path": "/x", "status": 200, "body": tc.body(id)}}})
+			for _, e := range deployStateOf(t, db, id).Ends {
+				advComplete(t, db, probe.ID, e.StatusCommandID, "succeeded", string(doc))
+			}
+			AdvanceIPSecDeploys(context.Background(), db)
+			if s, note := advStatus(t, db, id); s != tc.want {
+				t.Fatalf("status = %q (%s), want %q", s, note, tc.want)
+			}
+		})
+	}
+}
+
+// (e) a lost race: the poll moved the row first, then an advance computed from
+// the STALE row runs. It must not write a second time, must not queue a second
+// set of SA probes, and must describe the STORED row.
+func TestAdvancer_LostRace_RebuildsFromStoredRow(t *testing.T) {
+	h, db, probe, id, st := advFixture(t)
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	stale, _ := db.GetIPSecTunnel(id) // still deploying
+	if data := pollDeploy(t, h, id); data["status"] != "degraded" {
+		t.Fatalf("poll = %v, want degraded", data["status"])
+	}
+	// The stored row moves on to up, so the loser's own outcome (degraded)
+	// and the stored one differ: only a rebuild from the STORED row can pass.
+	doc, _ := json.Marshal(map[string]any{"vendor": "fortigate", "steps": []map[string]any{{"path": "/x", "status": 200,
+		"body": `{"results":[{"name":"fwm-t` + strconv.Itoa(int(id)) + `","connection-phase":"up","proxyid":[{"status":"up"}]}]}`}}})
+	for _, e := range deployStateOf(t, db, id).Ends {
+		advComplete(t, db, probe.ID, e.StatusCommandID, "succeeded", string(doc))
+	}
+	if data := pollDeploy(t, h, id); data["status"] != "up" {
+		t.Fatalf("poll = %v, want up", data["status"])
+	}
+	before := advCommandCount(t, db)
+	frame, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{Unattended: true})
+	if err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	if transitioned {
+		t.Error("the losing writer must report transitioned=false")
+	}
+	if frame["status"] != "up" {
+		t.Errorf("frame status = %v, want the stored up", frame["status"])
+	}
+	if s, _ := advStatus(t, db, id); s != "up" {
+		t.Errorf("the losing writer changed the row to %q", s)
+	}
+	if after := advCommandCount(t, db); after != before {
+		t.Errorf("the losing writer queued %d extra commands", after-before)
+	}
+}
+
+// (f) a draft or an up tunnel is never touched.
+func TestAdvancer_IgnoresOtherStatuses(t *testing.T) {
+	_, db, _, id, _ := advFixture(t)
+	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).Update("status", "up").Error; err != nil {
+		t.Fatal(err)
+	}
+	before, _ := db.GetIPSecTunnel(id)
+	AdvanceIPSecDeploys(context.Background(), db)
+	after, _ := db.GetIPSecTunnel(id)
+	if after.Status != "up" || after.DeployJSON != before.DeployJSON || after.LastError != before.LastError {
+		t.Fatalf("an up tunnel was changed: %q", after.Status)
+	}
+}
+
+// (g) one tunnel that panics does not stop the others.
+func TestAdvancer_PanicInOneTunnel_OthersStillAdvance(t *testing.T) {
+	h, db, probe, idA, stA := advFixture(t)
+	devC := makeFortiDevice(t, db, probe.ID, "203.0.113.11")
+	devD := makeFortiDevice(t, db, probe.ID, "203.0.113.12")
+	idB := createTunnelRow(t, db, "fortigate", "fortigate", devC.ID, devD.ID, 1)
+	if _, code := deployReq(t, h, idB); code != http.StatusOK {
+		t.Fatalf("deploy B = %d", code)
+	}
+	for _, e := range append(stA.Ends, deployStateOf(t, db, idB).Ends...) {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	orig := ipsecAdvanceTunnel
+	t.Cleanup(func() { ipsecAdvanceTunnel = orig })
+	ipsecAdvanceTunnel = func(db database.Store, m *models.IPSecTunnel, opts advanceOpts) (gin.H, bool, error) {
+		if m.ID == idA {
+			panic("vendor parser exploded")
+		}
+		return orig(db, m, opts)
+	}
+	AdvanceIPSecDeploys(context.Background(), db) // must not panic
+	if s, _ := advStatus(t, db, idA); s != "deploying" {
+		t.Errorf("the panicking tunnel moved to %q", s)
+	}
+	if s, _ := advStatus(t, db, idB); s != "degraded" {
+		t.Errorf("the healthy tunnel = %q, want degraded", s)
+	}
+}
+
+// (h) A2: an apply result pruned before anything evaluated it must NEVER
+// trigger a removal. The tunnel goes to error with its record kept and no
+// command queued — on the background path AND the poll path.
+func TestAdvancer_PrunedApplyRow_ErrorNoRemoval(t *testing.T) {
+	for _, viaPoll := range []bool{false, true} {
+		t.Run(map[bool]string{false: "advancer", true: "poll"}[viaPoll], func(t *testing.T) {
+			h, db, probe, id, st := advFixture(t)
+			advComplete(t, db, probe.ID, st.Ends[0].CommandID, "succeeded", `{"applied":true,"verified":true}`)
+			advPruneCommand(t, db, st.Ends[1].CommandID)
+			before := advCommandCount(t, db)
+			if viaPoll {
+				body := advRawPoll(t, h, id)
+				if !strings.Contains(body, `"status":"error"`) || !strings.Contains(body, "pruned before the deploy was evaluated") {
+					t.Errorf("the transition frame must carry the reason: %s", body)
+				}
+			} else {
+				AdvanceIPSecDeploys(context.Background(), db)
+			}
+			s, lastErr := advStatus(t, db, id)
+			if s != "error" || !strings.Contains(lastErr, "pruned") {
+				t.Fatalf("status = %q (%s), want error with the pruned reason", s, lastErr)
+			}
+			if row, _ := db.GetIPSecTunnel(id); row.DeployJSON == "" {
+				t.Error("the deploy record must be kept for the operator's rollback")
+			}
+			if st2 := deployStateOf(t, db, id); st2.Rollback != nil {
+				t.Error("no rollback may be started on lost evidence")
+			}
+			if after := advCommandCount(t, db); after != before {
+				t.Errorf("queued %d commands on lost evidence", after-before)
+			}
+			// The operator can still roll back from error.
+			if rec := rollbackReq(t, h, id); rec.Code != http.StatusOK {
+				t.Errorf("operator rollback from error = %d (%s)", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// Precedence: a missing end does not abandon the other end's live command.
+func TestAdvancer_MissingAndPending_StaysDeploying(t *testing.T) {
+	_, db, _, id, st := advFixture(t)
+	advPruneCommand(t, db, st.Ends[1].CommandID) // end A still pending
+	AdvanceIPSecDeploys(context.Background(), db)
+	if s, _ := advStatus(t, db, id); s != "deploying" {
+		t.Fatalf("status = %q, want deploying while end A is still in flight", s)
+	}
+}
+
+// The unattended age guard: an old failure nobody reviewed is NOT rolled back
+// automatically; a fresh one is. The watched poll is not affected.
+func TestAdvancer_AgeGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		age     time.Duration
+		viaPoll bool
+		want    string
+	}{
+		{"old unattended", 2 * time.Hour, false, "error"},
+		{"fresh unattended", 5 * time.Minute, false, "rolling_back"},
+		{"old watched", 2 * time.Hour, true, "rolling_back"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, db, probe, id, st := advFixture(t)
+			advSetDeployedAt(t, db, id, time.Now().Add(-tc.age))
+			advComplete(t, db, probe.ID, st.Ends[0].CommandID, "succeeded", `{"applied":true,"verified":true}`)
+			advComplete(t, db, probe.ID, st.Ends[1].CommandID, "failed", "boom")
+			before := advCommandCount(t, db)
+			if tc.viaPoll {
+				_ = pollDeploy(t, h, id)
+			} else {
+				AdvanceIPSecDeploys(context.Background(), db)
+			}
+			s, lastErr := advStatus(t, db, id)
+			if s != tc.want {
+				t.Fatalf("status = %q (%s), want %q", s, lastErr, tc.want)
+			}
+			if tc.want == "error" {
+				if !strings.Contains(lastErr, "automatic rollback withheld") {
+					t.Errorf("last_error must say the rollback was withheld: %q", lastErr)
+				}
+				if after := advCommandCount(t, db); after != before {
+					t.Errorf("withheld rollback still queued %d commands", after-before)
+				}
+			}
+		})
+	}
+}
+
+// A4: the frames are null-safe and carry the rollback context whoever wrote
+// the transition.
+func TestDeployFrame_RollbackContextAndNullSafety(t *testing.T) {
+	h, db, probe, id, st := advFixture(t)
+	// The settled frame: collisions must be [], never null.
+	body := advRawPoll(t, h, id)
+	if !strings.Contains(body, `"collisions":[]`) {
+		t.Errorf("collisions must be [] on the wire: %s", body)
+	}
+	// Partial failure → the ADVANCER starts the automatic rollback; the panel's
+	// first poll is the rolling_back frame.
+	advComplete(t, db, probe.ID, st.Ends[0].CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	advComplete(t, db, probe.ID, st.Ends[1].CommandID, "succeeded", `{"applied":false,"aborted":false,"verified":false,"error":"addGateway rejected","steps":[{"op":"apply","path":"/api/ipsec/addGateway","ok":false,"note":"400"}]}`)
+	AdvanceIPSecDeploys(context.Background(), db)
+	body = advRawPoll(t, h, id)
+	for _, want := range []string{`"op":"rollback"`, `"auto":true`, `"rollback_ends":[{`, `"apply_ends":[{`, "addGateway rejected"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rolling_back frame lacks %s: %s", want, body)
+		}
+	}
+	// The background reconciler resolves the rollback as FAILED before the panel
+	// polls again: the next (classify) frame must still carry the reason and
+	// the remove results, not the original apply's collision advice.
+	st2 := deployStateOf(t, db, id)
+	for _, re := range st2.Rollback.Ends {
+		advComplete(t, db, probe.ID, re.CommandID, "succeeded", `{"applied":false,"error":"object in use"}`)
+	}
+	if _, _, _, err := db.ResolveIPSecRollback(id); err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	body = advRawPoll(t, h, id)
+	for _, want := range []string{`"status":"rollback_failed"`, "object in use", `"op":"rollback"`, `"rollback_ends":[{`, `"conflict":false`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rollback_failed re-poll lacks %s: %s", want, body)
+		}
+	}
+}
+
+// failingDeviceStore makes every device read fail with a non-not-found error.
+type failingDeviceStore struct{ database.Store }
+
+func (failingDeviceStore) GetDevice(uint) (*models.Device, error) {
+	return nil, errors.New("connection reset")
+}
+
+// A device read that FAILS proves nothing: the end must fail honestly, never
+// be skipped as "gone" (which would count a live end as clean).
+func TestPlanRollbackEnd_TransientDeviceError_FailsNotSkipped(t *testing.T) {
+	_, db, _, id, st := advFixture(t)
+	m, _ := db.GetIPSecTunnel(id)
+	p := ipsecPlanRollbackEnd(failingDeviceStore{db}, m, st.Ends[0])
+	if p.Skipped {
+		t.Fatal("a failed device read must not skip the end")
+	}
+	if p.FailReason == "" || p.Cmd != nil {
+		t.Fatalf("want a failed end with no command, got %+v", p)
+	}
+	// A device that is really gone is still skipped.
+	if err := db.Gorm().Unscoped().Delete(&models.Device{}, st.Ends[0].DeviceID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if p := ipsecPlanRollbackEnd(db, m, st.Ends[0]); !p.Skipped {
+		t.Fatalf("a purged device must be skipped, got %+v", p)
+	}
+}

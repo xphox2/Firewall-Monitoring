@@ -2078,7 +2078,12 @@
     // overwrite a captured reason).
     function deployApplyFailure(data) {
         var reasons = [];
-        (data && data.ends || []).forEach(function (e) {
+        // A rollback frame carries no `ends`, but an automatic one carries the
+        // apply reports as `apply_ends`. The background advancer can make the
+        // deploying → rolling_back transition before this modal polls, so this
+        // is then the only place the failing steps are.
+        var ends = (data && data.ends && data.ends.length) ? data.ends : ((data && data.apply_ends) || []);
+        ends.forEach(function (e) {
             var r = e.report;
             if (!r || typeof r !== 'object') return;
             if (r.op === 'remove') return;      // removes succeeding is not the failure

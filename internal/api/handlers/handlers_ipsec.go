@@ -1859,11 +1859,11 @@ func (h *Handler) DeployIPSecTunnel(c *gin.Context) {
 	c.JSON(http.StatusOK, response.Success(gin.H{"tunnel_id": m.ID, "status": ipsecStatusDeploying, "commands": enqueued}))
 }
 
-// GetIPSecDeployResult polls the deploy (or rollback) in progress: it reads each
-// end's command by the EXACT command IDs recorded in DeployJSON (tunnel-scoped,
-// so two tunnels on one device never cross-contaminate) and drives the tunnel's
-// terminal status. A pruned/missing command row on a still-`deploying` tunnel is
-// treated as terminal-unknown → error (never a permanent stuck state).
+// GetIPSecDeployResult polls the deploy (or rollback) in progress. The work —
+// reading each end's command by the EXACT command IDs recorded in DeployJSON
+// and driving the tunnel's terminal status — lives in advanceIPSecDeploy, so
+// the background advancer (AdvanceIPSecDeploys) applies the SAME rules when
+// nobody is polling. This handler only loads the row and sends the frame.
 func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 	db := h.reqDB(c)
 	if !httputil.RequireDB(c, db) {
@@ -1878,23 +1878,265 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 		c.JSON(http.StatusNotFound, response.Error("Tunnel not found"))
 		return
 	}
-	st, perr := parseDeployState(m)
-	if perr != nil {
-		httputil.InternalError(c, "Failed to read deploy state", perr)
+	frame, _, aerr := advanceIPSecDeploy(db, m, advanceOpts{})
+	if aerr != nil {
+		msg := "Failed to advance the deploy"
+		var ae *ipsecAdvanceError
+		if errors.As(aerr, &ae) {
+			msg = ae.msg
+		}
+		httputil.InternalError(c, msg, aerr)
 		return
 	}
+	c.JSON(http.StatusOK, response.Success(frame))
+}
 
-	type endReport struct {
-		End       int                 `json:"end"`
-		DeviceID  uint                `json:"device_id"`
-		Status    string              `json:"status"`
-		Report    json.RawMessage     `json:"report,omitempty"`
-		RawResult string              `json:"raw_result,omitempty"`
-		SA        *ipsec.TunnelStatus `json:"sa,omitempty"`
+// advanceOpts tunes one advanceIPSecDeploy call.
+type advanceOpts struct {
+	// Unattended is set by the background advancer: nobody is watching the
+	// tunnel, so an automatic rollback of an OLD failure is withheld (see
+	// ipsecUnattendedRollbackMaxAge).
+	Unattended bool
+	// depth counts the re-reads after a lost race. The rebuild at depth 1
+	// never writes from the classify switch, so the recursion ends there.
+	depth int
+}
+
+// ipsecUnattendedRollbackMaxAge bounds the automatic rollback the background
+// advancer may start on its own.
+//
+// WHY: the deploy saga used to advance only while someone polled. A tunnel
+// deployed and then left unwatched could sit at `deploying` for weeks — and
+// it may be carrying traffic. A failure that is minutes old is the designed
+// case for a compensating rollback (an apply command lives at most 15 min);
+// a failure that is hours old was never reviewed, and removing config from
+// two firewalls nobody is looking at is the operator's decision, not ours.
+const ipsecUnattendedRollbackMaxAge = time.Hour
+
+// ipsecPrunedApplyReason is the last_error of a deploy whose apply results
+// were pruned (terminal command rows are deleted after 30 days) before
+// anything evaluated them.
+const ipsecPrunedApplyReason = "the apply results were pruned before the deploy was evaluated — the device may hold the tunnel; check it (Find on device), then Roll back or Reset"
+
+// ipsecAdvanceError carries the operator-facing message the HTTP handler
+// reports for a failed read, so the extraction keeps the messages the poll
+// always sent.
+type ipsecAdvanceError struct {
+	msg string
+	err error
+}
+
+func (e *ipsecAdvanceError) Error() string { return e.msg + ": " + e.err.Error() }
+func (e *ipsecAdvanceError) Unwrap() error { return e.err }
+
+func advErr(msg string, err error) error { return &ipsecAdvanceError{msg: msg, err: err} }
+
+// ipsecDeployEndReport is one end of a deploy frame. Status is the apply
+// command's status (or "none"/"missing"); Report is the collector's own
+// ApplyReport, which carries no secrets and no request bodies.
+type ipsecDeployEndReport struct {
+	End       int                 `json:"end"`
+	DeviceID  uint                `json:"device_id"`
+	Status    string              `json:"status"`
+	Report    json.RawMessage     `json:"report,omitempty"`
+	RawResult string              `json:"raw_result,omitempty"`
+	SA        *ipsec.TunnelStatus `json:"sa,omitempty"`
+}
+
+// ipsecRollbackEndReport is one end of a rollback: its remove command and
+// what came of it. Status is the remove command's status, or "skipped" (the
+// device is gone), "failed" (the remove could not be built — FailReason
+// says why), "none" (no command was recorded) or "missing" (pruned).
+type ipsecRollbackEndReport struct {
+	End        int             `json:"end"`
+	DeviceID   uint            `json:"device_id"`
+	Status     string          `json:"status"`
+	Report     json.RawMessage `json:"report,omitempty"`
+	RawResult  string          `json:"raw_result,omitempty"`
+	Skipped    bool            `json:"skipped"`
+	SkipReason string          `json:"skip_reason,omitempty"`
+	FailReason string          `json:"fail_reason,omitempty"`
+}
+
+// ipsecCommandReport fills a report from a command row: the structured
+// result when it is JSON, the raw text otherwise.
+func ipsecCommandReport(cmd *models.ProbeCommand) (json.RawMessage, string) {
+	if json.Valid([]byte(cmd.Result)) {
+		return json.RawMessage(cmd.Result), ""
 	}
-	out := make([]endReport, 0, 2)
-	status := m.Status
-	note := ""
+	return nil, cmd.Result
+}
+
+// ipsecReadApplyEnds reads each end's APPLY command, read-only.
+//
+// The rollback frames carry it so the operator still sees WHICH write failed
+// after the deploy moved on to its automatic rollback — whoever made that
+// transition (this poll or the background advancer). It never merges captured
+// UUIDs: that is the classify loop's job.
+func ipsecReadApplyEnds(db database.Store, st *ipsec.DeployState) ([]ipsecDeployEndReport, error) {
+	out := make([]ipsecDeployEndReport, 0, len(st.Ends))
+	for _, e := range st.Ends {
+		er := ipsecDeployEndReport{End: e.End, DeviceID: e.DeviceID, Status: "none"}
+		if e.CommandID != "" {
+			cmd, err := db.GetProbeCommandByCommandID(e.CommandID)
+			if err != nil {
+				return nil, err
+			}
+			if cmd == nil {
+				er.Status = "missing"
+			} else {
+				er.Status = cmd.Status
+				er.Report, er.RawResult = ipsecCommandReport(cmd)
+			}
+		}
+		out = append(out, er)
+	}
+	return out, nil
+}
+
+// ipsecReadRollbackEnds reads each end's REMOVE command, read-only.
+//
+// It follows the same per-end record ResolveIPSecRollback evaluates —
+// including the legacy form that carries only index-aligned CommandIDs — so
+// the cards and the terminal status can never disagree about an end.
+func ipsecReadRollbackEnds(db database.Store, st *ipsec.DeployState) ([]ipsecRollbackEndReport, error) {
+	out := make([]ipsecRollbackEndReport, 0, len(st.Ends))
+	if st.Rollback == nil {
+		return out, nil
+	}
+	for i, e := range st.Ends {
+		rr := ipsecRollbackEndReport{End: e.End, DeviceID: e.DeviceID, Status: "none"}
+		cid := ""
+		if i < len(st.Rollback.Ends) {
+			re := st.Rollback.Ends[i]
+			cid = re.CommandID
+			rr.Skipped, rr.SkipReason, rr.FailReason = re.Skipped, re.SkipReason, re.FailReason
+		} else if i < len(st.Rollback.CommandIDs) {
+			cid = st.Rollback.CommandIDs[i]
+		}
+		switch {
+		case rr.Skipped:
+			rr.Status = "skipped"
+		case rr.FailReason != "" && cid == "":
+			rr.Status = ipsecStatusFailedEnd
+		case cid != "":
+			cmd, err := db.GetProbeCommandByCommandID(cid)
+			if err != nil {
+				return nil, err
+			}
+			if cmd == nil {
+				rr.Status = "missing"
+			} else {
+				rr.Status = cmd.Status
+				rr.Report, rr.RawResult = ipsecCommandReport(cmd)
+			}
+		}
+		out = append(out, rr)
+	}
+	return out, nil
+}
+
+// ipsecStatusFailedEnd is the rollback end status for a remove that could not
+// be built (no command was ever sent).
+const ipsecStatusFailedEnd = "failed"
+
+// ipsecAttachRollbackContext puts the rollback on the frame whenever the
+// record still holds one: the op, whether it was automatic, and each end's
+// remove result.
+//
+// WHY every such frame, not just rolling_back: a rollback_failed record is
+// kept, and once the background worker has written that terminal the next
+// poll takes the classify path. Without this the panel would get the
+// original apply reports instead of the remove results, and would have to
+// guess whether the rollback was automatic.
+func ipsecAttachRollbackContext(db database.Store, st *ipsec.DeployState, frame gin.H) error {
+	if st == nil || st.Rollback == nil {
+		return nil
+	}
+	rb, err := ipsecReadRollbackEnds(db, st)
+	if err != nil {
+		return err
+	}
+	frame["op"] = "rollback"
+	frame["auto"] = st.Rollback.Auto
+	frame["rollback_ends"] = rb
+	// A collision describes the original apply, not the rollback: the
+	// "Rollback, then Deploy" advice would be wrong here.
+	frame["conflict"] = false
+	frame["collisions"] = []string{}
+	if st.Rollback.Auto {
+		ae, aerr := ipsecReadApplyEnds(db, st)
+		if aerr != nil {
+			return aerr
+		}
+		frame["apply_ends"] = ae
+	}
+	return nil
+}
+
+// ipsecDeployOlderThan reports whether the deploy record is older than age.
+// A missing or unreadable stamp counts as old: the guard exists to withhold
+// an unattended rollback, so an unknown age must not license one.
+func ipsecDeployOlderThan(st *ipsec.DeployState, age time.Duration) bool {
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(st.DeployedAt))
+	if err != nil {
+		return true
+	}
+	return time.Since(t) > age
+}
+
+// ipsecTransition performs one guarded deploy write. A lost race
+// (ErrIPSecConcurrentDeploy — another writer moved the row first) is reported
+// as transitioned=false with no error; any other failure is returned.
+func ipsecTransition(db database.Store, id uint, from []string, to, lastErr, blob string, setDeployedAt bool, cmds []*models.ProbeCommand) (bool, error) {
+	terr := db.TransitionIPSecDeploy(id, from, to, lastErr, blob, setDeployedAt, cmds)
+	if terr == nil {
+		return true, nil
+	}
+	if errors.Is(terr, database.ErrIPSecConcurrentDeploy) {
+		return false, nil
+	}
+	return false, terr
+}
+
+// ipsecRebuildAfterLostRace re-reads a tunnel whose guarded write lost, and
+// builds the frame from the STORED row. The frame must describe what is
+// stored, never what this caller computed: the two writers can reach
+// different outcomes (the unattended age guard), and a loser's degraded frame
+// would otherwise advertise SA probes whose transaction rolled back.
+func ipsecRebuildAfterLostRace(db database.Store, id uint, opts advanceOpts) (gin.H, bool, error) {
+	fresh, err := db.GetIPSecTunnel(id)
+	if err != nil {
+		return nil, false, advErr("Failed to re-read the tunnel", err)
+	}
+	if opts.depth > 0 {
+		// Lost twice in a row: report the stored row as it stands.
+		return gin.H{"tunnel_id": fresh.ID, "status": fresh.Status, "ends": []ipsecDeployEndReport{}, "note": fresh.LastError}, false, nil
+	}
+	frame, _, ferr := advanceIPSecDeploy(db, fresh, advanceOpts{Unattended: opts.Unattended, depth: opts.depth + 1})
+	return frame, false, ferr
+}
+
+// advanceIPSecDeploy evaluates one tunnel's deploy (or rollback) and drives
+// it towards its terminal status. It reads each end's command by the EXACT
+// command IDs recorded in DeployJSON (tunnel-scoped, so two tunnels on one
+// device never cross-contaminate).
+//
+// It is called by the deploy poll and by the background advancer. Every
+// transition is ONE guarded write (F2), so the two can race harmlessly:
+// exactly one wins, and the loser rebuilds its frame from the stored row.
+//
+// transitioned is true only when THIS call's write moved the row.
+//
+// A pruned/missing apply command on a still-`deploying` tunnel moves it to
+// error with the record kept. It never starts an automatic rollback: the
+// outcome cannot be proven, and the tunnel may be carrying traffic.
+func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOpts) (gin.H, bool, error) {
+	id := m.ID
+	st, perr := parseDeployState(m)
+	if perr != nil {
+		return nil, false, advErr("Failed to read deploy state", perr)
+	}
 
 	if m.Status == ipsecStatusRollingBack && st != nil && st.Rollback != nil {
 		// The terminal evaluation lives in the DATABASE layer so the poll, the
@@ -1908,11 +2150,18 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 		// a terminal — the F2 invariant (no chained status/deploy_json setter).
 		rstatus, reason, _, rerr := db.ResolveIPSecRollback(id)
 		if rerr != nil {
-			httputil.InternalError(c, "Failed to resolve rollback", rerr)
-			return
+			return nil, false, advErr("Failed to resolve rollback", rerr)
 		}
-		c.JSON(http.StatusOK, response.Success(gin.H{"tunnel_id": m.ID, "status": rstatus, "op": "rollback", "auto": st.Rollback.Auto, "note": reason}))
-		return
+		frame := gin.H{"tunnel_id": m.ID, "status": rstatus, "note": reason}
+		// The remove results are read AFTER the resolve: a command that finished
+		// between the two reads must not leave a terminal frame with a pending
+		// card. `st` was parsed before the resolve cleared the record, so the
+		// command ids are still known.
+		if aerr := ipsecAttachRollbackContext(db, st, frame); aerr != nil {
+			return nil, false, advErr("Failed to read command", aerr)
+		}
+		// The rollback reconciler owns (and logs) this transition.
+		return frame, false, nil
 	}
 
 	// SA-liveness evaluation (C2b-2b): a deployed, object-verified tunnel sits at
@@ -1921,47 +2170,44 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 	// definitively not up). Inconclusive NEVER transitions — a guessed up/down
 	// is worse than an honest degraded.
 	if m.Status == ipsecStatusDegraded && st != nil && ipsecHasStatusChecks(st) {
-		h.evalIPSecStatusChecks(c, db, m, st)
-		return
+		return advanceIPSecStatusChecks(db, m, st, opts)
 	}
 
 	if st == nil || len(st.Ends) == 0 {
 		// Reopen / fresh-load after a terminal transition: the deploy record was
 		// cleared, so there are no ends — surface the persisted last_error as the
 		// reason so the banner isn't blank.
-		c.JSON(http.StatusOK, response.Success(gin.H{"tunnel_id": m.ID, "status": status, "ends": out, "note": m.LastError}))
-		return
+		return gin.H{"tunnel_id": m.ID, "status": m.Status, "ends": []ipsecDeployEndReport{}, "note": m.LastError}, false, nil
 	}
+
+	out := make([]ipsecDeployEndReport, 0, 2)
+	status := m.Status
+	note := ""
 
 	// Classify each end from the COLLECTOR REPORT (a collision-abort or mid-write
 	// failure is a *succeeded command* carrying aborted/conflict — command status
 	// alone is not enough). Merge CapturedUUIDs from EVERY parseable report — a
 	// FAILED end's partial captures are exactly what a compensating rollback needs.
-	pending, anyGood, anyBad, allAbortedPreWrite := false, false, false, true
+	pending, anyGood, anyBad, allAbortedPreWrite, anyMissing := false, false, false, true, false
 	failMsg := ""
-	var collisions []string
+	collisions := []string{}
 	anyConflict := false
 	unknown := make([]bool, len(st.Ends)) // outcome not provable (missing/expired/failed-cmd/unparseable)
 	for i := range st.Ends {
 		e := &st.Ends[i] // pointer: merge captured UUIDs into st for persistence
-		er := endReport{End: e.End, DeviceID: e.DeviceID, Status: "none"}
+		er := ipsecDeployEndReport{End: e.End, DeviceID: e.DeviceID, Status: "none"}
 		cmd, cerr := db.GetProbeCommandByCommandID(e.CommandID)
 		if cerr != nil {
-			httputil.InternalError(c, "Failed to read command", cerr)
-			return
+			return nil, false, advErr("Failed to read command", cerr)
 		}
-		if cmd == nil { // pruned/missing while deploying → unknown (may have written)
+		if cmd == nil { // pruned/missing → unknown (may have written)
 			er.Status = "missing"
-			anyBad, allAbortedPreWrite, unknown[i] = true, false, true
+			anyBad, allAbortedPreWrite, unknown[i], anyMissing = true, false, true, true
 			out = append(out, er)
 			continue
 		}
 		er.Status = cmd.Status
-		if json.Valid([]byte(cmd.Result)) {
-			er.Report = json.RawMessage(cmd.Result)
-		} else if cmd.Result != "" {
-			er.RawResult = cmd.Result
-		}
+		er.Report, er.RawResult = ipsecCommandReport(cmd)
 		switch cmd.Status {
 		case database.ProbeCommandStatusPending, database.ProbeCommandStatusDispatched:
 			pending, allAbortedPreWrite = true, false
@@ -2016,11 +2262,25 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 	}
 
 	// Only transition a non-terminal tunnel; never regress an already-terminal one.
-	// Exactly ONE guarded write per outcome (F2).
-	if m.Status == ipsecStatusDeploying {
+	// Exactly ONE guarded write per outcome (F2). A rebuild after a lost race
+	// (depth > 0) never writes from here: it only reports the stored row.
+	transitioned := false
+	if m.Status == ipsecStatusDeploying && opts.depth == 0 {
+		from := []string{ipsecStatusDeploying}
+		var won bool
+		var werr error
 		switch {
 		case pending:
-			// still deploying — no change
+			// still deploying — no change. Checked BEFORE the missing rule: a
+			// live command on the other end must not be abandoned in `error`.
+		case anyMissing:
+			// An apply result was pruned before anything evaluated it. The end
+			// may well have written — the tunnel may be up and carrying traffic —
+			// but nothing can prove it, so nothing is removed: the record is kept
+			// and the operator decides (Find on device, then Roll back or Reset).
+			status, note = ipsecStatusError, ipsecPrunedApplyReason
+			blob, _ := json.Marshal(st)
+			won, werr = ipsecTransition(db, id, from, status, note, string(blob), false, nil)
 		case !anyBad && anyGood:
 			// every deployable end applied + object-verified → SA-liveness
 			// verification (C2b-2b): enqueue a read-only ipsec_status probe per
@@ -2048,14 +2308,22 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 				}
 			}
 			blob, _ := json.Marshal(st)
-			_ = db.TransitionIPSecDeploy(id, []string{ipsecStatusDeploying}, status, "", string(blob), true, sCmds)
+			won, werr = ipsecTransition(db, id, from, status, "", string(blob), true, sCmds)
 		case allAbortedPreWrite:
 			// nothing was written on any end → keep the record; NO auto-rollback
 			// (there is nothing to reverse). Escape = operator rollback (clears it).
 			status = ipsecStatusError
+			note = firstNonEmpty(failMsg, "deploy aborted before any write")
 			blob, _ := json.Marshal(st)
-			_ = db.TransitionIPSecDeploy(id, []string{ipsecStatusDeploying}, status,
-				firstNonEmpty(failMsg, "deploy aborted before any write"), string(blob), false, nil)
+			won, werr = ipsecTransition(db, id, from, status, note, string(blob), false, nil)
+		case opts.Unattended && ipsecDeployOlderThan(st, ipsecUnattendedRollbackMaxAge):
+			// A deploy end failed long ago and nobody reviewed it. Removing
+			// config from two firewalls nobody is watching is not ours to do:
+			// the record is kept and the operator decides.
+			status = ipsecStatusError
+			note = "a deploy end failed long ago and nobody reviewed it — automatic rollback withheld; review, then Roll back or Reset (" + firstNonEmpty(failMsg, "deploy failed") + ")"
+			blob, _ := json.Marshal(st)
+			won, werr = ipsecTransition(db, id, from, status, note, string(blob), false, nil)
 		default:
 			// partial / some end wrote but not all-good → AUTO-ROLLBACK (compensate).
 			// Mark unproven ends FIRST, to completion — the marker loop must not be
@@ -2081,17 +2349,16 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 			}
 			if len(rbCmds) == 0 && len(rbFails) > 0 {
 				status = ipsecStatusError
+				note = "deploy failed and the automatic rollback could not be built (" + strings.Join(rbFails, "; ") + ") — roll back manually"
 				blob, _ := json.Marshal(st)
-				_ = db.TransitionIPSecDeploy(id, []string{ipsecStatusDeploying}, status,
-					"deploy failed and the automatic rollback could not be built ("+strings.Join(rbFails, "; ")+") — roll back manually", string(blob), false, nil)
+				won, werr = ipsecTransition(db, id, from, status, note, string(blob), false, nil)
 			} else {
 				st.Rollback = &ipsec.RollbackState{CommandIDs: rbIDs, StartedAt: time.Now().UTC().Format(time.RFC3339), Auto: true, Ends: rbEnds}
 				status = ipsecStatusRollingBack
 				note = "automatic rollback: a deploy end failed — reversing the tunnel"
 				blob, _ := json.Marshal(st)
-				_ = db.TransitionIPSecDeploy(id, []string{ipsecStatusDeploying}, status,
-					firstNonEmpty(failMsg, "deploy failed"), string(blob), false, rbCmds)
-				if len(rbCmds) == 0 {
+				won, werr = ipsecTransition(db, id, from, status, firstNonEmpty(failMsg, "deploy failed"), string(blob), false, rbCmds)
+				if won && len(rbCmds) == 0 {
 					// Every end was skipped — there is nothing to clean anywhere.
 					// Resolve it now instead of waiting for the next poll.
 					if rstatus, rreason, _, rerr := db.ResolveIPSecRollback(id); rerr == nil {
@@ -2100,28 +2367,46 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 				}
 			}
 		}
+		if werr != nil {
+			return nil, false, advErr("Failed to record the deploy outcome", werr)
+		}
+		if !pending && !won {
+			// Another writer (the UI poll or the background advancer) moved the
+			// row first. Describe what is STORED, not what this call computed.
+			return ipsecRebuildAfterLostRace(db, id, opts)
+		}
+		transitioned = won
 	}
 
-	// A terminal down keeps its reason in last_error; surface it on re-polls
-	// (the classify path only sets note on live transitions).
-	if note == "" && m.Status == ipsecStatusDown {
+	// A terminal keeps its reason in last_error; surface it on re-polls (the
+	// classify path only sets note on live transitions). When the background
+	// advancer or reconciler wrote the terminal before this poll ran, last_error
+	// is the ONLY place the reason exists.
+	if note == "" && (status == ipsecStatusDown || status == ipsecStatusError || status == ipsecStatusRollbackFailed) {
 		note = m.LastError
 	}
 
 	// On the deploying→degraded transition frame the SA probes were JUST
 	// enqueued — flag them in flight so the deploy modal keeps polling for the
 	// up/down resolution instead of stopping at the bare degraded frame.
-	saPending := status == ipsecStatusDegraded && st != nil && ipsecHasStatusChecks(st)
+	saPending := status == ipsecStatusDegraded && ipsecHasStatusChecks(st)
 
-	c.JSON(http.StatusOK, response.Success(gin.H{
+	frame := gin.H{
 		"tunnel_id": m.ID, "status": status, "note": note, "ends": out,
 		"conflict": anyConflict, "collisions": collisions, "sa_pending": saPending,
-	}))
+	}
+	if aerr := ipsecAttachRollbackContext(db, st, frame); aerr != nil {
+		return nil, false, advErr("Failed to read command", aerr)
+	}
+	return frame, transitioned, nil
 }
 
 // ipsecHasStatusChecks reports whether any deployed end carries an SA-liveness
 // probe to evaluate (C2b-2b).
 func ipsecHasStatusChecks(st *ipsec.DeployState) bool {
+	if st == nil {
+		return false
+	}
 	for i := range st.Ends {
 		if st.Ends[i].StatusCommandID != "" {
 			return true
@@ -2130,7 +2415,7 @@ func ipsecHasStatusChecks(st *ipsec.DeployState) bool {
 	return false
 }
 
-// evalIPSecStatusChecks drives a degraded tunnel to up / down / (stays)
+// advanceIPSecStatusChecks drives a degraded tunnel to up / down / (stays)
 // degraded from its per-end ipsec_status probes (C2b-2b). While any probe is
 // still in flight it answers sa_pending so the deploy modal keeps polling. The
 // RAW device document is parsed by the vendor driver's ParseStatus (server-side,
@@ -2138,8 +2423,8 @@ func ipsecHasStatusChecks(st *ipsec.DeployState) bool {
 // definitively down ⇒ down; anything else (probe failed/lost/unparseable,
 // collector too old to know ipsec_status, parser inconclusive) ⇒ STAY degraded —
 // a guessed up/down is worse than an honest degraded. All transitions are ONE
-// guarded write (F2); a lost race just re-polls.
-func (h *Handler) evalIPSecStatusChecks(c *gin.Context, db database.Store, m *models.IPSecTunnel, st *ipsec.DeployState) {
+// guarded write (F2); a lost race rebuilds the frame from the stored row.
+func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipsec.DeployState, opts advanceOpts) (gin.H, bool, error) {
 	id := m.ID
 	type saView struct {
 		End      int                 `json:"end"`
@@ -2171,8 +2456,7 @@ func (h *Handler) evalIPSecStatusChecks(c *gin.Context, db database.Store, m *mo
 		}
 		cmd, cerr := db.GetProbeCommandByCommandID(e.StatusCommandID)
 		if cerr != nil {
-			httputil.InternalError(c, "Failed to read command", cerr)
-			return
+			return nil, false, advErr("Failed to read command", cerr)
 		}
 		if cmd == nil {
 			inconclusive("SA probe result was lost")
@@ -2244,32 +2528,42 @@ func (h *Handler) evalIPSecStatusChecks(c *gin.Context, db database.Store, m *mo
 	}
 
 	if pending {
-		c.JSON(http.StatusOK, response.Success(gin.H{
+		return gin.H{
 			"tunnel_id": id, "status": m.Status, "sa_pending": true,
 			"note": "deployed and object-verified — verifying SA liveness…", "ends": out,
-		}))
-		return
+		}, false, nil
 	}
 
 	status := m.Status
 	note := ""
+	won := false
+	var werr error
+	attempted := false
 	switch {
 	case allUp && len(st.Ends) > 0:
 		status = ipsecStatusUp
 		note = "both ends deployed, object-verified, and SA up"
 		blob, _ := json.Marshal(st)
-		_ = db.TransitionIPSecDeploy(id, []string{ipsecStatusDegraded}, status, "", string(blob), false, nil)
+		attempted = true
+		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, status, "", string(blob), false, nil)
 	case anyDown:
 		status = ipsecStatusDown
 		note = "SA did not come up — " + strings.Join(append(downReasons, incReasons...), "; ")
 		blob, _ := json.Marshal(st)
-		_ = db.TransitionIPSecDeploy(id, []string{ipsecStatusDegraded}, status, note, string(blob), false, nil)
+		attempted = true
+		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, status, note, string(blob), false, nil)
 	default:
 		note = "SA liveness inconclusive — " + strings.Join(incReasons, "; ")
 	}
-	c.JSON(http.StatusOK, response.Success(gin.H{
+	if werr != nil {
+		return nil, false, advErr("Failed to record the SA outcome", werr)
+	}
+	if attempted && !won {
+		return ipsecRebuildAfterLostRace(db, id, opts)
+	}
+	return gin.H{
 		"tunnel_id": id, "status": status, "note": note, "ends": out, "sa_pending": false,
-	}))
+	}, won, nil
 }
 
 // ipsecApplyReportView is the minimal shape of the collector's ApplyReport the
@@ -2999,6 +3293,14 @@ func ipsecPlanRollbackEnd(db database.Store, m *models.IPSecTunnel, e ipsec.Depl
 	p := ipsecRollbackEndPlan{End: e.End, DeviceID: e.DeviceID}
 	dev, derr := db.GetDevice(e.DeviceID)
 	if derr != nil {
+		if !errors.Is(derr, gorm.ErrRecordNotFound) {
+			// A read that FAILED proves nothing about the device. Skipping it
+			// would count a live end as clean — and the background advancer
+			// can now start this rollback with nobody watching — so the end
+			// fails honestly instead, and the operator can retry the rollback.
+			p.FailReason = fmt.Sprintf("end %c (id %d): the device could not be read (%v) — roll back again", 'A'+e.End, e.DeviceID, derr)
+			return p
+		}
 		p.Skipped = true
 		p.SkipReason = fmt.Sprintf("end %c (id %d) no longer exists — nothing to clean", 'A'+e.End, e.DeviceID)
 		return p

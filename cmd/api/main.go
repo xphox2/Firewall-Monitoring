@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -38,7 +39,7 @@ import (
 // on every page load — that lets operators instantly verify whether
 // their redeploy actually shipped (a browser refresh alone won't update
 // embedded JS/HTML, since they're compiled into this binary).
-const ServerVersion = "0.11.467"
+const ServerVersion = "0.11.468"
 
 // runMigrateCmd implements `fwmon-api migrate` (AUDIT-044): connect, apply any
 // pending migrations, print status, exit non-zero on failure.
@@ -610,10 +611,20 @@ func main() {
 	// singleton primary now advances every rolling_back tunnel with the same
 	// ResolveIPSecRollback the poll uses; the guarded write makes a concurrent
 	// resolution with the poll benign.
+	//
+	// The SAME goroutine then runs the deploy advancer: deploying → degraded →
+	// up/down (and the automatic rollback of a fresh partial failure) used to
+	// advance only while a browser polled GET …/deploy, so a deploy nobody
+	// watched never finished. The two run SERIALLY on purpose — the deploy
+	// writes are guarded on status only, and the UUID banking keeps the status
+	// unchanged (see handlers.AdvanceIPSecDeploys).
+	//
+	// Each call recovers its own panic: logging.SafeGo recovers the goroutine
+	// but does not restart the loop, so one panic would stop both for good.
 	if isPrimary {
 		rollbackWorker := database.NewIPSecRollbackWorker(db)
 		logging.SafeGo("ipsec-rollback", func() {
-			log.Println("ipsec-rollback: reconciler started (advancing rolling_back tunnels every 15s)")
+			log.Println("ipsec-rollback: reconciler started (advancing rolling_back tunnels every 15s); ipsec-deploy-advancer: started (advancing deploying/degraded tunnels every 15s)")
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -621,12 +632,13 @@ func main() {
 				case <-bgCtx.Done():
 					return
 				case <-ticker.C:
-					rollbackWorker.Tick(bgCtx)
+					runRecovered("ipsec-rollback", func() { rollbackWorker.Tick(bgCtx) })
+					runRecovered("ipsec-deploy-advancer", func() { handlers.AdvanceIPSecDeploys(bgCtx, db) })
 				}
 			}
 		})
 	} else {
-		log.Println("ipsec-rollback: reconciler disabled (follower / not the singleton primary).")
+		log.Println("ipsec-rollback: reconciler and deploy advancer disabled (follower / not the singleton primary).")
 	}
 
 	setupRoutes(router, cfg, handler, authManager, db)
@@ -1504,4 +1516,15 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 
 		admin.POST("/api/irc/send", handler.SendIRCMessage)
 	}
+}
+
+// runRecovered runs one tick of a background loop and recovers its panic, so
+// the loop keeps ticking. logging.SafeGo only protects the goroutine itself.
+func runRecovered(name string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("%s: tick panicked (the loop continues): %v\n%s", name, r, debug.Stack())
+		}
+	}()
+	fn()
 }
