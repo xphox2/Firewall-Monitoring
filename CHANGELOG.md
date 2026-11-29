@@ -16,8 +16,9 @@ All notable changes to this project are documented in this file.
   on that revision, so only a change to the deploy record (a recheck) wakes it
   — not an unrelated update to the row.
 - A guardrail test parses the Go sources and fails if anything other than the
-  one transition function writes `deploy_json`, so a future writer cannot
-  forget the revision.
+  one transition function writes `deploy_json` — by column or field name, a
+  struct `Save`/`Updates` of a tunnel, or an assignment to `.DeployJSON` — so
+  a future writer cannot forget the revision.
 - **Upgrade all API instances together:** a v0.11.468 instance writes the
   record without moving the revision. (Production runs a single container.)
 

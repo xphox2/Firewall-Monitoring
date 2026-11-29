@@ -460,6 +460,9 @@ func scanTSDetail(src string) tsScan {
 			if c == '*' && next == '/' {
 				state = stCode
 				i++
+				// One space where the comment was, so `foo/* */bar` cannot
+				// join two tokens into a needle.
+				out = append(out, ' ')
 			} else if c == '\n' {
 				out = append(out, c)
 			}
@@ -529,11 +532,28 @@ func scanTSDetail(src string) tsScan {
 	return res
 }
 
+// tsScanPins is the number of regex literals the scanner must find in every
+// file a guardrail reads through it, taken from a TypeScript parse
+// (ui-v2/node_modules/typescript). A `/` misread as a regex — which would
+// swallow a comment and let a needle in it pass — changes the count and fails
+// loudly. A file not listed here cannot be read through the scanner at all.
+var tsScanPins = map[string]int{
+	"ui-v2/src/components/topology/ipsec-operation-panel.tsx": 0,
+	"ui-v2/src/pages/TopologyWorkspace.tsx":                   0,
+	"ui-v2/src/components/topology/ipsec-wizard.tsx":          0,
+	"ui-v2/src/lib/ipsec-ops.ts":                              0,
+	"ui-v2/src/lib/ipsec.ts":                                  4,
+	"ui-v2/src/lib/ipsec-ops.test.ts":                         7,
+	"ui-v2/e2e/ipsec-progress.spec.ts":                        11,
+	"cmd/api/static/js/admin-ipsec.js":                        14,
+	"ui-v2/src/lib/flows.ts":                                  20,
+}
+
 // readV2Code reads a V2 source file with its comments stripped, and fails the
 // test when the scanner did not end cleanly.
 func readV2Code(t *testing.T, rel string) string {
 	t.Helper()
-	return mustStripTS(t, rel, readV2(t, rel))
+	return mustStripTS(t, "ui-v2/src/"+rel, readV2(t, rel))
 }
 
 // readRepoCode is readV2Code for a path relative to the repository root
@@ -549,7 +569,14 @@ func readRepoCode(t *testing.T, rel string) string {
 
 func mustStripTS(t *testing.T, name, src string) string {
 	t.Helper()
-	code, ok := stripTSComments(src)
+	want, pinned := tsScanPins[name]
+	if !pinned {
+		t.Fatalf("%s is read through the comment scanner but has no regex-literal pin in tsScanPins — add its count from a TypeScript parse", name)
+	}
+	code, regexes, ok := scanTS(src)
+	if ok && regexes != want {
+		t.Fatalf("%s: the scanner found %d regex literals, the pin says %d — a `/` was misread (fix regexMayStart) or the file really changed (re-derive the pin from a TypeScript parse)", name, regexes, want)
+	}
 	if !ok {
 		t.Fatalf("%s: the comment scanner did not end in code state — a string, template or regex literal was misread, so its comments cannot be trusted as stripped. Fix scanTS (v2_workflow_parity_test.go) before relying on it.", name)
 	}

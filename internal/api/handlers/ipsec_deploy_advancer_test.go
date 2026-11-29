@@ -15,6 +15,7 @@ import (
 	"firewall-mon/internal/models"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // These tests drive the deploy saga through the BACKGROUND advancer only —
@@ -71,7 +72,7 @@ func advSetDeployedAt(t *testing.T, db *database.Database, id uint, at time.Time
 	st := deployStateOf(t, db, id)
 	st.DeployedAt = at.UTC().Format(time.RFC3339)
 	blob, _ := json.Marshal(st)
-	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).Update("deploy_json", string(blob)).Error; err != nil {
+	if err := db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).Updates(map[string]any{"deploy_json": string(blob), "deploy_rev": gorm.Expr("deploy_rev + 1")}).Error; err != nil {
 		t.Fatalf("set deployed_at: %v", err)
 	}
 }
@@ -691,8 +692,8 @@ func TestAdvancer_InconclusiveDegradedBacksOff(t *testing.T) {
 }
 
 // A recheck wakes a resting degraded tunnel on the next tick: the rest is keyed
-// on the row's updated_at, which the recheck's write moves — even when another
-// API instance served it.
+// on the deploy record's deploy_rev, which the recheck's write moves — even
+// when another API instance served it.
 func TestAdvancer_RecheckWakesARestingTunnel(t *testing.T) {
 	_, db, probe, id, st := advFixture(t)
 	for _, e := range st.Ends {

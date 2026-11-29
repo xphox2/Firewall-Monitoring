@@ -123,18 +123,11 @@ func TestScanTS_SameLineApostropheIsReported(t *testing.T) {
 // parse's comment ranges and was identical). A JSX slash misread as a regex
 // raises a count here and fails loudly.
 func TestScanTS_WholeFiles(t *testing.T) {
-	for _, tc := range []struct {
-		path    string
-		regexes int
-	}{
-		{"ui-v2/src/components/topology/ipsec-operation-panel.tsx", 0},
-		{"ui-v2/src/pages/TopologyWorkspace.tsx", 0},
-		{"ui-v2/src/components/topology/ipsec-wizard.tsx", 0},
-		{"ui-v2/src/lib/ipsec-ops.ts", 0},
-		{"ui-v2/src/lib/ipsec.ts", 4},
-		{"cmd/api/static/js/admin-ipsec.js", 14},
-		{"ui-v2/src/lib/flows.ts", 20},
-	} {
+	for path, regexes := range tsScanPins {
+		tc := struct {
+			path    string
+			regexes int
+		}{path, regexes}
 		data, err := os.ReadFile(filepath.Join("../..", tc.path))
 		if err != nil {
 			t.Fatalf("read %s: %v", tc.path, err)

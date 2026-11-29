@@ -64,7 +64,6 @@ func ipsecOneWriterProblems(t *testing.T, path, rel string) []string {
 		t.Fatalf("parse %s: %v", rel, err)
 	}
 	var problems []string
-	inDatabase := strings.HasPrefix(rel, "internal/database/")
 	for _, decl := range f.Decls {
 		fn, isFunc := decl.(*ast.FuncDecl)
 		name := ""
@@ -72,6 +71,9 @@ func ipsecOneWriterProblems(t *testing.T, path, rel string) []string {
 			name = fn.Name.Name
 		}
 		allowed := rel == "internal/database/ipsec.go" && name == "transitionIPSecDeploy"
+		// The discovery merge moves its CALLER'S snapshot to the record it
+		// wrote (adopt); that is an in-memory copy, not a write.
+		mayAssignSnapshot := rel == "internal/api/handlers/handlers_ipsec.go" && name == "ipsecMergeDiscovery"
 		types := map[string]string{}
 		if isFunc {
 			types = ipsecDeclaredTypes(fset, fn)
@@ -79,20 +81,39 @@ func ipsecOneWriterProblems(t *testing.T, path, rel string) []string {
 		ast.Inspect(decl, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.BasicLit:
-				if x.Kind == token.STRING && strings.Contains(x.Value, "deploy_json") && !allowed {
+				// Both spellings GORM accepts: the column and the field name.
+				if x.Kind == token.STRING && (strings.Contains(x.Value, "deploy_json") || strings.Contains(x.Value, "DeployJSON")) && !allowed {
 					problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": names deploy_json outside transitionIPSecDeploy — every write of the deploy record must go through it (it bumps deploy_rev)")
 				}
 			case *ast.KeyValueExpr:
 				if id, ok := x.Key.(*ast.Ident); ok && id.Name == "DeployJSON" {
 					problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": sets DeployJSON in a composite literal — write the record through transitionIPSecDeploy")
 				}
+			case *ast.AssignStmt:
+				for _, lhs := range x.Lhs {
+					if se, ok := lhs.(*ast.SelectorExpr); ok && se.Sel.Name == "DeployJSON" && !allowed && !mayAssignSnapshot {
+						problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": assigns .DeployJSON — a struct Save/Updates would then write the record without bumping deploy_rev; write it through transitionIPSecDeploy")
+					}
+				}
 			case *ast.CallExpr:
 				sel, ok := x.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "Save" || !inDatabase || len(x.Args) != 1 {
+				if !ok || len(x.Args) != 1 {
 					return true
 				}
-				if typ := ipsecArgType(fset, x.Args[0], types); typ == "" || strings.Contains(typ, "IPSecTunnel") {
-					problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": .Save( of a value that is (or may be) an IPSecTunnel — Save writes deploy_json without bumping deploy_rev")
+				switch sel.Sel.Name {
+				case "Save":
+					// Save writes every column. Anywhere in the scanned tree
+					// (handlers save through db.Gorm() too), an argument of
+					// unknown type is treated as possibly a tunnel.
+					if typ := ipsecArgType(fset, x.Args[0], types); typ == "" || strings.Contains(typ, "IPSecTunnel") {
+						problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": .Save( of a value that is (or may be) an IPSecTunnel — Save writes deploy_json without bumping deploy_rev")
+					}
+				case "Updates", "UpdateColumns":
+					// A STRUCT argument writes its non-zero fields, DeployJSON
+					// included; a map names its columns (checked above).
+					if typ := ipsecArgType(fset, x.Args[0], types); strings.Contains(typ, "IPSecTunnel") {
+						problems = append(problems, rel+":"+strconv.Itoa(fset.Position(x.Pos()).Line)+": ."+sel.Sel.Name+"( of an IPSecTunnel struct can write deploy_json without bumping deploy_rev")
+					}
 				}
 			}
 			return true

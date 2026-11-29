@@ -3167,6 +3167,9 @@ func (h *Handler) RollbackOrphanedIPSecTunnels(c *gin.Context) {
 			if werr := db.TransitionIPSecDeployIfUnchanged(m.ID, []string{m.Status}, m.DeployRev, m.Status, m.LastError, string(blob), false, []*models.ProbeCommand{cmd}); werr != nil {
 				rep.Action = "error"
 				rep.Error = "the discovery probe could not be started: " + werr.Error()
+				if errors.Is(werr, database.ErrIPSecDeployRecordChanged) {
+					rep.Error = "the tunnel changed while its discovery was starting (its record was updated in the background) — nothing was sent; run the bulk cleanup again"
+				}
 				report = append(report, rep)
 				continue
 			}
