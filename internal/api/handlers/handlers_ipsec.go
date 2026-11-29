@@ -679,9 +679,15 @@ func (h *Handler) PreflightIPSecTunnel(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, response.Error(fmt.Sprintf("end %c (%q): no IPSec driver", 'A'+i, intent.Ends[i].Vendor)))
 			return
 		}
-		port := dev.APIPort
-		if port == 0 {
-			port = 443
+		port := ipsecAPIPort(dev)
+		view := ipsec.ViewFor(intent, i)
+		steps := append(drv.PreflightProbe(view), drv.AdvisoryProbe(view)...)
+		// The IKE-TCP lockout guard's reads ride the same command. Like the
+		// advisory reads they are ReturnBody GETs kept OUT of PreflightProbe, so
+		// the deploy saga's collision precheck never sees them; only the
+		// server-side deploy gate (preflightGuard) evaluates them.
+		if g, ok := drv.(ipsec.Guarder); ok {
+			steps = append(steps, g.GuardProbe(view)...)
 		}
 		payload := ipsecPreflightPayload{
 			TunnelID:    m.ID,
@@ -695,7 +701,7 @@ func (h *Handler) PreflightIPSecTunnel(c *gin.Context) {
 			// Advisory reads ride the preflight command but are kept OUT of
 			// PreflightProbe (and therefore out of the deploy saga's collision
 			// precheck), so nothing derived from them can abort a write.
-			Steps: append(drv.PreflightProbe(ipsec.ViewFor(intent, i)), drv.AdvisoryProbe(ipsec.ViewFor(intent, i))...),
+			Steps: steps,
 		}
 		// api_token is intentionally marshaled here: this is the collector command
 		// payload (encrypted at rest by EnqueueProbeCommand, TLS-delivered, never
@@ -720,7 +726,7 @@ func (h *Handler) PreflightIPSecTunnel(c *gin.Context) {
 			httputil.InternalError(c, "Failed to enqueue preflight", eerr)
 			return
 		}
-		pfEnds = append(pfEnds, ipsec.PreflightEndState{End: i, DeviceID: dev.ID, CommandID: cmd.CommandID})
+		pfEnds = append(pfEnds, ipsec.PreflightEndState{End: i, DeviceID: dev.ID, CommandID: cmd.CommandID, Host: dev.IPAddress, Port: port})
 		enqueued = append(enqueued, ipsecPreflightEnqueued{
 			End: i, DeviceID: dev.ID, Vendor: intent.Ends[i].Vendor, ProbeID: *dev.ProbeID, CommandID: cmd.CommandID,
 		})
@@ -766,7 +772,12 @@ func (h *Handler) GetIPSecPreflightResult(c *gin.Context) {
 		// advisory step bodies in Report. They are advice about pre-existing
 		// device state, never a reason to withhold a deploy.
 		Advisories []ipsec.Advisory `json:"advisories,omitempty"`
-		RawResult  string           `json:"raw_result,omitempty"`
+		// Blockers are what the deploy gate would refuse on, judged exactly as
+		// DeployIPSecTunnel judges them (preflightGuard). Always a list; empty
+		// while the preflight is still running, so the panel never flashes red
+		// mid-run.
+		Blockers  []ipsec.Blocker `json:"blockers"`
+		RawResult string          `json:"raw_result,omitempty"`
 	}
 	// The intent is only needed to derive advisories; a stored intent that no
 	// longer decodes must not break reporting the preflight itself.
@@ -798,8 +809,9 @@ func (h *Handler) GetIPSecPreflightResult(c *gin.Context) {
 	}
 
 	out := make([]endReport, 0, 2)
+	now := time.Now()
 	for i, devID := range [2]uint{m.ADeviceID, m.BDeviceID} {
-		er := endReport{End: i, DeviceID: devID, Status: "none"}
+		er := endReport{End: i, DeviceID: devID, Status: "none", Blockers: []ipsec.Blocker{}}
 		var cmd *models.ProbeCommand
 		var cerr error
 		if rec := pfByEnd[i]; rec.cmdID != "" && rec.devID == devID {
@@ -814,6 +826,14 @@ func (h *Handler) GetIPSecPreflightResult(c *gin.Context) {
 				}
 			} else if cmd.Result != "" {
 				er.RawResult = cmd.Result
+			}
+			// The deploy gate's verdict for this end, once its preflight has
+			// finished (a running preflight shows no blocker yet).
+			if cmd.Status == database.ProbeCommandStatusSucceeded && ierr == nil && i < len(intent.Ends) {
+				if gr, ok := preflightReportGuard(db, m, intent, i, devID, now); ok {
+					er.Blockers = append(er.Blockers, gr.Blockers...)
+					er.Advisories = append(er.Advisories, gr.Advisories...)
+				}
 			}
 		}
 		out = append(out, er)
@@ -835,13 +855,8 @@ func preflightAdvisories(intent *ipsec.TunnelIntent, end int, result []byte) []i
 	if !ok {
 		return nil
 	}
-	var rep struct {
-		Checks []struct {
-			Check string `json:"check"`
-			Body  string `json:"body"`
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(result, &rep); err != nil {
+	rep, ok := parsePreflightReport(result)
+	if !ok {
 		return nil
 	}
 	bodies := make(map[string]string, len(rep.Checks))
@@ -1778,6 +1793,10 @@ func (h *Handler) DeployIPSecTunnel(c *gin.Context) {
 		probe uint
 	}
 	var preps []prepared
+	// Lockout blockers from every end are collected and reported together, and
+	// checked before (b), so a refused deploy enqueues nothing.
+	var blockers []ipsecDeployBlocker
+	now := time.Now()
 	for i := range intent.Ends {
 		vendor := intent.Ends[i].Vendor
 		if !ipsecApplyRunnerSupported(vendor) {
@@ -1802,6 +1821,20 @@ func (h *Handler) DeployIPSecTunnel(c *gin.Context) {
 			return
 		}
 		view := ipsec.ViewFor(intent, i)
+		// IKE-TCP lockout gate: a deploy whose phase1 would hand the API port to
+		// IKE cuts the API off — and the rollback with it — the moment it is
+		// written, and its verify still passes. Judged from this end's latest
+		// preflight, against the CURRENT intent and device address; fails closed.
+		if g, ok := drv.(ipsec.Guarder); ok {
+			gr, _, gerr := preflightGuard(db, m, intent, i, dev, drv, g, now)
+			if gerr != nil {
+				httputil.InternalError(c, "Failed to read the preflight", gerr)
+				return
+			}
+			for _, b := range gr.Blockers {
+				blockers = append(blockers, ipsecDeployBlocker{End: i, DeviceID: dev.ID, DeviceName: dev.Name, Blocker: b})
+			}
+		}
 		applyArt, rerr := drv.Render(view)
 		if rerr != nil {
 			c.JSON(http.StatusBadRequest, response.Error(fmt.Sprintf("end %c (%s): render failed: %v", 'A'+i, vendor, rerr)))
@@ -1826,10 +1859,7 @@ func (h *Handler) DeployIPSecTunnel(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, response.Error(fmt.Sprintf("end %c (%s): render-remove failed: %v", 'A'+i, vendor, rrerr)))
 			return
 		}
-		port := dev.APIPort
-		if port == 0 {
-			port = 443
-		}
+		port := ipsecAPIPort(dev)
 		commandID := uuid.NewString() // pre-generated so it's recorded before enqueue (atomic persist)
 		payload := ipsecApplyPayload{
 			TunnelID:       m.ID,
@@ -1869,6 +1899,10 @@ func (h *Handler) DeployIPSecTunnel(c *gin.Context) {
 			},
 			probe: *dev.ProbeID,
 		})
+	}
+	if len(blockers) > 0 {
+		c.JSON(http.StatusConflict, response.ErrorWithData(ipsecBlockedMessage(blockers), gin.H{"blockers": blockers}))
+		return
 	}
 	if len(preps) == 0 {
 		c.JSON(http.StatusBadRequest, response.Error("no deployable end — the tunnel has no FortiGate or OPNsense end with an apply runner"))
@@ -1936,6 +1970,15 @@ func (h *Handler) GetIPSecDeployResult(c *gin.Context) {
 		}
 		httputil.InternalError(c, msg, aerr)
 		return
+	}
+	// Hand-cleanup CLI for an end whose rollback reached its API on no step.
+	// Computed from the row as it stands AFTER the advance (which may have just
+	// written rollback_failed); always a list.
+	frame["manual_cleanup"] = []ipsecManualCleanup{}
+	if s, _ := frame["status"].(string); s == ipsecStatusRollbackFailed {
+		if cur, gerr := db.GetIPSecTunnel(id); gerr == nil {
+			frame["manual_cleanup"] = ipsecManualCleanupFor(db, cur)
+		}
 	}
 	c.JSON(http.StatusOK, response.Success(frame))
 }

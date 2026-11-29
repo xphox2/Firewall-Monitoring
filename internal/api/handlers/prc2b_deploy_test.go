@@ -69,7 +69,17 @@ func createTunnelRow(t *testing.T, db *database.Database, vA, vB string, devA, d
 	return row.ID
 }
 
+// deployReq deploys after seeding a fresh, CLEAR preflight for every guarded
+// (FortiGate) end — the IKE-TCP lockout gate refuses a deploy without one.
+// Tests of the gate itself use deployReqRaw.
 func deployReq(t *testing.T, h *Handler, id uint) (*gin.Context, int) {
+	t.Helper()
+	seedClearPreflight(t, h.db, id)
+	return deployReqRaw(t, h, id)
+}
+
+// deployReqRaw deploys with whatever preflight the tunnel already has.
+func deployReqRaw(t *testing.T, h *Handler, id uint) (*gin.Context, int) {
 	t.Helper()
 	c, rec := jsonReq(http.MethodPost, "/x", "")
 	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(id))}}

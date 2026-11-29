@@ -389,6 +389,62 @@ type ipsecApplyReportView struct {
 	Conflict      bool              `json:"conflict"`
 	Error         string            `json:"error"`
 	CapturedUUIDs map[string]string `json:"captured_uuids"`
+	// The collector lists only NON-OK steps (capped at 40, the rest counted in
+	// StepsOmitted); successes are only counted in StepsOK/StepsTotal.
+	StepsOK      int                  `json:"steps_ok"`
+	StepsTotal   int                  `json:"steps_total"`
+	StepsOmitted int                  `json:"steps_omitted"`
+	Steps        []ipsecApplyStepView `json:"steps"`
+}
+
+type ipsecApplyStepView struct {
+	Path   string `json:"path"`
+	Status int    `json:"status"`
+	Note   string `json:"note"`
+}
+
+// ipsecUnreachablePrefix is the note the collector's FortiGate remove gives a
+// step whose GET-before-DELETE never reached the API (fwapi/apply.go). The
+// OPNsense remove reports "delete failed: …" instead, so the all-unreachable
+// reading below is FortiGate-only by construction.
+const ipsecUnreachablePrefix = "unreachable: "
+
+// IPSecRemoveAllUnreachable reports whether a remove report reached the
+// device's API on NO step, and the underlying cause of the first failure
+// (e.g. "connection reset by peer").
+//
+// "Nothing was removed" must be PROVEN, not inferred from the listed steps:
+// the report lists only non-OK steps (capped), so it is true only when there
+// was at least one step, none succeeded, none were omitted from the list, and
+// every listed step failed with the unreachable note.
+func IPSecRemoveAllUnreachable(result []byte) (bool, string) {
+	var rv ipsecApplyReportView
+	if json.Unmarshal(result, &rv) != nil {
+		return false, ""
+	}
+	if rv.StepsTotal <= 0 || rv.StepsOK != 0 || rv.StepsOmitted != 0 || len(rv.Steps) != rv.StepsTotal {
+		return false, ""
+	}
+	for _, s := range rv.Steps {
+		if !strings.HasPrefix(s.Note, ipsecUnreachablePrefix) {
+			return false, ""
+		}
+	}
+	return true, ipsecNetCause(strings.TrimPrefix(rv.Steps[0].Note, ipsecUnreachablePrefix))
+}
+
+// ipsecNetCause reduces a raw Go network error ("Get \"https://…\": read tcp
+// a->b: read: connection reset by peer") to its cause ("connection reset by
+// peer"), capped so a message without ": " stays short.
+func ipsecNetCause(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndex(s, ": "); i >= 0 {
+		s = s[i+2:]
+	}
+	if r := []rune(s); len(r) > 120 {
+		s = string(r[:120]) + "…"
+	}
+	return s
 }
 
 // ipsecFirstNonEmpty returns the first non-blank value, or "".
@@ -500,7 +556,16 @@ func (d *Database) ResolveIPSecRollback(id uint) (status, reason string, done bo
 				reasons = append(reasons, label+": rollback report unparseable")
 			} else if !rv.Applied {
 				anyFail = true
-				reasons = append(reasons, label+": "+ipsecFirstNonEmpty(rv.Error, "some objects could not be removed"))
+				if all, cause := IPSecRemoveAllUnreachable([]byte(cmd.Result)); all {
+					// Nothing reached the device, so nothing was removed — say so
+					// instead of "see steps", and say how to get unstuck. (A
+					// FortiGate whose gateway interface carries the management
+					// address loses its API to IKE-over-TCP; SSH still works.)
+					reasons = append(reasons, label+": the device API could not be reached on any step ("+cause+") — nothing was removed. "+
+						"Restore API access (or remove the objects from the device CLI), then Retry rollback")
+				} else {
+					reasons = append(reasons, label+": "+ipsecFirstNonEmpty(rv.Error, "some objects could not be removed"))
+				}
 			} else if e.RollbackUnproven {
 				anyFail = true
 				reasons = append(reasons, label+" apply outcome was unknown and rollback could not prove the device is clean — verify manually")
