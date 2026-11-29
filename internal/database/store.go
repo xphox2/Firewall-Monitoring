@@ -232,8 +232,6 @@ type IPSecStore interface {
 	UpdateIPSecTunnel(m *models.IPSecTunnel) error
 	UpdateIPSecTunnelStatus(id uint, status, lastErr string) error
 	MarkIPSecTunnelDeployed(id uint, status, lastErr string) error
-	ClearIPSecDeployState(id uint, status, lastErr string) error
-	SetIPSecRollbackState(id uint, status, deployJSON string) error
 	SetIPSecPreflightState(id uint, preflightJSON string) error
 	TransitionIPSecDeploy(id uint, fromStatuses []string, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error
 	TransitionIPSecDeployIfUnchanged(id uint, fromStatuses []string, prevDeployJSON, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error

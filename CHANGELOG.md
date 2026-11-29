@@ -28,7 +28,8 @@ All notable changes to this project are documented in this file.
   row actions; View progress stays open to every viewer.
 - During an automatic rollback after a collision, the panel keeps the
   colliding objects as the reason the deploy failed and says the rollback
-  leaves them in place, instead of the "roll back, then deploy" advice.
+  leaves them in place, instead of the "roll back, then deploy" advice. The
+  classic console's progress window does the same.
 - The action buttons wrap on a phone instead of overflowing the card.
 
 ### Fixed — a deploy nobody watched never finished
@@ -73,7 +74,10 @@ All notable changes to this project are documented in this file.
   operator and bulk rollbacks, and the rollback terminal. A write computed a
   moment before another one could overwrite it — an orphaned SA probe, a lost
   discovery result, or a rollback record replaced by an older one. The stale
-  writer now loses and re-reads.
+  writer now loses and re-reads. A Rollback refused only because the record
+  changed in the background now says so ("try again") instead of "not in a
+  rollback-able state", and a Find on device whose findings could not be saved
+  says to read them again before rolling back.
 - A rollback end whose device could not be READ (any error other than "not
   found") was skipped as if the device were gone, so a transient database
   error could finish a rollback as clean with a live end untouched. That end

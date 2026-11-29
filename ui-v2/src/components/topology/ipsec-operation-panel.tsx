@@ -428,8 +428,8 @@ export function IpsecOperationPanel({
   // The run state is folded INSIDE the query function: the query's data is the
   // reduced run, so every rule that depends on earlier frames lives in
   // reduceRun and the render reads one value.
-  const runRef = useRef<RunState | null>(null);
-  if (runRef.current === null) runRef.current = initialRun(op, startedHere, startedAt);
+  const [initialRunState] = useState(() => initialRun(op, startedHere, startedAt));
+  const runRef = useRef<RunState>(initialRunState);
   const pollsRef = useRef(0);
   // Reads are stamped in REQUEST order. Two can overlap (Check again during
   // an interval read, a retry); a reply older than the last one folded is
@@ -458,13 +458,13 @@ export function IpsecOperationPanel({
         return { kind: 'preflight', result: lastPreflight.current as PreflightResult, polls: pollsRef.current };
       }
       const wire = await apiFetch<DeployFrameWire>(`/admin/api/ipsec/tunnels/${tunnelId}/deploy`);
-      const prior = runRef.current as RunState;
+      const prior = runRef.current;
       if (seq > foldedSeq.current) {
         foldedSeq.current = seq;
         runRef.current = reduceRun(prior, normaliseDeployFrame(wire), Date.now());
         pollsRef.current += 1;
       }
-      return { kind: 'deploy', run: runRef.current as RunState, polls: pollsRef.current };
+      return { kind: 'deploy', run: runRef.current, polls: pollsRef.current };
     },
     enabled: polling,
     gcTime: 0,

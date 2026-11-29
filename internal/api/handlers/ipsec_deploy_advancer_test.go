@@ -751,3 +751,84 @@ func TestRebuildAfterLostRace_DepthOneDegradedKeepsPolling(t *testing.T) {
 		t.Errorf("frame = %v, want a classify frame, degraded, sa_pending", frame)
 	}
 }
+
+// M-a: a refusal because the RECORD changed (status still allows the move) is
+// told apart from a refusal because the status no longer allows it — and is
+// still a lost race to every existing caller.
+func TestTransitionIfUnchanged_RecordChangedIsDistinct(t *testing.T) {
+	_, db, _, id, _ := advFixture(t)
+	row, _ := db.GetIPSecTunnel(id)
+	err := db.TransitionIPSecDeployIfUnchanged(id, []string{"deploying"}, row.DeployJSON+" ", "degraded", "", row.DeployJSON, false, nil)
+	if !errors.Is(err, database.ErrIPSecDeployRecordChanged) || !errors.Is(err, database.ErrIPSecConcurrentDeploy) {
+		t.Fatalf("record changed: err = %v, want ErrIPSecDeployRecordChanged (which is an ErrIPSecConcurrentDeploy)", err)
+	}
+	err = db.TransitionIPSecDeployIfUnchanged(id, []string{"up"}, row.DeployJSON, "degraded", "", row.DeployJSON, false, nil)
+	if errors.Is(err, database.ErrIPSecDeployRecordChanged) || !errors.Is(err, database.ErrIPSecConcurrentDeploy) {
+		t.Fatalf("wrong status: err = %v, want a plain ErrIPSecConcurrentDeploy", err)
+	}
+}
+
+// L-a (refuted, pinned): a RETIRED peer still exists and may still hold the
+// tunnel's objects, so its lost apply result IS lost evidence — error, record
+// kept, nothing removed. Only a PURGED peer is exempt.
+func TestAdvancer_RetiredPeerMissingRow_IsLostEvidence(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	advComplete(t, db, probe.ID, st.Ends[0].CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	advPruneCommand(t, db, st.Ends[1].CommandID)
+	if err := db.RetireDevice(st.Ends[1].DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	before := advCommandCount(t, db)
+	AdvanceIPSecDeploys(context.Background(), db)
+	if s, _ := advStatus(t, db, id); s != "error" {
+		t.Fatalf("status = %q, want error (a retired peer may still hold objects)", s)
+	}
+	if after := advCommandCount(t, db); after != before {
+		t.Errorf("queued %d commands on lost evidence", after-before)
+	}
+}
+
+// racingStore loses every guarded deploy write, as if another writer always
+// changed the record first.
+type racingStore struct{ database.Store }
+
+func (racingStore) TransitionIPSecDeployIfUnchanged(uint, []string, string, string, string, string, bool, []*models.ProbeCommand) error {
+	return database.ErrIPSecDeployRecordChanged
+}
+
+// M-b: a discovery whose findings could not be saved (lost twice) says so in
+// the report, so the operator does not roll back on unsaved findings.
+func TestDiscoveryReport_UnsavedMergeIsSurfaced(t *testing.T) {
+	h, db := setupTestHandler(t)
+	probe, _ := setupProbeAndDevice(t, db)
+	fw := makeFortiDevice(t, db, probe.ID, "203.0.113.9")
+	opn := makeOpnsenseDevice(t, db, probe.ID, "198.51.100.7")
+	id := createTunnelRow(t, db, "fortigate", "opnsense", fw.ID, opn.ID, 1)
+	deployAndSettle(t, h, db, id, "up")
+	if resp := discoverReq(t, h, id); resp.code != http.StatusOK {
+		t.Fatalf("discover = %d: %s", resp.code, resp.body)
+	}
+	st := deployStateOf(t, db, id)
+	name := id2name(t, db, id)
+	result, _ := json.Marshal(map[string]any{"steps": []map[string]any{
+		{"path": "/api/ipsec/connections/searchConnection", "status": 200, "body": `{"total":0,"rows":[]}`},
+		{"path": "/api/ipsec/pre_shared_keys/searchItem", "status": 200, "body": `{"total":0,"rows":[]}`},
+		{"path": "/api/firewall/filter/searchRule?searchPhrase=" + name, "status": 200, "body": `{"total":0,"rows":[]}`},
+	}})
+	advComplete(t, db, probe.ID, st.DiscoveryCommandID, "succeeded", string(result))
+	m, _ := db.GetIPSecTunnel(id)
+	intent, err := database.IPSecModelToIntent(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, rerr := ipsecDiscoveryReportFor(racingStore{db}, m, &st, intent)
+	if rerr != nil {
+		t.Fatalf("report: %v", rerr)
+	}
+	if !rep.MergeRaced || !strings.Contains(rep.Note, "could not be saved") {
+		t.Fatalf("an unsaved merge must be surfaced: raced=%v note=%q", rep.MergeRaced, rep.Note)
+	}
+	if got := deployStateOf(t, db, id).Ends[1].DiscoveryState; got != "" {
+		t.Errorf("nothing may be stored on a lost merge, got discovery state %q", got)
+	}
+}

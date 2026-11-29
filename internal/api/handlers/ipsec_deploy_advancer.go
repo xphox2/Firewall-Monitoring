@@ -39,7 +39,9 @@ import (
 // probe in flight, it rests for ipsecDegradedIdleRecheck — unless its row
 // changes (a recheck replacing the SA probes), which wakes it on the next
 // tick. The rest is keyed on the row's updated_at, read without loading the
-// tunnel, so it holds even when another API instance served the recheck.
+// tunnel, so it holds even when another API instance served the recheck. Any
+// write to the row moves that stamp (banking, a discovery merge), so the
+// back-off holds only while the row is untouched — erring towards reading.
 func AdvanceIPSecDeploys(ctx context.Context, db database.Store) {
 	stamps, err := db.ListIPSecTunnelStampsByStatus(ipsecAdvanceStatuses)
 	if err != nil {
