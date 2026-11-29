@@ -224,6 +224,9 @@ func TestDeployGate_PreflightRequired_409(t *testing.T) {
 		{"older than an hour", func(t *testing.T, db *database.Database, id uint, _ *models.Device) {
 			seedPreflight(t, db, id, seedOpts{enqueuedAt: time.Now().Add(-61 * time.Minute)})
 		}},
+		{"start time in the future", func(t *testing.T, db *database.Database, id uint, _ *models.Device) {
+			seedPreflight(t, db, id, seedOpts{enqueuedAt: time.Now().Add(2 * time.Hour)})
+		}},
 		{"unparseable enqueued_at", func(t *testing.T, db *database.Database, id uint, _ *models.Device) {
 			seedClearPreflight(t, db, id)
 			row, _ := db.GetIPSecTunnel(id)
@@ -411,6 +414,17 @@ func TestPreflightReport_PendingShowsNoBlocker(t *testing.T) {
 		if len(e.Blockers) != 0 {
 			t.Fatalf("end %d is still running, yet shows blockers %+v", e.End, e.Blockers)
 		}
+	}
+}
+
+// A preflight that failed must show the same "run preflight" blocker the
+// deploy 409 gives, not an empty panel that looks clear.
+func TestPreflightReport_FailedShowsPreflightRequired(t *testing.T) {
+	h, db, _, id, _ := guardFixture(t)
+	seedPreflight(t, db, id, seedOpts{status: database.ProbeCommandStatusFailed, result: "boom"})
+	ends := preflightGET(t, h, id)
+	if len(ends[0].Blockers) != 1 || ends[0].Blockers[0].Code != ipsec.BlockerPreflightRequired {
+		t.Fatalf("end A blockers = %+v, want one preflight_required", ends[0].Blockers)
 	}
 }
 

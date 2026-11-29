@@ -413,16 +413,19 @@ const ipsecUnreachablePrefix = "unreachable: "
 // device's API on NO step, and the underlying cause of the first failure
 // (e.g. "connection reset by peer").
 //
-// "Nothing was removed" must be PROVEN, not inferred from the listed steps:
-// the report lists only non-OK steps (capped), so it is true only when there
-// was at least one step, none succeeded, none were omitted from the list, and
-// every listed step failed with the unreachable note.
+// "Nothing was removed" is proven by steps_ok == 0, not inferred from the
+// listed steps. The report lists only non-OK steps, capped at 40, so a large
+// remove omits some; those are still failures (steps_ok counts every success).
+// It is true when there was at least one step, none succeeded, the listed and
+// omitted steps account for all of them, and every LISTED step failed with the
+// unreachable note. Requiring the full list would drop the wording and the
+// cleanup CLI for exactly the big tunnels where hand cleanup is most work.
 func IPSecRemoveAllUnreachable(result []byte) (bool, string) {
 	var rv ipsecApplyReportView
 	if json.Unmarshal(result, &rv) != nil {
 		return false, ""
 	}
-	if rv.StepsTotal <= 0 || rv.StepsOK != 0 || rv.StepsOmitted != 0 || len(rv.Steps) != rv.StepsTotal {
+	if rv.StepsTotal <= 0 || rv.StepsOK != 0 || len(rv.Steps) == 0 || rv.StepsOmitted < 0 || len(rv.Steps)+rv.StepsOmitted != rv.StepsTotal {
 		return false, ""
 	}
 	for _, s := range rv.Steps {
@@ -438,6 +441,12 @@ func IPSecRemoveAllUnreachable(result []byte) (bool, string) {
 // peer"), capped so a message without ": " stays short.
 func ipsecNetCause(s string) string {
 	s = strings.TrimSpace(s)
+	// The collector's friendlyNetErr rewrites some errors into a cause plus
+	// advice ("connection timed out — the API did not respond. Check that …");
+	// keep only the cause.
+	if i := strings.Index(s, " — "); i >= 0 {
+		s = s[:i]
+	}
 	if i := strings.LastIndex(s, ": "); i >= 0 {
 		s = s[i+2:]
 	}

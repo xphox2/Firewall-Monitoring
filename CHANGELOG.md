@@ -68,6 +68,22 @@ All notable changes to this project are documented in this file.
 - The all-unreachable rollback wording, the cleanup CLI by apply outcome, and a
   new golden frame for the V2 panel.
 
+### Review fixes
+
+- A port the device reports as JSON `null`, `0`, or outside 1-65535 now counts
+  as "not read" (fail closed). Before, `null` parsed as port 0, which could
+  clear a real lockout.
+- A rollback with more than 40 steps that reached the API on none of them
+  still gets the "nothing was removed" wording and the cleanup CLI. The
+  collector lists at most 40 failed steps, and `steps_ok == 0` already proves
+  nothing was removed.
+- The rollback cause drops the collector's advice text ("connection timed
+  out", not the whole paragraph).
+- A failed or expired preflight now shows the same "run preflight" blocker the
+  deploy refusal gives.
+- A preflight whose start time lies in the future no longer passes the 1-hour
+  freshness check.
+
 ## [0.11.469] - 2026-11-29
 
 ### Changed — the IPSec deploy record carries a revision

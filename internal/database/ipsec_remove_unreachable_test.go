@@ -18,8 +18,13 @@ func TestIPSecRemoveAllUnreachable(t *testing.T) {
 	}{
 		{"all six reset (fwm-t14)", `{"steps_ok":0,"steps_total":2,"steps":[{"path":"/a","status":0,"note":"` + reset + `"},{"path":"/b","status":0,"note":"` + reset + `"}]}`, true, "connection reset by peer"},
 		{"a step succeeded", `{"steps_ok":1,"steps_total":2,"steps":[{"path":"/a","status":0,"note":"` + reset + `"}]}`, false, ""},
-		{"steps omitted past the cap", `{"steps_ok":0,"steps_total":41,"steps_omitted":1,"steps":[{"path":"/a","status":0,"note":"` + reset + `"}]}`, false, ""},
+		// Past the collector's 40-row cap: steps_ok == 0 still proves nothing
+		// was removed, and listed + omitted must account for every step.
+		{"steps omitted past the cap, all listed unreachable", `{"steps_ok":0,"steps_total":2,"steps_omitted":1,"steps":[{"path":"/a","status":0,"note":"` + reset + `"}]}`, true, "connection reset by peer"},
+		{"steps omitted but a step succeeded", `{"steps_ok":1,"steps_total":3,"steps_omitted":1,"steps":[{"path":"/a","status":0,"note":"` + reset + `"}]}`, false, ""},
+		{"listed + omitted do not add up", `{"steps_ok":0,"steps_total":41,"steps_omitted":1,"steps":[{"path":"/a","status":0,"note":"` + reset + `"}]}`, false, ""},
 		{"fewer listed than total", `{"steps_ok":0,"steps_total":3,"steps":[{"path":"/a","status":0,"note":"` + reset + `"}]}`, false, ""},
+		{"collector friendly timeout keeps only the cause", `{"steps_ok":0,"steps_total":1,"steps":[{"path":"/a","status":0,"note":"unreachable: connection timed out — the API did not respond. Check that HTTPS admin access is enabled"}]}`, true, "connection timed out"},
 		{"OPNsense wording is never 'unreachable'", `{"steps_ok":0,"steps_total":1,"steps":[{"path":"/a","status":500,"note":"delete failed: HTTP 500"}]}`, false, ""},
 		{"no steps", `{"steps_ok":0,"steps_total":0}`, false, ""},
 		{"not JSON", `boom`, false, ""},

@@ -132,6 +132,29 @@ func TestGuards_DecisionTable(t *testing.T) {
 			in.Reads[gdGlobal] = ok200(globalBody(`"443"`))
 			return in
 		}, lockout, ""},
+		// A JSON null port must read as "not read", never as port 0 — 0 would
+		// differ from the API port and turn B false (a lockout let through).
+		{"ike-tcp-port null fails closed (A true)", "port1", func() ipsec.GuardInput {
+			in := base()
+			in.Reads[gdSettings] = ok200(settingsBody(`null`))
+			return in
+		}, undecidable, ""},
+		{"ike-tcp-port 0 is not a port (A true)", "port1", func() ipsec.GuardInput {
+			in := base()
+			in.Reads[gdSettings] = ok200(settingsBody(`0`))
+			return in
+		}, undecidable, ""},
+		{"ike-tcp-port out of range (A true)", "port1", func() ipsec.GuardInput {
+			in := base()
+			in.Reads[gdSettings] = ok200(settingsBody(`70000`))
+			return in
+		}, undecidable, ""},
+		{"admin-sport null with a NAT host and ike != dialled port fails closed", "port1", func() ipsec.GuardInput {
+			in := base()
+			in.Mgmt = ipsec.MgmtAccess{Host: "198.51.100.7", Port: 8443}
+			in.Reads[gdGlobal] = ok200(globalBody(`null`))
+			return in
+		}, undecidable, ""},
 		{"port-only translation: dial 8443, admin 443, ike 443", "port1", func() ipsec.GuardInput {
 			in := base()
 			in.Mgmt.Port = 8443

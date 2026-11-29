@@ -158,19 +158,36 @@ func cmdbRows(body []byte) ([]map[string]json.RawMessage, bool) {
 	return nil, false
 }
 
-// rawInt reads an int given as a JSON number or a numeric string.
+// rawInt reads a TCP port given as a JSON number or a numeric string.
+//
+// It must fail closed: json.Unmarshal accepts `null` into an int and leaves 0,
+// which would read as a real (non-matching) port and turn B false — a lockout
+// let through on a field the device did not actually report. So null, and any
+// value outside 1..65535, is "not read".
 func rawInt(raw json.RawMessage) (int, bool) {
+	t := strings.TrimSpace(string(raw))
+	if t == "" || t == "null" {
+		return 0, false
+	}
+	v := 0
 	var n int
-	if json.Unmarshal(raw, &n) == nil {
-		return n, true
-	}
 	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		if v, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
-			return v, true
+	switch {
+	case json.Unmarshal(raw, &n) == nil:
+		v = n
+	case json.Unmarshal(raw, &s) == nil:
+		p, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil {
+			return 0, false
 		}
+		v = p
+	default:
+		return 0, false
 	}
-	return 0, false
+	if v < 1 || v > 65535 {
+		return 0, false
+	}
+	return v, true
 }
 
 func rawString(raw json.RawMessage) string {

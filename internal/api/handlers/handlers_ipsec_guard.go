@@ -21,6 +21,10 @@ import (
 // evidence about the box being written now.
 const ipsecPreflightMaxAge = time.Hour
 
+// ipsecPreflightClockSkew is how far in the future a preflight's recorded start
+// may sit (server clock adjustments) before it is treated as unreadable.
+const ipsecPreflightClockSkew = 5 * time.Minute
+
 // ipsecAPIPort is the port the collector dials for a device's REST API.
 func ipsecAPIPort(dev *models.Device) int {
 	if dev.APIPort == 0 {
@@ -137,6 +141,10 @@ func preflightGuard(db database.Store, m *models.IPSecTunnel, intent *ipsec.Tunn
 		return preflightRequired(end, "the last preflight has no readable start time"), false, nil
 	case now.Sub(at) > ipsecPreflightMaxAge:
 		return preflightRequired(end, "the last preflight is more than an hour old"), false, nil
+	case at.Sub(now) > ipsecPreflightClockSkew:
+		// A start time in the future (clock skew, or a hand-edited record)
+		// would otherwise pass the age check indefinitely.
+		return preflightRequired(end, "the last preflight's start time is in the future"), false, nil
 	}
 	cmd, cerr := db.GetProbeCommandByCommandID(rec.CommandID)
 	if cerr != nil {

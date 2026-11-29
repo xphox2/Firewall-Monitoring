@@ -828,8 +828,10 @@ func (h *Handler) GetIPSecPreflightResult(c *gin.Context) {
 				er.RawResult = cmd.Result
 			}
 			// The deploy gate's verdict for this end, once its preflight has
-			// finished (a running preflight shows no blocker yet).
-			if cmd.Status == database.ProbeCommandStatusSucceeded && ierr == nil && i < len(intent.Ends) {
+			// finished, failed or expired (a running preflight shows no blocker
+			// yet; preflightReportGuard drops the pending case). A failed run
+			// must show the same "run preflight" blocker the deploy 409 gives.
+			if cmd.Status != database.ProbeCommandStatusPending && cmd.Status != database.ProbeCommandStatusDispatched && ierr == nil && i < len(intent.Ends) {
 				if gr, ok := preflightReportGuard(db, m, intent, i, devID, now); ok {
 					er.Blockers = append(er.Blockers, gr.Blockers...)
 					er.Advisories = append(er.Advisories, gr.Advisories...)
