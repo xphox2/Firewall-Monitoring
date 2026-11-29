@@ -133,6 +133,41 @@ export function formatDate(iso: string | null | undefined): string {
   }
 }
 
+/**
+ * Compact `MM/DD HH:MM:SS` timestamp in the console's display timezone,
+ * matching v1's flow-sample table while honouring the operator's zone setting.
+ */
+export function formatShortDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '—';
+  let tz: string | undefined;
+  try {
+    tz = localStorage.getItem(TZ_STORAGE_KEY) || undefined;
+  } catch {
+    tz = undefined;
+  }
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      ...(tz && tz !== 'local' ? { timeZone: tz } : {}),
+    }).formatToParts(d);
+    const get = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((p) => p.type === type)?.value ?? '00';
+    return `${get('month')}/${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`;
+  } catch {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(
+      d.getMinutes(),
+    )}:${pad(d.getSeconds())}`;
+  }
+}
+
 export function countryCodeToFlag(cc: string | null | undefined): string {
   if (!cc || cc.length !== 2) return '';
   const upper = cc.toUpperCase();

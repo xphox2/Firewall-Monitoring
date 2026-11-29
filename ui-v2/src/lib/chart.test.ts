@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   bucketSeconds,
+  colorWithAlpha,
   counterDeltasToBps,
   formatAxisValue,
   formatBitsPerSecond,
   formatValue,
   numOrNull,
+  seriesKind,
   toBitsPerSecond,
+  zeroAnchoredRange,
 } from './chart';
 
 describe('bucketSeconds', () => {
@@ -62,10 +65,15 @@ describe('formatters', () => {
     expect(formatAxisValue(1_500_000, 'bytes')).toBe('2MB');
   });
 
-  it('formats the legend value and treats null as a dash', () => {
+  it('formats the legend value per series kind and anchors bar ranges at zero', () => {
     expect(formatValue(null, 'percent')).toBe('—');
     expect(formatValue(12.34, 'percent')).toBe('12.3%');
     expect(formatValue(2048, 'bytes')).toBe('2KB');
+    expect(seriesKind({ kind: 'bytes' }, 'bps')).toBe('bytes');
+    expect(seriesKind({}, 'bps')).toBe('bps');
+    expect(zeroAnchoredRange(100)).toEqual([0, 110]);
+    expect(zeroAnchoredRange(0)).toEqual([0, 1]);
+    expect(colorWithAlpha('#36c98a', 0.3)).toBe('rgba(54, 201, 138, 0.3)');
   });
 });
 

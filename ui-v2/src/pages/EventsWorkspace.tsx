@@ -7,7 +7,8 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatBytes, formatCompactNumber, formatRelativeTime, countryCodeToFlag } from '@/lib/utils';
+import { cn, formatBytes, formatCompactNumber, formatRelativeTime } from '@/lib/utils';
+import { Flag } from '@/components/ui/flag';
 import {
   actionLabel,
   activityLabel,
@@ -405,9 +406,7 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
         header: 'Source',
         cell: ({ row }) => (
           <div className="font-mono text-xs">
-            {row.original.src_country && (
-              <span className="fwmon-flag mr-1">{countryCodeToFlag(row.original.src_country)}</span>
-            )}
+            <Flag code={row.original.src_country} className="mr-1" />
             <span className="text-text">{row.original.src_ip || '—'}</span>
             {row.original.src_port ? <span className="text-text-faint">:{row.original.src_port}</span> : null}
           </div>
@@ -418,9 +417,7 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
         header: 'Destination',
         cell: ({ row }) => (
           <div className="font-mono text-xs">
-            {row.original.dst_country && (
-              <span className="fwmon-flag mr-1">{countryCodeToFlag(row.original.dst_country)}</span>
-            )}
+            <Flag code={row.original.dst_country} className="mr-1" />
             <span className="text-text">{row.original.dst_ip || '—'}</span>
             {row.original.dst_port ? <span className="text-text-faint">:{row.original.dst_port}</span> : null}
           </div>

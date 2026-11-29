@@ -12,13 +12,30 @@ export const ME = {
   mfa_prompt_dismissed: true,
 };
 
+export interface RawResponse {
+  status?: number;
+  contentType: string;
+  body: string;
+}
+
 export interface ApiHandler {
   match: (url: URL) => boolean;
   method?: string;
-  /** Static body, or a function receiving the request (for POST capture). */
+  /** Static JSON data body, wrapped in `{ success, data }`. */
   body?: unknown;
-  onRequest?: (request: Request) => unknown;
+  /** Request callback returning JSON data (wrapped in `{ success, data }`), may be async. */
+  onRequest?: (request: Request) => unknown | Promise<unknown>;
+  /** Raw wire response (e.g. `text/event-stream`), bypassing the JSON envelope. */
+  raw?: RawResponse | ((request: Request) => RawResponse | Promise<RawResponse>);
   status?: number;
+}
+
+export interface InstallApiMocksOptions {
+  /**
+   * When true, any unmocked GET under `/admin/api/**` fails with 404 instead of
+   * falling through to the shared `[]` catch-all, while mutations still get `{ ok: true }`.
+   */
+  strict?: boolean;
 }
 
 function fulfill(route: Route, data: unknown, status = 200) {
@@ -31,10 +48,15 @@ function fulfill(route: Route, data: unknown, status = 200) {
 
 /**
  * Mock the admin API. Unknown GETs return an empty array (the shape most list
- * screens expect); unknown mutations return {ok:true}. Specs add precise
- * handlers for object-shaped endpoints and assertions.
+ * screens expect) unless `options.strict` is enabled; unknown mutations return
+ * `{ ok: true }`. Specs add precise handlers for object-shaped endpoints and
+ * assertions.
  */
-export async function installApiMocks(page: Page, handlers: ApiHandler[] = []) {
+export async function installApiMocks(
+  page: Page,
+  handlers: ApiHandler[] = [],
+  options: InstallApiMocksOptions = {},
+) {
   await page.route('**/admin/api/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -56,11 +78,29 @@ export async function installApiMocks(page: Page, handlers: ApiHandler[] = []) {
     for (const handler of handlers) {
       if (handler.method && handler.method !== method) continue;
       if (!handler.match(url)) continue;
-      const data = handler.onRequest ? handler.onRequest(request) : handler.body;
-      return fulfill(route, data, handler.status);
+      try {
+        if (handler.raw) {
+          const rawRes =
+            typeof handler.raw === 'function' ? await handler.raw(request) : handler.raw;
+          return await route.fulfill({
+            status: rawRes.status ?? handler.status ?? 200,
+            contentType: rawRes.contentType,
+            headers: { 'Cache-Control': 'no-cache' },
+            body: rawRes.body,
+          });
+        }
+        const data = handler.onRequest ? await handler.onRequest(request) : handler.body;
+        return await fulfill(route, data, handler.status);
+      } catch {
+        // Request or page closed while an async mock was intentionally held open.
+        return;
+      }
     }
     if (method !== 'GET') return fulfill(route, { ok: true });
+    if (options.strict) {
+      return fulfill(route, { error: `strict mock: unmocked GET ${url.pathname}` }, 404);
+    }
     return fulfill(route, []);
   });
-  await page.route('**/api/version', (route) => fulfill(route, { version: '0.11.376-e2e' }));
+  await page.route('**/api/version', (route) => fulfill(route, { version: '0.11.465-e2e' }));
 }

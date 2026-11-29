@@ -1,6 +1,45 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.465] - 2026-11-28
+
+### Fixed — Admin UI v2 Flows page brought to parity with classic `/admin/flows`
+
+- Rebuilt `/admin/v2/flows` in classic section order with URL-synced state across
+  all 16 filter/view keys (`hours` 1–2160 defaulting to `24`, `tab` defaulting to
+  `conversations`, active filter chips, and compact filter controls under the data
+  card tabs with mobile disclosure), removing background auto-polling of flow
+  statistics and samples.
+- Connected aggregate statistics to `GET /admin/api/flows/stats/stream` with live
+  step progress, elapsed timer, Cancel / Escape handling that preserves previous
+  figures, plain `/flows/stats` fallback before the first stream event,
+  reclassification status, per-panel and per-tile partial indicators, and a
+  3-mode Bandwidth Over Time chart (`Throughput`, `Transfer`, `Combined`) with
+  cursor hover readout.
+- Added batched GeoIP enrichment (`GET /admin/api/geo/lookup`) with `Twemoji Country Flags`
+  (`.fwmon-flag`) and ASN chips across Top Sources, Top Destinations, Top Countries,
+  Top ASNs, Top Conversations, Flow Samples, Detection Details, and the Flow Sample
+  Inspector; migrated shared `BarList`, `EventsWorkspace`, and `ThreatIntelWorkspace`
+  flag rendering onto `<Flag>`.
+- Added clickable ranking cards (no client-side row cap), time-bounded unacknowledged
+  detections (`unacked=true&hours=H`) with detail drawer and acknowledge action,
+  explicit Flow Samples pagination (`Load more`), and CSV export with classic's 22
+  columns in order plus 3 v2 extras (`app_category`, `direction`, `tcp_flags`),
+  protocol/source/event labels, trailing CRLF, formula-injection protection, and
+  `-recent-` filenames.
+- **Differences from v1 (`/admin/flows`):**
+  - The Detections card is hidden on a time-range change until the new range answers
+    (v1 keeps the previous range's rows dimmed).
+  - Flow Samples load when the **Flow Samples** tab is shown, not while hidden.
+  - **Load more** is disabled after a failed or cancelled new-filter load over
+    previous rows until **Retry** or **Refresh** succeeds for the active filter.
+  - **Top ASNs** organisation names are filled best-effort from page GeoIP lookups
+    and loaded samples (the stats endpoint returns bare `AS<n>`; v1 shows bare `AS<n>`).
+  - Exported CSV appends three extra v2 columns (`app_category`, `direction`,
+    `tcp_flags`) after v1's 22 columns.
+  - Refresh is disabled while a refreshed report is still running; Cancel in the
+    loading panel stops it.
+
 ## [0.11.464] - 2026-11-27
 
 ### Fixed — A flow summary that is "rebuilding" but not moving now alerts

@@ -165,11 +165,8 @@ func TestFlowSummaryStatusWired(t *testing.T) {
 		!strings.Contains(html, `id="alerting-g-flow-summary-stall"`) {
 		t.Error("the flow summary stall threshold is not both shown and saved on the Alerting page")
 	}
-	v2, err := os.ReadFile("../../ui-v2/src/pages/FlowsWorkspace.tsx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(v2), "/admin/api/flows/summary/status") {
+	v2Flows := readV2FlowsSurface(t)
+	if !strings.Contains(v2Flows, "/admin/api/flows/summary/status") {
 		t.Error("the v2 Flows page does not load the summary status")
 	}
 	v2alerting, err := os.ReadFile("../../ui-v2/src/pages/AlertingWorkspace.tsx")

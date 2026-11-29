@@ -2,6 +2,9 @@ export interface ChartSeries {
   label: string;
   color: string;
   values: Array<number | null>;
+  draw?: 'line' | 'bars';
+  kind?: ChartKind;
+  scale?: string;
 }
 
 export type ChartKind = 'percent' | 'bps' | 'bytes' | 'count';
@@ -95,6 +98,38 @@ export function formatValue(value: number | null, kind: ChartKind): string {
   if (kind === 'count') return `${Math.round(value)}`;
   if (kind === 'bps') return formatBitsPerSecond(value);
   return formatAxisValue(value, 'bytes');
+}
+
+/** Resolves a series' effective unit kind, defaulting to the chart's kind. */
+export function seriesKind(series: Pick<ChartSeries, 'kind'>, chartKind: ChartKind): ChartKind {
+  return series.kind ?? chartKind;
+}
+
+/** Zero-anchored y-scale bounds (`beginAtZero`) for bar series. */
+export function zeroAnchoredRange(dataMax: number | null | undefined): [number, number] {
+  const hi =
+    typeof dataMax === 'number' && Number.isFinite(dataMax) && dataMax > 0
+      ? dataMax + dataMax / 10
+      : 1;
+  return [0, hi];
+}
+
+/** Converts a `#rrggbb` or `rgb(r, g, b)` colour to `rgba(r, g, b, alpha)` for bar fills. */
+export function colorWithAlpha(color: string, alpha: number): string {
+  const trimmed = color.trim();
+  const hex6 = /^#([0-9a-fA-F]{6})$/.exec(trimmed);
+  if (hex6) {
+    const raw = hex6[1]!;
+    const r = parseInt(raw.slice(0, 2), 16);
+    const g = parseInt(raw.slice(2, 4), 16);
+    const b = parseInt(raw.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(trimmed);
+  if (rgb) {
+    return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`;
+  }
+  return trimmed;
 }
 
 /** Numeric coercion for JSON values that may be null/strings. */

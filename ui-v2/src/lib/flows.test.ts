@@ -1,12 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APP_CATEGORY_LABELS,
+  APP_CATEGORY_OPTIONS,
   EMPTY_FLOW_FILTERS,
+  FIREWALL_EVENT_LABELS,
+  FIREWALL_EVENT_OPTIONS,
+  FLOW_CSV_HEADERS,
+  FLOW_DIRECTION_LABELS,
+  FLOW_DIRECTIONS,
+  FLOW_PROTOCOLS,
+  FLOW_SOURCE_LABELS,
+  FLOW_SOURCE_OPTIONS,
   bucketToMs,
   buildFlowQuery,
   bytesToBpsPoints,
+  csvCell,
   exportFlowsCsv,
+  flowProtocolName,
+  formatEventCsvValue,
+  formatSourceCsvValue,
   isLikelyAddress,
   isValidDstPort,
+  isValidPort,
+  parseFlowDetections,
+  parseFlowReclassStatus,
+  parseFlowSamples,
+  parseFlowStats,
+  parseFlowSummaryHealth,
 } from './flows';
 
 describe('buildFlowQuery', () => {
@@ -18,7 +38,7 @@ describe('buildFlowQuery', () => {
     expect(q.has('limit')).toBe(false);
   });
 
-  it('encodes every filter plus paging', () => {
+  it('encodes every filter plus paging, including zero-valued enums', () => {
     const q = new URLSearchParams(
       buildFlowQuery(
         {
@@ -30,12 +50,12 @@ describe('buildFlowQuery', () => {
           dst: '198.51.100.9',
           dstPort: '443',
           servicePort: '500',
-          appCategory: '1',
-          direction: '2',
+          appCategory: '0',
+          direction: '0',
           dstCountry: 'us',
           dstAsn: '64500',
           flowSource: '0',
-          firewallEvent: '3',
+          firewallEvent: '0',
         },
         168,
         { limit: 200, offset: 400 },
@@ -48,12 +68,12 @@ describe('buildFlowQuery', () => {
     expect(q.get('dst_addr')).toBe('198.51.100.9');
     expect(q.get('dst_port')).toBe('443');
     expect(q.get('flow_source')).toBe('0');
-    expect(q.get('firewall_event')).toBe('3');
+    expect(q.get('firewall_event')).toBe('0');
     expect(q.get('probe_id')).toBe('3');
     expect(q.get('site_id')).toBe('2');
     expect(q.get('service_port')).toBe('500');
-    expect(q.get('app_category')).toBe('1');
-    expect(q.get('direction')).toBe('2');
+    expect(q.get('app_category')).toBe('0');
+    expect(q.get('direction')).toBe('0');
     // The country is upper-cased: the server stores it upper-case.
     expect(q.get('dst_country')).toBe('US');
     expect(q.get('dst_asn')).toBe('64500');
@@ -106,13 +126,20 @@ describe('filter validators', () => {
     expect(isLikelyAddress('AS64500')).toBe(false);
   });
 
-  it('accepts ports 1..65535 only', () => {
+  it('accepts ports 0..65535 only', () => {
     expect(isValidDstPort('')).toBe(true);
+    expect(isValidDstPort('0')).toBe(true);
     expect(isValidDstPort('443')).toBe(true);
     expect(isValidDstPort('65535')).toBe(true);
-    expect(isValidDstPort('0')).toBe(false);
+    expect(isValidDstPort('-1')).toBe(false);
     expect(isValidDstPort('65536')).toBe(false);
     expect(isValidDstPort('443x')).toBe(false);
+
+    expect(isValidPort('0')).toBe(true);
+    expect(isValidPort('65535')).toBe(true);
+    expect(isValidPort('')).toBe(false);
+    expect(isValidPort('-1')).toBe(false);
+    expect(isValidPort('65536')).toBe(false);
   });
 });
 
@@ -175,44 +202,215 @@ describe('bytesToBpsPoints', () => {
 });
 
 describe('exportFlowsCsv', () => {
-  it('writes a header and quotes separators, quotes and newlines', () => {
+  it('writes v1s 22 columns in order followed by v2s 3 extras, with source/event/protocol labels', () => {
+    expect(FLOW_CSV_HEADERS.slice(0, 22)).toEqual([
+      'timestamp',
+      'src_addr',
+      'src_port',
+      'dst_addr',
+      'dst_port',
+      'service_port',
+      'protocol',
+      'protocol_name',
+      'flow_source',
+      'firewall_event',
+      'bytes',
+      'packets',
+      'sampling_rate',
+      'device_id',
+      'probe_id',
+      'sampler_address',
+      'src_country',
+      'dst_country',
+      'src_asn',
+      'src_asn_org',
+      'dst_asn',
+      'dst_asn_org',
+    ]);
+    expect(FLOW_CSV_HEADERS.slice(22)).toEqual(['app_category', 'direction', 'tcp_flags']);
+
     const csv = exportFlowsCsv([
       {
         timestamp: '2026-10-20T14:00:00Z',
         src_addr: '203.0.113.5',
+        src_port: 51234,
         dst_addr: '198.51.100.9',
         dst_port: 443,
+        service_port: 443,
+        protocol: 6,
+        flow_source: 2,
+        firewall_event: 3,
+        bytes: 4096,
+        packets: 12,
+        sampling_rate: 512,
+        device_id: 1,
+        probe_id: 2,
+        sampler_address: '10.0.0.1',
+        src_country: 'CA',
+        dst_country: 'US',
+        src_asn: 64501,
+        src_asn_org: 'Example Transit',
+        dst_asn: 64502,
+        dst_asn_org: 'Example Cloud',
+        app_category: 1,
+        direction: 2,
+        tcp_flags: 16,
       },
-      { src_addr: 'a,b', dst_addr: 'say "hi"', app_category: 'line1\nline2' },
+      { src_addr: 'a,b', dst_addr: 'say "hi"', service_port: 0, app_category: 'line1\nline2' },
     ]);
+    expect(csv.endsWith('\r\n')).toBe(true);
     const lines = csv.split('\r\n');
+    expect(lines).toHaveLength(4);
+    expect(lines.at(-1)).toBe('');
+    expect(lines[0]).toBe(FLOW_CSV_HEADERS.join(','));
     expect(lines[0]).toContain('src_addr,src_port,dst_addr,dst_port');
-    expect(lines[1]).toContain('203.0.113.5');
+    const firstRow = lines[1]!.split(',');
+    expect(firstRow[6]).toBe('6');
+    expect(firstRow[7]).toBe('TCP');
+    expect(firstRow[8]).toBe('NetFlow v9');
+    expect(firstRow[9]).toBe('Denied');
+    expect(firstRow[14]).toBe('2');
+    expect(firstRow[15]).toBe('10.0.0.1');
+    expect(firstRow[16]).toBe('CA');
+    expect(firstRow[19]).toBe('Example Transit');
+    expect(firstRow[21]).toBe('Example Cloud');
+
+    // Absent flow_source / firewall_event default to sFlow / None, and service_port 0 is blank.
     expect(lines[2]).toContain('"a,b"');
     expect(lines[2]).toContain('"say ""hi"""');
+    expect(lines[2]).toContain(',sFlow,None,');
     expect(csv).toContain('"line1\nline2"');
   });
 
-  it('neutralises spreadsheet formula injection', () => {
+  it('neutralises spreadsheet formula injection while keeping exact plain negative numbers intact', () => {
+    expect(csvCell('-5')).toBe('-5');
+    expect(csvCell('-12.34')).toBe('-12.34');
+    expect(csvCell(-5)).toBe('-5');
+
+    expect(csvCell('-1+1')).toBe("'-1+1");
+    expect(csvCell("-2+3+cmd|' /C calc'!A0")).toBe("'-2+3+cmd|' /C calc'!A0");
+    expect(csvCell('-0+HYPERLINK("https://example.invalid","x")')).toBe(
+      '"\'-0+HYPERLINK(""https://example.invalid"",""x"")"',
+    );
+    expect(csvCell('\t-5')).toBe("'\t-5");
+    expect(csvCell('-cmd')).toBe("'-cmd");
+    expect(csvCell('=1+1')).toBe("'=1+1");
+    expect(csvCell('+1')).toBe("'+1");
+    expect(csvCell('@x')).toBe("'@x");
+
     const csv = exportFlowsCsv([
-      { src_addr: '=HYPERLINK("http://x")', dst_addr: '+1', app_category: '\t@SUM(A1)' },
+      {
+        src_addr: '=HYPERLINK("http://x")',
+        dst_addr: '+1',
+        src_asn_org: '-cmd|calc',
+        dst_asn_org: '@SUM(A1:A2)',
+        app_category: '\t@SUM(A1)',
+      },
     ]);
     expect(csv).toContain("'=HYPERLINK");
     expect(csv).toContain("'+1");
+    expect(csv).toContain("'-cmd|calc");
+    expect(csv).toContain("'@SUM(A1:A2)");
     expect(csv).toContain("'\t@SUM(A1)");
+  });
+
+  it('returns plain fallbacks for Object.prototype keys in protocol and CSV label formatters', () => {
+    expect(flowProtocolName('constructor')).toBe('constructor');
+    expect(flowProtocolName('toString')).toBe('toString');
+    expect(flowProtocolName('__proto__')).toBe('__proto__');
+    expect(formatSourceCsvValue('constructor')).toBe('constructor');
+    expect(formatSourceCsvValue('toString')).toBe('toString');
+    expect(formatEventCsvValue('constructor')).toBe('constructor');
+    expect(formatEventCsvValue('__proto__')).toBe('__proto__');
+
+    const csv = exportFlowsCsv([
+      {
+        protocol: 'constructor',
+        flow_source: 'constructor',
+        firewall_event: 'constructor',
+      },
+    ]);
+    expect(csv).not.toContain('function');
+    expect(csv).not.toContain('[object');
+    const row = csv.split('\r\n')[1]!.split(',');
+    expect(row[6]).toBe('constructor');
+    expect(row[7]).toBe('constructor');
+    expect(row[8]).toBe('constructor');
+    expect(row[9]).toBe('constructor');
   });
 });
 
+describe('label parity & response parsers', () => {
+  it('pins the full server id -> label tables for categories, directions, sources, events and protocols', () => {
+    expect(APP_CATEGORY_LABELS).toEqual({
+      '0': 'Unknown',
+      '1': 'Web',
+      '2': 'DNS',
+      '3': 'Email',
+      '4': 'File Share',
+      '5': 'VPN',
+      '6': 'Database',
+      '7': 'Remote Access',
+      '8': 'Streaming',
+      '9': 'VoIP',
+      '10': 'Backup',
+      '11': 'Management',
+      '12': 'P2P',
+      '13': 'ICMP',
+    });
+    expect(FLOW_DIRECTION_LABELS).toEqual({
+      '0': 'Unknown',
+      '1': 'Inbound',
+      '2': 'Outbound',
+      '3': 'Internal',
+      '4': 'External',
+    });
+    expect(FLOW_SOURCE_LABELS).toEqual({
+      '0': 'sFlow',
+      '1': 'NetFlow v5',
+      '2': 'NetFlow v9',
+      '3': 'IPFIX',
+    });
+    expect(FIREWALL_EVENT_LABELS).toEqual({
+      '0': 'None',
+      '1': 'Created',
+      '2': 'Deleted',
+      '3': 'Denied',
+      '4': 'Alert',
+      '5': 'Update',
+    });
+    expect(APP_CATEGORY_OPTIONS).toHaveLength(14);
+    expect(FLOW_DIRECTIONS).toHaveLength(5);
+    expect(FLOW_SOURCE_OPTIONS).toHaveLength(4);
+    expect(FIREWALL_EVENT_OPTIONS).toHaveLength(6);
+    expect(Object.keys(FLOW_PROTOCOLS)).toHaveLength(22);
+    expect(FLOW_PROTOCOLS['41']).toBe('IPv6');
+    expect(FLOW_PROTOCOLS['137']).toBe('MPLS-in-IP');
+  });
+
+  it('tolerates unexpected [] bodies in every response parser', () => {
+    expect(parseFlowStats([])).toEqual({});
+    expect(parseFlowStats(null)).toEqual({});
+    expect(parseFlowSamples([])).toEqual([]);
+    expect(parseFlowSamples({})).toEqual([]);
+    expect(parseFlowDetections([])).toEqual([]);
+    expect(parseFlowDetections({ detections: [{ id: 1 }] })).toEqual([{ id: 1 }]);
+    expect(parseFlowSummaryHealth([])).toBeNull();
+    expect(parseFlowReclassStatus([])).toBeNull();
+  });
+});
 
 describe('buildFlowQuery — the new filters', () => {
-  it('OMITS a service port that is not a port', () => {
+  it('accepts port 0 and OMITS a service/dst port outside 0..65535', () => {
     const base = { ...EMPTY_FLOW_FILTERS };
-    expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '0' }, 24)).has('service_port')).toBe(false);
+    expect(new URLSearchParams(buildFlowQuery({ ...base, dstPort: '0' }, 24)).get('dst_port')).toBe('0');
+    expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '0' }, 24)).get('service_port')).toBe('0');
+    expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '-1' }, 24)).has('service_port')).toBe(false);
     expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '65536' }, 24)).has('service_port')).toBe(false);
     expect(new URLSearchParams(buildFlowQuery({ ...base, servicePort: '443' }, 24)).get('service_port')).toBe('443');
   });
 
-  it('OMITS a direction that is not the server\'s numeric id', () => {
+  it("OMITS a direction that is not the server's numeric id", () => {
     const base = { ...EMPTY_FLOW_FILTERS };
     expect(new URLSearchParams(buildFlowQuery({ ...base, direction: 'outbound' }, 24)).has('direction')).toBe(false);
     expect(new URLSearchParams(buildFlowQuery({ ...base, direction: '2' }, 24)).get('direction')).toBe('2');
@@ -230,7 +428,6 @@ describe('buildFlowQuery — the new filters', () => {
     expect(new URLSearchParams(buildFlowQuery({ ...base, dstAsn: '64500' }, 24)).get('dst_asn')).toBe('64500');
   });
 });
-
 
 describe('buildFlowQuery — the app category is a numeric id', () => {
   it('OMITS a category NAME — the server parses it with ParseUint', () => {

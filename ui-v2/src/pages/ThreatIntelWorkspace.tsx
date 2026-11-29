@@ -12,7 +12,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch, ApiError } from '@/lib/api';
-import { cn, countryCodeToFlag, formatRelativeTime } from '@/lib/utils';
+import { cn, formatRelativeTime } from '@/lib/utils';
+import { Flag } from '@/components/ui/flag';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
@@ -221,7 +222,7 @@ function LookupTab() {
                   <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs text-text">
                     {result.country ? (
                       <>
-                        <span className="fwmon-flag">{countryCodeToFlag(result.country)}</span>
+                        <Flag code={result.country} />
                         {result.country}
                       </>
                     ) : (
