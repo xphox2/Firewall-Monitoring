@@ -2,6 +2,7 @@ package guardrails
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -112,12 +113,39 @@ func TestIPSecRollbackAndPhantomPeerUI(t *testing.T) {
 		"IPSEC_ROLLBACKABLE",
 		"rollback_failed",
 		"deploying",
-		// The poll that drives the saga to its terminal.
-		"/admin/api/ipsec/tunnels/${tunnel.id}/deploy",
 		"IPSEC_ROLLBACK_TERMINAL",
+		// The rollback is watched in the progress panel, not fired and forgotten.
+		"openRun(tunnelToRollback, 'rollback', true)",
+		"<IpsecOperationPanel",
 	} {
 		if !strings.Contains(body, needle) {
 			t.Errorf("TopologyWorkspace.tsx missing %q — the operator must be able to run a rollback from the V2 console", needle)
+		}
+	}
+
+	// The poll that drives the saga to its terminal moved into the progress
+	// panel (ui-v2/src/components/topology/ipsec-operation-panel.tsx), with the
+	// terminal rule in ui-v2/src/lib/ipsec-ops.ts. The intent is pinned, not
+	// the variable name: the panel GETs the deploy endpoint, and its terminal
+	// set holds both statuses a rollback settles on.
+	panelData, err := os.ReadFile("../../ui-v2/src/components/topology/ipsec-operation-panel.tsx")
+	if err != nil {
+		t.Fatalf("ipsec-operation-panel.tsx not found: %v", err)
+	}
+	opsData, err := os.ReadFile("../../ui-v2/src/lib/ipsec-ops.ts")
+	if err != nil {
+		t.Fatalf("lib/ipsec-ops.ts not found: %v", err)
+	}
+	if !regexp.MustCompile("apiFetch<DeployFrameWire>\\(`/admin/api/ipsec/tunnels/\\$\\{[A-Za-z.]+\\}/deploy`\\)").Match(panelData) {
+		t.Errorf("ipsec-operation-panel.tsx must poll GET /admin/api/ipsec/tunnels/:id/deploy — without the poll a rollback (or deploy) never reaches its terminal in the V2 console")
+	}
+	terminal := regexp.MustCompile(`(?s)const DEPLOY_TERMINAL = new Set\(\[(.*?)\]\)`).FindSubmatch(opsData)
+	if terminal == nil {
+		t.Fatalf("lib/ipsec-ops.ts: DEPLOY_TERMINAL not found — the poll's stop rule moved; update this guardrail")
+	}
+	for _, s := range []string{"'rolled_back'", "'rollback_failed'"} {
+		if !strings.Contains(string(terminal[1]), s) {
+			t.Errorf("DEPLOY_TERMINAL is missing %s — a rollback settling there would be polled forever", s)
 		}
 	}
 	// A decommissioned peer must NOT be drawn as a phantom external node.

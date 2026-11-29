@@ -5,11 +5,11 @@ feature-complete. This page is the single source of truth for what is missing,
 so an operator (or a reviewer) never has to guess whether a thin screen is a bug
 or an unbuilt feature.
 
-**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.467.
+**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.468.
 The baseline table is kept for history; the current-state table and the remaining
 gaps list below are the actionable view.
 
-## Current state (v0.11.467)
+## Current state (v0.11.468)
 
 | Area | State | Remaining |
 |---|---|---|
@@ -18,7 +18,7 @@ gaps list below are the actionable view.
 | Flows | At parity: SSE stats progress stream + Cancel/Esc, 24h default + 16-key URL-synced filters and chips, GeoIP flags + ASN chips, 3-mode bandwidth chart (Throughput/Transfer/Combined) with hover readout, 8 clickable ranking cards with partial badges, reclassification + summary status lines, detections detail drawer + ack, conversations default view, paginated samples + Load more, and 22 classic + 3 v2 CSV columns | — |
 | Syslog / Traps | At parity: stats charts, range pills, severity filtering, structured inspectors | — |
 | Threat Intel | At parity: lookup verdict, feed switch/status, indicator search/add/delete, storm tuning | — |
-| Topology / Connections / IPSec | Interactive Cytoscape map with alert rings and click-to-expand link/tunnel bundles + five-tab connection detail + structured IPSec preview | — |
+| Topology / Connections / IPSec | Interactive Cytoscape map with alert rings and click-to-expand link/tunnel bundles + five-tab connection detail + structured IPSec preview + live preflight/deploy/rollback/recheck progress panel | — |
 | Devices | At parity: charts, traffic, config diff/split with paired modifications, revision view+delete, HA, SD-WAN, ping SLA, security/licences, per-core resources, operational panels | — |
 | Collectors / Sites | At parity: probe approve/reject/commands/registration, site CRUD with region/country/timezone/parent hierarchy | — |
 | Alerts | At parity: filters, stats + per-type volume trend, by-type distribution, bulk ack/snooze, paging, linked flow detections, parsed syslog fields, incidents | — |
@@ -154,6 +154,9 @@ V2:
   rows again (they had one dropdown per line).
 - **v0.11.467** — The IPSec wizard's preview and "Find on device" no longer crash the Topology
   workspace when the server sends an empty list as null.
+- **v0.11.468** — IPSec Preflight, Deploy, Rollback and Recheck open a live progress panel (per-end
+  cards, phase timer, failure banner with Copy, inline Rollback/Reset, View progress); the server
+  now advances deploys in the background.
 
 ## Remaining gaps
 
