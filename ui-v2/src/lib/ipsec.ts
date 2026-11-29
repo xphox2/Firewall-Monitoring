@@ -132,6 +132,22 @@ export interface PreviewResponse {
   provisional: boolean;
 }
 
+/**
+ * Fill the preview's lists with [] where the server sent null or nothing.
+ *
+ * A Go nil slice marshals to null. The server sent `ends: null` for a blocked
+ * intent and `validation: null` for a clean one, and the wizard's `.length`
+ * reads took the whole workspace down. The server now always sends arrays;
+ * this keeps an older server (or the next nil slice) from doing it again.
+ */
+export function normalisePreview(res: PreviewResponse): PreviewResponse {
+  return {
+    ...res,
+    ends: (res.ends ?? []).map((e) => ({ ...e, auto_objects: e.auto_objects ?? [] })),
+    validation: res.validation ?? [],
+  };
+}
+
 export interface DeviceIface {
   name: string;
   type_name?: string;

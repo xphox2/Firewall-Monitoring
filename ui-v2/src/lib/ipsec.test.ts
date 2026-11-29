@@ -10,6 +10,7 @@ import {
   defaultIdentity,
   disabledPathsFrom,
   findingScope,
+  normalisePreview,
   identityError,
   pathKey,
   pruneDisabledPaths,
@@ -380,5 +381,45 @@ describe('switchEndDevice', () => {
 
   it('is a no-op when the same device is picked again', () => {
     expect(switchEndDevice(END, END.deviceId)).toBe(END);
+  });
+});
+
+describe('normalisePreview', () => {
+  // A Go nil slice arrives as null. A blocked intent sent `ends: null` and a
+  // clean one `validation: null`; the wizard's `.length` reads crashed the
+  // workspace ("Cannot read properties of null (reading 'length')").
+  it('turns null lists into empty arrays', () => {
+    const res = normalisePreview({
+      ends: null,
+      validation: null,
+      psk_autogen: true,
+      provisional: true,
+    } as unknown as Parameters<typeof normalisePreview>[0]);
+    expect(res.ends).toEqual([]);
+    expect(res.validation).toEqual([]);
+    expect(res.psk_autogen).toBe(true);
+  });
+
+  it('fills a rendered end whose auto_objects is null', () => {
+    const res = normalisePreview({
+      ends: [{ end: 0, vendor: 'fortigate', preview: 'x', auto_objects: null, steps: 2 }],
+      validation: [],
+      psk_autogen: false,
+      provisional: false,
+    } as unknown as Parameters<typeof normalisePreview>[0]);
+    expect(res.ends[0].auto_objects).toEqual([]);
+    expect(res.ends[0].steps).toBe(2);
+  });
+
+  it('leaves populated lists alone', () => {
+    const finding = { severity: 'warn', code: 'c', message: 'm' };
+    const res = normalisePreview({
+      ends: [{ end: 1, vendor: 'opnsense', preview: 'y', auto_objects: ['a'], steps: 1 }],
+      validation: [finding],
+      psk_autogen: false,
+      provisional: false,
+    });
+    expect(res.ends[0].auto_objects).toEqual(['a']);
+    expect(res.validation).toEqual([finding]);
   });
 });

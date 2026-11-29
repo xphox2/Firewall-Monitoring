@@ -12,6 +12,7 @@ import {
   findingScope,
   isAeadCipher,
   identityError,
+  normalisePreview,
   pathKey,
   pruneDisabledPaths,
   restoreCrypto,
@@ -330,7 +331,7 @@ export function IpsecWizard({
         method: 'POST',
         body,
       });
-      setPreview(res);
+      setPreview(normalisePreview(res));
       setPreviewedIntent(JSON.stringify(body));
       setPhase('verify');
     } catch (err) {

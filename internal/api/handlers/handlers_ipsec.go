@@ -446,9 +446,18 @@ func (h *Handler) PreviewIPSecTunnel(c *gin.Context) {
 // device config text back for a tunnel that can never be deployed. The blocking
 // findings still return — they are what the wizard anchors — and the client
 // already renders "no configuration yet" for empty ends.
+//
+// Both slices are always non-nil. A nil slice marshals to JSON null, and the v2
+// wizard reads `ends.length` and `validation.length` directly: a blocked intent
+// (no ends) or a clean one (no findings) crashed the whole workspace with
+// "Cannot read properties of null (reading 'length')". An empty list is the
+// honest answer in both cases.
 func renderPreviewEnds(intent *ipsec.TunnelIntent, findings []ipsec.Finding) ([]endPreview, []ipsec.Finding) {
+	if findings == nil {
+		findings = []ipsec.Finding{}
+	}
 	if ipsec.HasBlock(findings) {
-		return nil, findings
+		return []endPreview{}, findings
 	}
 	previews, cfindings, rerr := renderBothEnds(intent)
 	if rerr == nil {
@@ -462,7 +471,7 @@ func renderPreviewEnds(intent *ipsec.TunnelIntent, findings []ipsec.Finding) ([]
 		return previews, append(findings, cfindings...)
 	}
 	// Nothing blocked (checked above), so this is a validation gap: surface it.
-	return nil, append(findings, ipsec.Finding{
+	return []endPreview{}, append(findings, ipsec.Finding{
 		Severity: ipsec.SeverityBlock,
 		Code:     "render_failed",
 		Message:  "this tunnel cannot be rendered as configuration: " + rerr.Error(),
@@ -502,9 +511,13 @@ func renderBothEnds(intent *ipsec.TunnelIntent) ([]endPreview, []ipsec.Finding, 
 				Message:  fmt.Sprintf("end %c (%s): the device would reject this config — %s", 'A'+i, vendor, cf.String()),
 			})
 		}
+		autoObjects := art.AutoObjects
+		if autoObjects == nil {
+			autoObjects = []string{} // null would break the client's .length, as above
+		}
 		previews = append(previews, endPreview{
 			End: i, Vendor: vendor, Preview: art.PreviewText,
-			AutoObjects: art.AutoObjects, Steps: len(art.Steps),
+			AutoObjects: autoObjects, Steps: len(art.Steps),
 		})
 	}
 	return previews, cfindings, nil

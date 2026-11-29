@@ -1,6 +1,26 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.467] - 2026-11-28
+
+### Fixed — the v2 IPSec wizard crashed the Topology workspace on preview
+
+- Previewing a new or edited tunnel in `/admin/v2/topology?tab=ipsec` replaced
+  the page with "This workspace failed to render — Cannot read properties of
+  null (reading 'length')". The preview endpoints sent empty lists as JSON
+  `null`: `ends` whenever a finding blocked the render (a missing LAN interface,
+  an invalid identity, and so on), and `validation` whenever the design had no
+  findings at all. So the preview crashed whether the design was wrong or right.
+  The classic console was not affected.
+- `POST /admin/api/ipsec/preview` and `GET /admin/api/ipsec/tunnels/:id/preview`
+  now always send `ends`, `validation` and each end's `auto_objects` as arrays.
+  The v2 wizard also treats a missing or null list as empty, so an older server
+  cannot crash it either.
+- Tests: the Go tests read the raw JSON (decoding into a Go value hides the
+  difference between `null` and `[]`); a new Playwright spec,
+  `ui-v2/e2e/ipsec-wizard.spec.ts`, opens the wizard and previews against both
+  null shapes on desktop, tablet and mobile.
+
 ## [0.11.466] - 2026-11-28
 
 ### Fixed — Admin UI v2 filter bars took one line per filter
