@@ -446,9 +446,18 @@ func (h *Handler) PreviewIPSecTunnel(c *gin.Context) {
 // device config text back for a tunnel that can never be deployed. The blocking
 // findings still return — they are what the wizard anchors — and the client
 // already renders "no configuration yet" for empty ends.
+//
+// Both slices are always non-nil. A nil slice marshals to JSON null, and the v2
+// wizard reads `ends.length` and `validation.length` directly: a blocked intent
+// (no ends) or a clean one (no findings) crashed the whole workspace with
+// "Cannot read properties of null (reading 'length')". An empty list is the
+// honest answer in both cases.
 func renderPreviewEnds(intent *ipsec.TunnelIntent, findings []ipsec.Finding) ([]endPreview, []ipsec.Finding) {
+	if findings == nil {
+		findings = []ipsec.Finding{}
+	}
 	if ipsec.HasBlock(findings) {
-		return nil, findings
+		return []endPreview{}, findings
 	}
 	previews, cfindings, rerr := renderBothEnds(intent)
 	if rerr == nil {
@@ -462,7 +471,7 @@ func renderPreviewEnds(intent *ipsec.TunnelIntent, findings []ipsec.Finding) ([]
 		return previews, append(findings, cfindings...)
 	}
 	// Nothing blocked (checked above), so this is a validation gap: surface it.
-	return nil, append(findings, ipsec.Finding{
+	return []endPreview{}, append(findings, ipsec.Finding{
 		Severity: ipsec.SeverityBlock,
 		Code:     "render_failed",
 		Message:  "this tunnel cannot be rendered as configuration: " + rerr.Error(),
@@ -502,9 +511,13 @@ func renderBothEnds(intent *ipsec.TunnelIntent) ([]endPreview, []ipsec.Finding, 
 				Message:  fmt.Sprintf("end %c (%s): the device would reject this config — %s", 'A'+i, vendor, cf.String()),
 			})
 		}
+		autoObjects := art.AutoObjects
+		if autoObjects == nil {
+			autoObjects = []string{} // null would break the client's .length, as above
+		}
 		previews = append(previews, endPreview{
 			End: i, Vendor: vendor, Preview: art.PreviewText,
-			AutoObjects: art.AutoObjects, Steps: len(art.Steps),
+			AutoObjects: autoObjects, Steps: len(art.Steps),
 		})
 	}
 	return previews, cfindings, nil
@@ -1243,7 +1256,14 @@ func ipsecMergeDiscovery(db database.Store, m *models.IPSecTunnel, st *ipsec.Dep
 // The probe's result is re-read on every call, so the report is always
 // available — and the merge is idempotent, so a second call changes nothing.
 func ipsecDiscoveryReportFor(db database.Store, m *models.IPSecTunnel, st *ipsec.DeployState, intent *ipsec.TunnelIntent) (ipsecDiscoveryReport, error) {
-	rep := ipsecDiscoveryReport{TunnelID: m.ID, End: st.DiscoveryEnd, Status: "pending", Captures: map[string]string{}}
+	// Found and Unresolved start as empty lists, not nil: a nil slice marshals
+	// to JSON null, and the v2 Topology workspace reads `found.length` and
+	// `unresolved.length` directly, so a "none", "failed" or clean report
+	// crashed the page.
+	rep := ipsecDiscoveryReport{
+		TunnelID: m.ID, End: st.DiscoveryEnd, Status: "pending", Captures: map[string]string{},
+		Found: []ipsecDiscoveredObject{}, Unresolved: []string{},
+	}
 	if st.DiscoveryCommandID == "" {
 		rep.Status = "none"
 		rep.Note = "no discovery probe has been run for this tunnel"
@@ -1274,8 +1294,12 @@ func ipsecDiscoveryReportFor(db database.Store, m *models.IPSecTunnel, st *ipsec
 	}
 	outcome := ipsecParseDiscovery(steps, m.Name, cmd.Result)
 	rep.Status = "complete"
-	rep.Found = outcome.Found
-	rep.Unresolved = outcome.Unresolved
+	if outcome.Found != nil {
+		rep.Found = outcome.Found
+	}
+	if outcome.Unresolved != nil {
+		rep.Unresolved = outcome.Unresolved
+	}
 	rep.Unsearched = outcome.Unsearched
 	rep.Duplicates = outcome.Duplicates
 	rep.Captures = outcome.Captures

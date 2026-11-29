@@ -1,6 +1,32 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.467] - 2026-11-28
+
+### Fixed — the v2 IPSec wizard crashed the Topology workspace on preview
+
+- Previewing a new or edited tunnel in `/admin/v2/topology?tab=ipsec` replaced
+  the page with "This workspace failed to render — Cannot read properties of
+  null (reading 'length')". The preview endpoints sent empty lists as JSON
+  `null`: `ends` whenever a finding blocked the render (a missing LAN interface,
+  an invalid identity, and so on), and `validation` whenever the design had no
+  findings at all. Only a design with warnings but nothing blocking previewed.
+  The classic console was not affected.
+- "Find on device" on a deployed tunnel crashed the same workspace in the same
+  way when the device held nothing of the tunnel's or when the probe failed:
+  the discovery report sent `found` and `unresolved` as `null`.
+- `POST /admin/api/ipsec/preview`, `GET /admin/api/ipsec/tunnels/:id/preview`
+  and `GET /admin/api/ipsec/tunnels/:id/discover` now always send those lists
+  (and each preview end's `auto_objects`) as arrays. The v2 console also treats
+  a missing or `null` list as empty, so an older server cannot crash it either,
+  and its types now say the server's lists may be `null`.
+- Tests: the Go tests read the raw JSON (decoding into a Go value hides the
+  difference between `null` and `[]`) for both preview endpoints and for the
+  "none", "failed" and clean discovery reports. A new Playwright spec,
+  `ui-v2/e2e/ipsec-wizard.spec.ts`, previews against both `null` shapes and
+  runs "Find on device" against a clean device and a failed probe, on desktop,
+  tablet and mobile. Each fails without the fix.
+
 ## [0.11.466] - 2026-11-28
 
 ### Fixed — Admin UI v2 filter bars took one line per filter

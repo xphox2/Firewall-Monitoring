@@ -12,6 +12,7 @@ import {
   findingScope,
   isAeadCipher,
   identityError,
+  normalisePreview,
   pathKey,
   pruneDisabledPaths,
   restoreCrypto,
@@ -22,6 +23,7 @@ import {
   type IntentForm,
   type IpsecHints,
   type PreviewResponse,
+  type PreviewResponseWire,
   type ProfileName,
 } from '@/lib/ipsec';
 import { IpsecEndForm, type WizardDevice } from './ipsec-end-form';
@@ -326,11 +328,11 @@ export function IpsecWizard({
     setError(null);
     try {
       const body = buildIntent(form);
-      const res = await apiFetch<PreviewResponse>('/admin/api/ipsec/preview', {
+      const res = await apiFetch<PreviewResponseWire>('/admin/api/ipsec/preview', {
         method: 'POST',
         body,
       });
-      setPreview(res);
+      setPreview(normalisePreview(res));
       setPreviewedIntent(JSON.stringify(body));
       setPhase('verify');
     } catch (err) {

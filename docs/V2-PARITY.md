@@ -5,11 +5,11 @@ feature-complete. This page is the single source of truth for what is missing,
 so an operator (or a reviewer) never has to guess whether a thin screen is a bug
 or an unbuilt feature.
 
-**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.466.
+**Audit baseline:** v0.11.333 (296 audited units). **Current state:** v0.11.467.
 The baseline table is kept for history; the current-state table and the remaining
 gaps list below are the actionable view.
 
-## Current state (v0.11.466)
+## Current state (v0.11.467)
 
 | Area | State | Remaining |
 |---|---|---|
@@ -152,6 +152,8 @@ V2:
   and 7 CSV columns).
 - **v0.11.466** — Filter bars on Events, Syslog, Alerts, Traps and Threat Intel are compact wrapping
   rows again (they had one dropdown per line).
+- **v0.11.467** — The IPSec wizard's preview and "Find on device" no longer crash the Topology
+  workspace when the server sends an empty list as null.
 
 ## Remaining gaps
 

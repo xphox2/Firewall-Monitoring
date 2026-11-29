@@ -48,7 +48,7 @@ func TestV2IpsecWizardCallsTheRightEndpoints(t *testing.T) {
 
 	// The preview is a POST, and the create is a POST while the update is a
 	// PUT. A wizard that POSTs the update would create a second tunnel.
-	if !regexp.MustCompile(`const body = buildIntent\(form\);\s*const res = await apiFetch<PreviewResponse>\('/admin/api/ipsec/preview',\s*\{\s*method:\s*'POST',\s*body,`).MatchString(wizard) {
+	if !regexp.MustCompile(`const body = buildIntent\(form\);\s*const res = await apiFetch<PreviewResponse(?:Wire)?>\('/admin/api/ipsec/preview',\s*\{\s*method:\s*'POST',\s*body,`).MatchString(wizard) {
 		t.Error("the IPSec wizard does not POST the built intent to the preview endpoint")
 	}
 	// Save needs a preview of THIS design. The tabs are free, and an edit

@@ -823,6 +823,13 @@ interface IPSecDiscoveryReport {
   note?: string;
 }
 
+// What the server may actually send: an older server sends an empty list as
+// null. The discover mutation turns this into an IPSecDiscoveryReport.
+type IPSecDiscoveryReportWire = Omit<IPSecDiscoveryReport, 'found' | 'unresolved'> & {
+  found?: IPSecDiscoveredObject[] | null;
+  unresolved?: string[] | null;
+};
+
 function ipsecTunnelStatus(t: IPSecTunnelIntent): string {
   // `status` is the field the server sends. There is no `deploy_state` on the
   // wire — the deploy record is never serialized — so a fallback to it would
@@ -948,10 +955,15 @@ function IpsecTunnelsSubTab() {
       await apiFetch(`/admin/api/ipsec/tunnels/${tunnel.id}/discover`, { method: 'POST' });
       for (let attempt = 0; attempt < 30; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
-        const rep = await apiFetch<IPSecDiscoveryReport>(
+        const rep = await apiFetch<IPSecDiscoveryReportWire>(
           `/admin/api/ipsec/tunnels/${tunnel.id}/discover`,
         );
-        if (rep?.status && rep.status !== 'pending') return rep;
+        // A Go nil slice arrives as null; `found.length` / `unresolved.length`
+        // below would crash the workspace. The server now sends [], and an
+        // older server is covered here.
+        if (rep?.status && rep.status !== 'pending') {
+          return { ...rep, found: rep.found ?? [], unresolved: rep.unresolved ?? [] };
+        }
       }
       return null;
     },
