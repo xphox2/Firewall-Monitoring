@@ -332,6 +332,36 @@ describe('end cards', () => {
     expect(runReasonText(run)).toContain('could not prove');
   });
 
+  it("an operator rollback's reason never includes the original apply's old failure", () => {
+    const run = fold('rollback', false, [
+      {
+        status: 'rollback_failed',
+        op: 'rollback',
+        auto: false,
+        conflict: false,
+        note: 'end A: object in use',
+        ends: [{ end: 0, device_id: 1, status: 'succeeded', report: { op: 'apply', applied: false, error: 'old apply failure' } }],
+        rollback_ends: [{ end: 0, device_id: 1, status: 'succeeded', report: { op: 'remove', applied: false, error: 'object in use' }, skipped: false }],
+      },
+    ]);
+    expect(runReasonText(run)).toContain('object in use');
+    expect(runReasonText(run)).not.toContain('old apply failure');
+  });
+
+  it('an automatic rollback still keeps the apply failure as its reason', () => {
+    const run = fold('rollback', false, [
+      {
+        status: 'rolling_back',
+        op: 'rollback',
+        auto: true,
+        note: 'automatic rollback',
+        apply_ends: [{ end: 0, device_id: 1, status: 'succeeded', report: { op: 'apply', applied: false, error: 'addGateway rejected' } }],
+        rollback_ends: [],
+      },
+    ]);
+    expect(runReasonText(run)).toContain('addGateway rejected');
+  });
+
   it('applyFailureText skips removes and applied ends, and keeps raw output of a failed command', () => {
     const text = applyFailureText(
       normaliseDeployFrame({
@@ -394,5 +424,25 @@ describe('matchRun', () => {
     const closed = { v: null as { runId: number; polling: boolean } | null };
     setState(closed, (p) => matchRun(p, 3, (cur) => ({ ...cur, polling: true })));
     expect(closed.v).toBeNull();
+  });
+
+  it('closes only the panel that asked (a late reset reply)', () => {
+    const same = { v: { runId: 5, polling: true } as { runId: number; polling: boolean } | null };
+    setState(same, (p) => matchRun(p, 5, () => null));
+    expect(same.v).toBeNull();
+    const other = { v: { runId: 6, polling: true } as { runId: number; polling: boolean } | null };
+    setState(other, (p) => matchRun(p, 5, () => null));
+    expect(other.v).toEqual({ runId: 6, polling: true });
+  });
+});
+
+describe('preflight normaliser', () => {
+  it('a scalar JSON result is not a report', () => {
+    const pf = normalisePreflight({
+      tunnel_id: 1,
+      // A collector that answered with a bare JSON string.
+      ends: [{ end: 0, device_id: 1, status: 'failed', report: 'collector exploded' as unknown as null }],
+    });
+    expect(pf.ends[0].report).toBeNull();
   });
 });

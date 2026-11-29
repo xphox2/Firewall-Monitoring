@@ -1913,10 +1913,10 @@ type advanceOpts struct {
 // two firewalls nobody is looking at is the operator's decision, not ours.
 const ipsecUnattendedRollbackMaxAge = time.Hour
 
-// ipsecPrunedApplyReason is the last_error of a deploy whose apply results
-// were pruned (terminal command rows are deleted after 30 days) before
-// anything evaluated them.
-const ipsecPrunedApplyReason = "the apply results were pruned before the deploy was evaluated — the device may hold the tunnel; check it (Find on device), then Roll back or Reset"
+// ipsecPrunedApplyReason is the last_error of a deploy whose apply result is
+// gone (terminal command rows are deleted after 30 days) before anything
+// evaluated it, on an end whose device still exists.
+const ipsecPrunedApplyReason = "an end's apply result is no longer available (command results are kept 30 days), so the deploy cannot be evaluated — the device may hold the tunnel; check it (Find on device), then Roll back or Reset"
 
 // ipsecAdvanceError carries the operator-facing message the HTTP handler
 // reports for a failed read, so the extraction keeps the messages the poll
@@ -2085,11 +2085,14 @@ func ipsecDeployOlderThan(st *ipsec.DeployState, age time.Duration) bool {
 	return time.Since(t) > age
 }
 
-// ipsecTransition performs one guarded deploy write. A lost race
+// ipsecTransition performs one guarded deploy write, guarded on the status AND
+// on the deploy record this evaluation read (prev): a writer that kept the
+// status but changed the record (banking, discovery, a recheck) must not be
+// overwritten by a transition computed from the record before it. A lost race
 // (ErrIPSecConcurrentDeploy — another writer moved the row first) is reported
 // as transitioned=false with no error; any other failure is returned.
-func ipsecTransition(db database.Store, id uint, from []string, to, lastErr, blob string, setDeployedAt bool, cmds []*models.ProbeCommand) (bool, error) {
-	terr := db.TransitionIPSecDeploy(id, from, to, lastErr, blob, setDeployedAt, cmds)
+func ipsecTransition(db database.Store, id uint, from []string, prev, to, lastErr, blob string, setDeployedAt bool, cmds []*models.ProbeCommand) (bool, error) {
+	terr := db.TransitionIPSecDeployIfUnchanged(id, from, prev, to, lastErr, blob, setDeployedAt, cmds)
 	if terr == nil {
 		return true, nil
 	}
@@ -2202,7 +2205,15 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 		}
 		if cmd == nil { // pruned/missing → unknown (may have written)
 			er.Status = "missing"
-			anyBad, allAbortedPreWrite, unknown[i], anyMissing = true, false, true, true
+			anyBad, allAbortedPreWrite, unknown[i] = true, false, true
+			// A device purge deletes the device's command rows too. Its end has
+			// nothing left to remove (the rollback planner skips it), so it is
+			// not lost EVIDENCE: the compensating rollback can still clean the
+			// live end, as it always has. Only an end whose device still exists
+			// — or could not be read — makes the outcome unprovable.
+			if _, derr := db.GetDevice(e.DeviceID); !errors.Is(derr, gorm.ErrRecordNotFound) {
+				anyMissing = true
+			}
 			out = append(out, er)
 			continue
 		}
@@ -2280,7 +2291,7 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 			// and the operator decides (Find on device, then Roll back or Reset).
 			status, note = ipsecStatusError, ipsecPrunedApplyReason
 			blob, _ := json.Marshal(st)
-			won, werr = ipsecTransition(db, id, from, status, note, string(blob), false, nil)
+			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
 		case !anyBad && anyGood:
 			// every deployable end applied + object-verified → SA-liveness
 			// verification (C2b-2b): enqueue a read-only ipsec_status probe per
@@ -2308,14 +2319,14 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 				}
 			}
 			blob, _ := json.Marshal(st)
-			won, werr = ipsecTransition(db, id, from, status, "", string(blob), true, sCmds)
+			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, "", string(blob), true, sCmds)
 		case allAbortedPreWrite:
 			// nothing was written on any end → keep the record; NO auto-rollback
 			// (there is nothing to reverse). Escape = operator rollback (clears it).
 			status = ipsecStatusError
 			note = firstNonEmpty(failMsg, "deploy aborted before any write")
 			blob, _ := json.Marshal(st)
-			won, werr = ipsecTransition(db, id, from, status, note, string(blob), false, nil)
+			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
 		case opts.Unattended && ipsecDeployOlderThan(st, ipsecUnattendedRollbackMaxAge):
 			// A deploy end failed long ago and nobody reviewed it. Removing
 			// config from two firewalls nobody is watching is not ours to do:
@@ -2323,7 +2334,7 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 			status = ipsecStatusError
 			note = "a deploy end failed long ago and nobody reviewed it — automatic rollback withheld; review, then Roll back or Reset (" + firstNonEmpty(failMsg, "deploy failed") + ")"
 			blob, _ := json.Marshal(st)
-			won, werr = ipsecTransition(db, id, from, status, note, string(blob), false, nil)
+			won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
 		default:
 			// partial / some end wrote but not all-good → AUTO-ROLLBACK (compensate).
 			// Mark unproven ends FIRST, to completion — the marker loop must not be
@@ -2351,13 +2362,13 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 				status = ipsecStatusError
 				note = "deploy failed and the automatic rollback could not be built (" + strings.Join(rbFails, "; ") + ") — roll back manually"
 				blob, _ := json.Marshal(st)
-				won, werr = ipsecTransition(db, id, from, status, note, string(blob), false, nil)
+				won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, note, string(blob), false, nil)
 			} else {
 				st.Rollback = &ipsec.RollbackState{CommandIDs: rbIDs, StartedAt: time.Now().UTC().Format(time.RFC3339), Auto: true, Ends: rbEnds}
 				status = ipsecStatusRollingBack
 				note = "automatic rollback: a deploy end failed — reversing the tunnel"
 				blob, _ := json.Marshal(st)
-				won, werr = ipsecTransition(db, id, from, status, firstNonEmpty(failMsg, "deploy failed"), string(blob), false, rbCmds)
+				won, werr = ipsecTransition(db, id, from, m.DeployJSON, status, firstNonEmpty(failMsg, "deploy failed"), string(blob), false, rbCmds)
 				if won && len(rbCmds) == 0 {
 					// Every end was skipped — there is nothing to clean anywhere.
 					// Resolve it now instead of waiting for the next poll.
@@ -2384,6 +2395,21 @@ func advanceIPSecDeploy(db database.Store, m *models.IPSecTunnel, opts advanceOp
 	// is the ONLY place the reason exists.
 	if note == "" && (status == ipsecStatusDown || status == ipsecStatusError || status == ipsecStatusRollbackFailed) {
 		note = m.LastError
+	}
+
+	// A settled up/down frame shows the per-end SA it was decided from. When
+	// the background advancer made that transition, this is the only frame
+	// the panel sees, and it would otherwise carry no SA at all.
+	if (status == ipsecStatusUp || status == ipsecStatusDown) && ipsecHasStatusChecks(st) {
+		ev, eerr := ipsecEvalSA(db, m, st)
+		if eerr != nil {
+			return nil, false, advErr("Failed to read command", eerr)
+		}
+		for i := range out {
+			if i < len(ev.ends) {
+				out[i].SA = ev.ends[i].SA
+			}
+		}
 	}
 
 	// On the deploying→degraded transition frame the SA probes were JUST
@@ -2415,24 +2441,27 @@ func ipsecHasStatusChecks(st *ipsec.DeployState) bool {
 	return false
 }
 
-// advanceIPSecStatusChecks drives a degraded tunnel to up / down / (stays)
-// degraded from its per-end ipsec_status probes (C2b-2b). While any probe is
-// still in flight it answers sa_pending so the deploy modal keeps polling. The
-// RAW device document is parsed by the vendor driver's ParseStatus (server-side,
-// tunnel-aware). Transition rules: EVERY end's IKE+Child up ⇒ up; ANY end
-// definitively down ⇒ down; anything else (probe failed/lost/unparseable,
-// collector too old to know ipsec_status, parser inconclusive) ⇒ STAY degraded —
-// a guessed up/down is worse than an honest degraded. All transitions are ONE
-// guarded write (F2); a lost race rebuilds the frame from the stored row.
-func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipsec.DeployState, opts advanceOpts) (gin.H, bool, error) {
-	id := m.ID
-	type saView struct {
-		End      int                 `json:"end"`
-		DeviceID uint                `json:"device_id"`
-		Status   string              `json:"status"`
-		SA       *ipsec.TunnelStatus `json:"sa,omitempty"`
-	}
-	out := make([]saView, 0, len(st.Ends))
+// ipsecSAEndView is one end of an SA-liveness evaluation: the probe's command
+// status and, once parsed, the SA state.
+type ipsecSAEndView struct {
+	End      int                 `json:"end"`
+	DeviceID uint                `json:"device_id"`
+	Status   string              `json:"status"`
+	SA       *ipsec.TunnelStatus `json:"sa,omitempty"`
+}
+
+// ipsecSAEval is the read-only outcome of a tunnel's SA probes.
+type ipsecSAEval struct {
+	ends                    []ipsecSAEndView
+	pending, allUp, anyDown bool
+	downReasons, incReasons []string
+}
+
+// ipsecEvalSA reads and parses each end's SA-liveness probe. It writes
+// nothing: the degraded evaluation decides the transition from it, and a
+// settled up/down frame shows the same per-end SA it was decided from.
+func ipsecEvalSA(db database.Store, m *models.IPSecTunnel, st *ipsec.DeployState) (ipsecSAEval, error) {
+	out := make([]ipsecSAEndView, 0, len(st.Ends))
 	pending := false
 	allUp, anyDown := true, false
 	var downReasons, incReasons []string
@@ -2443,7 +2472,7 @@ func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipse
 
 	for i := range st.Ends {
 		e := &st.Ends[i]
-		sv := saView{End: e.End, DeviceID: e.DeviceID, Status: "none"}
+		sv := ipsecSAEndView{End: e.End, DeviceID: e.DeviceID, Status: "none"}
 		lbl := fmt.Sprintf("end %c", 'A'+e.End)
 		inconclusive := func(reason string) {
 			allUp = false
@@ -2456,7 +2485,7 @@ func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipse
 		}
 		cmd, cerr := db.GetProbeCommandByCommandID(e.StatusCommandID)
 		if cerr != nil {
-			return nil, false, advErr("Failed to read command", cerr)
+			return ipsecSAEval{}, cerr
 		}
 		if cmd == nil {
 			inconclusive("SA probe result was lost")
@@ -2527,6 +2556,27 @@ func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipse
 		out = append(out, sv)
 	}
 
+	return ipsecSAEval{ends: out, pending: pending, allUp: allUp, anyDown: anyDown, downReasons: downReasons, incReasons: incReasons}, nil
+}
+
+// advanceIPSecStatusChecks drives a degraded tunnel to up / down / (stays)
+// degraded from its per-end ipsec_status probes (C2b-2b). While any probe is
+// still in flight it answers sa_pending so the deploy modal keeps polling. The
+// RAW device document is parsed by the vendor driver's ParseStatus (server-side,
+// tunnel-aware). Transition rules: EVERY end's IKE+Child up ⇒ up; ANY end
+// definitively down ⇒ down; anything else (probe failed/lost/unparseable,
+// collector too old to know ipsec_status, parser inconclusive) ⇒ STAY degraded —
+// a guessed up/down is worse than an honest degraded. All transitions are ONE
+// guarded write (F2); a lost race rebuilds the frame from the stored row.
+func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipsec.DeployState, opts advanceOpts) (gin.H, bool, error) {
+	id := m.ID
+	ev, eerr := ipsecEvalSA(db, m, st)
+	if eerr != nil {
+		return nil, false, advErr("Failed to read command", eerr)
+	}
+	out, pending, allUp, anyDown := ev.ends, ev.pending, ev.allUp, ev.anyDown
+	downReasons, incReasons := ev.downReasons, ev.incReasons
+
 	if pending {
 		return gin.H{
 			"tunnel_id": id, "status": m.Status, "sa_pending": true,
@@ -2545,13 +2595,13 @@ func advanceIPSecStatusChecks(db database.Store, m *models.IPSecTunnel, st *ipse
 		note = "both ends deployed, object-verified, and SA up"
 		blob, _ := json.Marshal(st)
 		attempted = true
-		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, status, "", string(blob), false, nil)
+		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, m.DeployJSON, status, "", string(blob), false, nil)
 	case anyDown:
 		status = ipsecStatusDown
 		note = "SA did not come up — " + strings.Join(append(downReasons, incReasons...), "; ")
 		blob, _ := json.Marshal(st)
 		attempted = true
-		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, status, note, string(blob), false, nil)
+		won, werr = ipsecTransition(db, id, []string{ipsecStatusDegraded}, m.DeployJSON, status, note, string(blob), false, nil)
 	default:
 		note = "SA liveness inconclusive — " + strings.Join(incReasons, "; ")
 	}

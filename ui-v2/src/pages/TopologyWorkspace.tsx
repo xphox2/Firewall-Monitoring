@@ -997,11 +997,14 @@ function IpsecTunnelsSubTab() {
   // Reset force-clears a stuck deploy record without touching the devices; the
   // server's warning says exactly that, so it is shown, not swallowed.
   const resetMutation = useMutation({
-    mutationFn: async (tunnel: Pick<IPSecTunnelIntent, 'id' | 'name'>) =>
+    mutationFn: async ({ tunnel }: { tunnel: Pick<IPSecTunnelIntent, 'id' | 'name'>; runId: number }) =>
       apiFetch<{ warning?: string }>(`/admin/api/ipsec/tunnels/${tunnel.id}/deploy/reset`, { method: 'POST' }),
-    onSuccess: (res, tunnel) => {
+    onSuccess: (res, { tunnel, runId }) => {
       toast({ title: `Tunnel reset to draft: ${tunnel.name}`, description: res?.warning, variant: 'warning' });
-      closeOpPanel();
+      // Close only the panel that asked for the reset: by the time the reply
+      // arrives the operator may have opened another tunnel's.
+      if (visibleRun.current === runId) visibleRun.current = null;
+      setOpPanel((p) => matchRun(p, runId, () => null));
       queryClient.invalidateQueries({ queryKey: ['ipsec-tunnels'] });
       queryClient.invalidateQueries({ queryKey: ['vpn-map-data'] });
     },
@@ -1450,8 +1453,14 @@ function IpsecTunnelsSubTab() {
           onRollback={() =>
             openRun({ id: opPanel.tunnelId, name: opPanel.tunnelName }, 'rollback', true)
           }
-          onReset={() => resetMutation.mutate({ id: opPanel.tunnelId, name: opPanel.tunnelName })}
+          onReset={() =>
+            resetMutation.mutate({
+              tunnel: { id: opPanel.tunnelId, name: opPanel.tunnelName },
+              runId: opPanel.runId,
+            })
+          }
           resetPending={resetMutation.isPending}
+          canAct={isAdmin}
           onTerminal={onOpTerminal}
           deviceName={deviceName}
         />

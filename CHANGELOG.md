@@ -24,6 +24,8 @@ All notable changes to this project are documented in this file.
   classic console; the server refused the others.
 - The panel is titled correctly for an operator-initiated rollback. The
   classic console called that "Deploy failed".
+- The panel's inline Rollback and Reset are offered to admins only, like the
+  row actions; View progress stays open to every viewer.
 - The action buttons wrap on a phone instead of overflowing the card.
 
 ### Fixed — a deploy nobody watched never finished
@@ -47,7 +49,15 @@ All notable changes to this project are documented in this file.
   rollback that removed the tunnel from both firewalls, although nothing proved
   the deploy had failed. It now moves the tunnel to `error` with its record
   kept and the reason "the apply results were pruned before the deploy was
-  evaluated"; Find on device, Roll back and Reset all remain available.
+  evaluated"; Find on device, Roll back and Reset all remain available. An
+  end whose device was purged (which deletes its command rows too) does not
+  count: there is nothing on it to remove, so a fresh partial deploy still
+  cleans the live end automatically, as before.
+- A deploy transition is now guarded on the deploy record it was computed
+  from, not only on the status. A write that kept the status (the captured-UUID
+  banking, Find on device, a recheck replacing the SA probes) could be
+  overwritten by a transition computed a moment earlier — an orphaned SA probe
+  or a lost discovery result. The stale writer now loses and re-reads.
 - A rollback end whose device could not be READ (any error other than "not
   found") was skipped as if the device were gone, so a transient database
   error could finish a rollback as clean with a live end untouched. That end
@@ -61,8 +71,9 @@ All notable changes to this project are documented in this file.
   skip or failure reason); an automatic rollback also carries `apply_ends`.
   `collisions` is always a list (it was `null`). A terminal `error` or
   `rollback_failed` re-poll now carries its `last_error` as `note`, as `down`
-  already did. A poll that loses the write race to the background advancer
-  reports the stored row. The classic console reads `apply_ends` for the
+  already did. A settled `up`/`down` frame carries each end's `sa`. A poll
+  that loses the write race to the background advancer reports the stored
+  row. The classic console reads `apply_ends` for the
   failing steps when the advancer made the transition first.
 
 ## [0.11.467] - 2026-11-28

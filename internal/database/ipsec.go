@@ -308,6 +308,23 @@ func (d *Database) SetIPSecPreflightState(id uint, preflightJSON string) error {
 // reopens the terminal-write race). The caller pre-generates each cmd.CommandID
 // and records it in deployJSON before calling.
 func (d *Database) TransitionIPSecDeploy(id uint, fromStatuses []string, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error {
+	return d.transitionIPSecDeploy(id, fromStatuses, nil, toStatus, lastErr, deployJSON, setDeployedAt, cmds)
+}
+
+// TransitionIPSecDeployIfUnchanged is TransitionIPSecDeploy guarded ALSO on
+// the deploy record the caller read (prevDeployJSON).
+//
+// WHY: the status guard alone does not see a writer that keeps the status —
+// the captured-UUID banking, the discover POST and merge, and a recheck
+// (degraded → degraded with fresh SA probes). A transition computed from the
+// record read BEFORE such a write would otherwise overwrite it with the stale
+// blob: an orphaned probe, a lost discovery state. With this guard the stale
+// writer loses the race (ErrIPSecConcurrentDeploy) and re-reads instead.
+func (d *Database) TransitionIPSecDeployIfUnchanged(id uint, fromStatuses []string, prevDeployJSON, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error {
+	return d.transitionIPSecDeploy(id, fromStatuses, &prevDeployJSON, toStatus, lastErr, deployJSON, setDeployedAt, cmds)
+}
+
+func (d *Database) transitionIPSecDeploy(id uint, fromStatuses []string, prevDeployJSON *string, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error {
 	return d.db.Transaction(func(tx *gorm.DB) error {
 		fields := map[string]interface{}{
 			"status":      toStatus,
@@ -317,9 +334,11 @@ func (d *Database) TransitionIPSecDeploy(id uint, fromStatuses []string, toStatu
 		if setDeployedAt {
 			fields["last_deployed_at"] = time.Now()
 		}
-		res := tx.Model(&models.IPSecTunnel{}).
-			Where("id = ? AND status IN ?", id, fromStatuses).
-			Updates(fields)
+		q := tx.Model(&models.IPSecTunnel{}).Where("id = ? AND status IN ?", id, fromStatuses)
+		if prevDeployJSON != nil {
+			q = q.Where("deploy_json = ?", *prevDeployJSON)
+		}
+		res := q.Updates(fields)
 		if res.Error != nil {
 			return res.Error
 		}

@@ -236,6 +236,7 @@ type IPSecStore interface {
 	SetIPSecRollbackState(id uint, status, deployJSON string) error
 	SetIPSecPreflightState(id uint, preflightJSON string) error
 	TransitionIPSecDeploy(id uint, fromStatuses []string, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error
+	TransitionIPSecDeployIfUnchanged(id uint, fromStatuses []string, prevDeployJSON, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error
 	// ResolveIPSecRollback advances a rolling_back tunnel to its terminal state
 	// (one guarded write). Shared by the deploy poll, the bulk orphaned-rollback
 	// endpoint and the background reconciler so all three agree on the rules.

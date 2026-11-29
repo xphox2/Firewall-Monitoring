@@ -224,7 +224,8 @@ export function normalisePreflight(wire: PreflightResultWire | null | undefined)
     end: e.end,
     device_id: e.device_id,
     status: (e.status || 'none').toLowerCase(),
-    report: e.report ? { ...e.report, checks: e.report.checks ?? [] } : null,
+    // A scalar JSON result (a collector error string) is not a report.
+    report: e.report && typeof e.report === 'object' ? { ...e.report, checks: e.report.checks ?? [] } : null,
     advisories: e.advisories ?? [],
     raw_result: e.raw_result || undefined,
   }));
@@ -502,7 +503,12 @@ export function reduceRun(prev: RunState, frame: DeployFrame, now: number): RunS
     view.rollback = { ...r, report: r.report ?? prior?.report ?? null };
   }
 
-  const failText = applyFailureText([...frame.ends, ...frame.applyEnds]);
+  // An operator rollback's kept-record frames list the ORIGINAL apply reports;
+  // their old failure is not this run's reason (and their cards are hidden by
+  // showApply), so only a run that is — or compensates — a deploy folds them.
+  const explicitAuto = frame.auto !== undefined ? frame.auto : prev.explicitAuto;
+  const foldApply = (prev.op !== 'rollback' && prev.op !== 'recheck') || explicitAuto === true;
+  const failText = foldApply ? applyFailureText([...frame.ends, ...frame.applyEnds]) : '';
   const applyReason = failText.length > prev.applyReason.length ? failText : prev.applyReason;
 
   const sawRollback = prev.sawRollback || frame.kind === 'rollback';
@@ -526,7 +532,7 @@ export function reduceRun(prev: RunState, frame: DeployFrame, now: number): RunS
     status,
     note: frame.note || prev.note,
     saPending,
-    explicitAuto: frame.auto !== undefined ? frame.auto : prev.explicitAuto,
+    explicitAuto,
     sawRollback,
     conflict,
     collisions,
@@ -785,7 +791,7 @@ export function checkMark(c: PreflightCheck): string {
 export function matchRun<T extends { runId: number }>(
   panel: T | null,
   runId: number,
-  update: (p: T) => T,
+  update: (p: T) => T | null,
 ): T | null {
   if (!panel || panel.runId !== runId) return panel;
   return update(panel);

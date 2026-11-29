@@ -74,6 +74,12 @@ export interface IpsecOperationPanelProps {
   /** The operator confirmed an inline reset. */
   onReset: () => void;
   resetPending?: boolean;
+  /**
+   * Whether the viewer may run Rollback / Reset. Both are admin-only on the
+   * server, and View progress is open to every viewer, so the inline buttons
+   * follow the same rule as the row actions.
+   */
+  canAct?: boolean;
   /** Called once, when the run reaches its terminal state. */
   onTerminal: (status: string) => void;
   deviceName: (id: number) => string | undefined;
@@ -413,6 +419,7 @@ export function IpsecOperationPanel({
   onRollback,
   onReset,
   resetPending = false,
+  canAct = true,
   onTerminal,
   deviceName,
 }: IpsecOperationPanelProps) {
@@ -551,7 +558,9 @@ export function IpsecOperationPanel({
         </div>
       </div>
     );
-  } else if (failedRead) {
+  } else if (failedRead && !terminal) {
+    // A failed re-read after the run settled (Check again) must not replace
+    // the terminal banner, its reason and its Rollback / Reset.
     statusBlock = (
       <div
         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 p-3"
@@ -587,7 +596,7 @@ export function IpsecOperationPanel({
   } else if (terminal && run) {
     const outcome = runOutcome(run);
     const auto = runAuto(run);
-    const recoverable = run.status === 'error' || run.status === 'rollback_failed';
+    const recoverable = canAct && (run.status === 'error' || run.status === 'rollback_failed');
     statusBlock = (
       <div className={cn('space-y-2 rounded-lg border p-3', TONE_CLASSES[outcome.tone])}>
         <div className="flex flex-wrap items-center gap-2">

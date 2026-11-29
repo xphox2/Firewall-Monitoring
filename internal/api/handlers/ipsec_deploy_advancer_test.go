@@ -273,15 +273,15 @@ func TestAdvancer_PrunedApplyRow_ErrorNoRemoval(t *testing.T) {
 			before := advCommandCount(t, db)
 			if viaPoll {
 				body := advRawPoll(t, h, id)
-				if !strings.Contains(body, `"status":"error"`) || !strings.Contains(body, "pruned before the deploy was evaluated") {
+				if !strings.Contains(body, `"status":"error"`) || !strings.Contains(body, "no longer available") {
 					t.Errorf("the transition frame must carry the reason: %s", body)
 				}
 			} else {
 				AdvanceIPSecDeploys(context.Background(), db)
 			}
 			s, lastErr := advStatus(t, db, id)
-			if s != "error" || !strings.Contains(lastErr, "pruned") {
-				t.Fatalf("status = %q (%s), want error with the pruned reason", s, lastErr)
+			if s != "error" || !strings.Contains(lastErr, "no longer available") {
+				t.Fatalf("status = %q (%s), want error with the lost-result reason", s, lastErr)
 			}
 			if row, _ := db.GetIPSecTunnel(id); row.DeployJSON == "" {
 				t.Error("the deploy record must be kept for the operator's rollback")
@@ -413,5 +413,142 @@ func TestPlanRollbackEnd_TransientDeviceError_FailsNotSkipped(t *testing.T) {
 	}
 	if p := ipsecPlanRollbackEnd(db, m, st.Ends[0]); !p.Skipped {
 		t.Fatalf("a purged device must be skipped, got %+v", p)
+	}
+}
+
+// advUpDoc is a FortiGate SA document reporting the tunnel up.
+func advUpDoc(id uint) string {
+	doc, _ := json.Marshal(map[string]any{"vendor": "fortigate", "steps": []map[string]any{{"path": "/x", "status": 200,
+		"body": `{"results":[{"name":"fwm-t` + strconv.Itoa(int(id)) + `","connection-phase":"up","proxyid":[{"status":"up"}]}]}`}}})
+	return string(doc)
+}
+
+// When the ADVANCER writes up, the panel's next poll is a settled frame; it
+// must still show each end's SA.
+func TestDeployFrame_SettledUpCarriesSA(t *testing.T) {
+	h, db, probe, id, st := advFixture(t)
+	for _, e := range st.Ends {
+		advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	for _, e := range deployStateOf(t, db, id).Ends {
+		advComplete(t, db, probe.ID, e.StatusCommandID, "succeeded", advUpDoc(id))
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	if s, _ := advStatus(t, db, id); s != "up" {
+		t.Fatalf("status = %q, want up", s)
+	}
+	body := advRawPoll(t, h, id)
+	if strings.Count(body, `"sa":{`) != 2 {
+		t.Errorf("the settled up frame must carry both ends' SA: %s", body)
+	}
+}
+
+// A purged peer's command rows go with it. That end has nothing to remove, so
+// it is not lost evidence: a fresh partial deploy still compensates the live
+// end, as before.
+func TestAdvancer_PurgedPeerMissingRow_StillCompensates(t *testing.T) {
+	_, db, probe, id, st := advFixture(t)
+	advComplete(t, db, probe.ID, st.Ends[0].CommandID, "succeeded", `{"applied":true,"verified":true}`)
+	advPruneCommand(t, db, st.Ends[1].CommandID)
+	if err := db.Gorm().Unscoped().Delete(&models.Device{}, st.Ends[1].DeviceID).Error; err != nil {
+		t.Fatal(err)
+	}
+	AdvanceIPSecDeploys(context.Background(), db)
+	if s, lastErr := advStatus(t, db, id); s != "rolling_back" {
+		t.Fatalf("status = %q (%s), want rolling_back (the live end must be cleaned)", s, lastErr)
+	}
+	st2 := deployStateOf(t, db, id)
+	if st2.Rollback == nil || !st2.Rollback.Ends[1].Skipped || st2.Rollback.Ends[0].CommandID == "" {
+		t.Fatalf("want the purged end skipped and the live end removed: %+v", st2.Rollback)
+	}
+}
+
+// A writer that keeps the status but changes the record (banking, discovery,
+// recheck) between the advancer's read and its write must not be overwritten
+// by the stale blob — on the deploy path and the SA path.
+func TestAdvancer_SameStatusWriterIsNotOverwritten(t *testing.T) {
+	t.Run("deploying", func(t *testing.T) {
+		_, db, probe, id, st := advFixture(t)
+		for _, e := range st.Ends {
+			advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+		}
+		stale, _ := db.GetIPSecTunnel(id)
+		// A same-status writer (e.g. discovery) changes the record.
+		st2 := deployStateOf(t, db, id)
+		st2.DiscoveryCommandID = "disc-1"
+		blob, _ := json.Marshal(st2)
+		if err := db.TransitionIPSecDeploy(id, []string{"deploying"}, "deploying", "", string(blob), false, nil); err != nil {
+			t.Fatal(err)
+		}
+		before := advCommandCount(t, db)
+		frame, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{Unattended: true})
+		if err != nil || transitioned {
+			t.Fatalf("stale advance: transitioned=%v err=%v", transitioned, err)
+		}
+		if got := deployStateOf(t, db, id).DiscoveryCommandID; got != "disc-1" {
+			t.Errorf("the stale write overwrote the record (discovery id %q)", got)
+		}
+		if after := advCommandCount(t, db); after != before {
+			t.Errorf("the losing writer queued %d commands", after-before)
+		}
+		// The rebuild reads the stored row (depth 1 never writes from the
+		// classify switch), so it still reports deploying.
+		if frame["status"] != "deploying" {
+			t.Errorf("frame status = %v, want the stored deploying", frame["status"])
+		}
+		// The next tick, from the fresh record, advances it.
+		AdvanceIPSecDeploys(context.Background(), db)
+		if s, _ := advStatus(t, db, id); s != "degraded" {
+			t.Errorf("next tick: status = %q, want degraded", s)
+		}
+	})
+	t.Run("degraded (recheck)", func(t *testing.T) {
+		_, db, probe, id, st := advFixture(t)
+		for _, e := range st.Ends {
+			advComplete(t, db, probe.ID, e.CommandID, "succeeded", `{"applied":true,"verified":true}`)
+		}
+		AdvanceIPSecDeploys(context.Background(), db)
+		for _, e := range deployStateOf(t, db, id).Ends {
+			advComplete(t, db, probe.ID, e.StatusCommandID, "succeeded", advUpDoc(id))
+		}
+		stale, _ := db.GetIPSecTunnel(id)
+		// A recheck replaces the SA probes (degraded → degraded).
+		st2 := deployStateOf(t, db, id)
+		for i := range st2.Ends {
+			st2.Ends[i].StatusCommandID = "recheck-" + strconv.Itoa(i)
+		}
+		blob, _ := json.Marshal(st2)
+		if err := db.TransitionIPSecDeploy(id, []string{"degraded"}, "degraded", "", string(blob), false, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, transitioned, err := advanceIPSecDeploy(db, stale, advanceOpts{Unattended: true})
+		if err != nil || transitioned {
+			t.Fatalf("stale SA advance: transitioned=%v err=%v", transitioned, err)
+		}
+		if s, _ := advStatus(t, db, id); s != "degraded" {
+			t.Errorf("a stale SA result moved the rechecked tunnel to %q", s)
+		}
+		if got := deployStateOf(t, db, id).Ends[0].StatusCommandID; got != "recheck-0" {
+			t.Errorf("the recheck's probes were overwritten (%q)", got)
+		}
+	})
+}
+
+// Losing twice: the rebuild at depth 1 reports the stored row as it stands.
+func TestRebuildAfterLostRace_DepthOneReportsStoredRow(t *testing.T) {
+	_, db, _, id, _ := advFixture(t)
+	if err := db.UpdateIPSecTunnelStatus(id, "error", "stored reason"); err != nil {
+		t.Fatal(err)
+	}
+	frame, transitioned, err := ipsecRebuildAfterLostRace(db, id, advanceOpts{depth: 1})
+	if err != nil || transitioned {
+		t.Fatalf("rebuild: transitioned=%v err=%v", transitioned, err)
+	}
+	if frame["status"] != "error" || frame["note"] != "stored reason" {
+		t.Errorf("frame = %v, want the stored row", frame)
+	}
+	if ends, ok := frame["ends"].([]ipsecDeployEndReport); !ok || ends == nil {
+		t.Errorf("ends must be a non-nil list, got %#v", frame["ends"])
 	}
 }
