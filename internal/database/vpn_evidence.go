@@ -261,6 +261,11 @@ func vpnNameSet(blob string) map[string]bool {
 	names := decodeVPNNames(blob)
 	out := make(map[string]bool, len(names))
 	for _, n := range names {
+		// A blank name is never a tunnel (no row carries one): counting it
+		// would make a malformed [""] listing read as non-empty.
+		if strings.TrimSpace(n) == "" {
+			continue
+		}
 		out[strings.ToLower(n)] = true
 	}
 	return out

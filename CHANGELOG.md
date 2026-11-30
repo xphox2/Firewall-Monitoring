@@ -17,6 +17,11 @@ All notable changes to this project are documented in this file.
   non-empty list still had — its purpose is to ride out a bogus empty SNMP
   walk. A tunnel that list had already omitted stays removed, and so does its
   `VPN_TUNNEL_DOWN` auto-resolve.
+- **Upgrade note:** a writer whose two stored listings are both empty at
+  upgrade time has no non-empty listing to backfill from; it gets one from its
+  next non-empty listing and until then keeps the previous behaviour. A blank
+  tunnel name in a listing no longer counts as a listed tunnel. See
+  `MIGRATING.md` (migration v87).
 - **Tests:** a step-by-step replay of the live sequence through the real
   reader (kept tunnels and removed set asserted on every cycle, with SSH
   config siblings), the rule's edge cases, the upsert of the new columns, and

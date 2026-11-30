@@ -241,6 +241,22 @@ This is a one-time build cost on upgrade (a retained leaf at a time, the whole
 set spread across the migration window and the partition pass) plus the ongoing
 write amplification of three more indexes per daily leaf.
 
+## Database migration: server 0.11.472 (migration v87)
+
+v87 adds `vpn_inventories.listed_at` (timestamptz) and `listed_tunnels`
+(text): each collector writer's most recent NON-EMPTY tunnel listing, kept
+through any run of empty listings so the 10-minute empty-list debounce
+protects only the tunnels that listing still had. Both columns are nullable
+and added with `ADD COLUMN IF NOT EXISTS` (metadata-only, no table rewrite;
+`vpn_inventories` holds one row per device and writer).
+
+The migration backfills them from the stored snapshots: the current listing
+when it is non-empty, otherwise the previous one when it exists and is
+non-empty. A writer whose two stored listings are both empty gets them from
+its next non-empty listing; until then it keeps the 0.11.471 behaviour
+(debounce only). The backfill touches only rows still NULL, so a re-run is a
+no-op. Rolling back to 0.11.471 leaves the columns unused and harmless.
+
 ## Header / field reference
 
 For operators debugging a `curl` or a probe that won't register:

@@ -114,7 +114,11 @@ func TestVPNEvidenceEnds_BothEmptyUsesLastNonEmptyListing(t *testing.T) {
 		{"case-insensitive match keeps it", tptr(t0.Add(time.Minute)), names("E2E-A"), "e2e-a", t0, false},
 		{"never listed anything (first listing empty)", nil, nil, "e2e-b", t0, false},
 		{"listed_at set but no names (corrupt) proves nothing", tptr(t0.Add(time.Minute)), names(), "e2e-b", t0, false},
+		// Also the "inventory skipped in the tunnel's last cycle" case: its rows
+		// are newer than any stored listing, so it was never proven gone before
+		// the device emptied and the debounce rightly protects it.
 		{"row newer than the last non-empty listing", tptr(t0.Add(-time.Minute)), names("e2e-a"), "e2e-b", t0, false},
+		{"a blank-only listing ([\"\"]) proves nothing", tptr(t0.Add(time.Minute)), vpnNameSet(`[""]`), "e2e-b", t0, false},
 		{"row from the listing's own cycle", tptr(t0), names("e2e-a"), "e2e-b", t0, false},
 	}
 	for _, tc := range cases {
@@ -247,4 +251,38 @@ func TestMigrateV87_OnPriorSchemaBackfills(t *testing.T) {
 		t.Fatalf("re-run: %v", err)
 	}
 	check("after a re-run")
+}
+
+// Through the real reader: a bogus empty walk (non-empty → empty → empty,
+// inside the debounce) keeps every listed tunnel, and when the listing comes
+// back the tunnel stays kept and listed_* moves to the new listing.
+func TestVPNReaders_BogusEmptyWalkThenRelisting(t *testing.T) {
+	d := NewDatabaseForTesting(t)
+	const dev = 7
+	base := time.Now().UTC().Add(-30 * time.Minute).Truncate(time.Second)
+	at := func(k int) time.Time { return base.Add(time.Duration(k) * time.Minute) }
+	steps := [][]string{{"e2e-a"}, {"e2e-a"}, {}, {}, {}, {"e2e-a"}, {"e2e-a"}}
+	for k, listing := range steps {
+		cyc := at(k)
+		for _, n := range listing {
+			seedVPN(t, d, row(dev, n, n, "ipsec", VPNSourceSNMP, "up", cyc))
+		}
+		if err := d.SaveVPNInventory(dev, VPNSourceSNMP, cyc, listing, cyc.Add(time.Second)); err != nil {
+			t.Fatalf("step %d: save: %v", k, err)
+		}
+		rows, drops, err := d.getAllLatestVPNStatusesWithDropsAt(cyc.Add(2 * time.Second))
+		if err != nil {
+			t.Fatalf("step %d: read: %v", k, err)
+		}
+		if got := keptOn(rows, dev); got != "e2e-a" {
+			t.Errorf("step %d (listing %v): kept = %q, want e2e-a", k, listing, got)
+		}
+		if got := removedOn(drops, dev); got != "" {
+			t.Errorf("step %d (listing %v): removed = %q, want none", k, listing, got)
+		}
+	}
+	in := loadInv(t, d, dev, VPNSourceSNMP)
+	if in.ListedAt == nil || !in.ListedAt.Equal(at(len(steps)-1)) || in.ListedTunnels != `["e2e-a"]` || in.EmptySince != nil {
+		t.Fatalf("after the re-listing: listed_at=%v listed=%q empty_since=%v", in.ListedAt, in.ListedTunnels, in.EmptySince)
+	}
 }
