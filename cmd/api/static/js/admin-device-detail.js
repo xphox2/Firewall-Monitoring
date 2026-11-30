@@ -1345,8 +1345,8 @@
                 '<td><span class="badge ' + stateClass + '">' + esc(stateLabel) + '</span></td>' +
                 '<td><code style="color:var(--fwmon-accent);font-size:0.8rem;">' + esc(v.local_subnet || '-') + '</code></td>' +
                 '<td><code style="color:var(--fwmon-sig-ok);font-size:0.8rem;">' + esc(v.remote_subnet || '-') + '</code></td>' +
-                '<td>' + formatBytes(v.bytes_in) + '</td>' +
-                '<td>' + formatBytes(v.bytes_out) + '</td>' +
+                '<td>' + tunnelBytes(v, v.bytes_in) + '</td>' +
+                '<td>' + tunnelBytes(v, v.bytes_out) + '</td>' +
                 // Uptime column (v0.10.217, bundle D4): for currently-up
                 // tunnels show how long they've been up; for currently-
                 // down tunnels show "last seen up X ago" if we have a
@@ -1382,8 +1382,8 @@
                             '<div class="detail-item"><span class="label">Mode</span><span class="value">' + esc(v.mode || '-') + '</span></div>' +
                             '<div class="detail-item"><span class="label">Local Subnet</span><span class="value">' + esc(v.local_subnet || '-') + '</span></div>' +
                             '<div class="detail-item"><span class="label">Remote Subnet</span><span class="value">' + esc(v.remote_subnet || '-') + '</span></div>' +
-                            '<div class="detail-item"><span class="label">Bytes In</span><span class="value">' + formatBytes(v.bytes_in) + '</span></div>' +
-                            '<div class="detail-item"><span class="label">Bytes Out</span><span class="value">' + formatBytes(v.bytes_out) + '</span></div>' +
+                            '<div class="detail-item"><span class="label">Bytes In</span><span class="value">' + tunnelBytes(v, v.bytes_in) + '</span></div>' +
+                            '<div class="detail-item"><span class="label">Bytes Out</span><span class="value">' + tunnelBytes(v, v.bytes_out) + '</span></div>' +
                         '</div>' +
                         tunnelControls +
                         '<div class="iface-chart-container" id="tchart-container-' + cssId(v.tunnel_name) + '">' +
@@ -2809,6 +2809,17 @@
     function dummyTeardown_AUDIT061() {
         if (procSshChart) { procSshChart.destroy(); procSshChart = null; }
         if (ifaceErrChart) { ifaceErrChart.destroy(); ifaceErrChart = null; }
+    }
+
+    // A tunnel row's byte cell. A config row — including one whose "up" was
+    // inferred from a connected dial-up instance (status_inferred) — counts
+    // nothing, so its 0/0 is a dash, never "0 B" of traffic. The rule is the
+    // shared AC.tunnelCountersObserved, same as the map panels.
+    function tunnelBytes(row, bytes) {
+        if (!AC.tunnelCountersObserved(row)) {
+            return '<span style="color:var(--fwmon-text-mute);" title="This row reads configuration and reports no counters.">&mdash;</span>';
+        }
+        return formatBytes(bytes);
     }
 
     function formatBytes(bytes) {

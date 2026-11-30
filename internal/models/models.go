@@ -285,6 +285,17 @@ type VPNStatus struct {
 	// either one being borrowed already makes the comparison circular. Per-side
 	// provenance would buy nothing a consumer could act on.
 	SubnetsInferred bool `json:"subnets_inferred,omitempty" gorm:"-"`
+	// StatusInferred says Status was NOT observed on this row: it is a
+	// provisioned dial-up phase1's config row that took the "up" of a fresh
+	// connected dial-up instance of the same tunnel on the same device
+	// (database.attachDialupInstanceState). Computed, never stored.
+	//
+	// The status itself is meant to be shown — that is the fix for the gray
+	// config row beside the green instance. What it must NOT do is turn the
+	// row's 0/0 counters into an observation: a config row counts nothing, so
+	// a counter cell keyed on "an up row reporting zero is a real zero" would
+	// print "0 B" for a tunnel whose traffic lives on the instance row.
+	StatusInferred bool `json:"status_inferred,omitempty" gorm:"-"`
 }
 
 type HAStatus struct {

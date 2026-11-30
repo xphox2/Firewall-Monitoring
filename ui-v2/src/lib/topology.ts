@@ -174,3 +174,210 @@ export function normalizePositions(value: unknown): Record<string, MapPosition> 
   }
   return out;
 }
+
+/**
+ * One tunnel row of GetVPNMapData (keyed by device id). Only the fields the
+ * map reads are typed.
+ */
+export interface VpnMapTunnel {
+  tunnel_name: string;
+  status: string;
+  remote_ip?: string;
+  matched_name?: string;
+  matched_device_id?: number;
+  tunnel_group?: string;
+  phase1_name?: string;
+  // peer_state: "active" | "retired" | "removed" (the far end's lifecycle).
+  peer_state?: string;
+  peer_name?: string;
+  /** Evidence inside the server's fresh window. Absent (older server) = fresh. */
+  fresh?: boolean;
+  /** Status taken from a connected dial-up instance, not observed on this row. */
+  status_inferred?: boolean;
+}
+
+export type VpnMapData = Record<string, { tunnels?: VpnMapTunnel[] }>;
+
+export interface TunnelEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: 'tunnel';
+  label: string;
+  status: string;
+}
+
+export interface ExternalPeerNode {
+  id: string;
+  label: string;
+  kind: 'external';
+  status: string;
+}
+
+export interface DeadPeerTunnel {
+  deviceName: string;
+  tunnelName: string;
+  peerName: string;
+  peerState: string;
+}
+
+/**
+ * The LOGICAL tunnel a row belongs to. The server resolves tunnel_group from
+ * the provisioning record — the only thing that unites a FortiGate's config
+ * row, its dial-up instance rows and the far end's row — and falls back to the
+ * phase1 then the row name, so a row is never keyless.
+ */
+export function logicalTunnelKey(t: Pick<VpnMapTunnel, 'tunnel_group' | 'phase1_name' | 'tunnel_name'>): string {
+  return (t.tunnel_group?.trim() || t.phase1_name?.trim() || t.tunnel_name || '').toLowerCase();
+}
+
+/**
+ * The status of ONE logical tunnel from the rows that report it.
+ *
+ *   1. up, if any FRESH member is up;
+ *   2. else down, if any member is down;
+ *   3. else up, if any member is up (a lone stale up — what its own row said);
+ *   4. else the first member's status.
+ *
+ * Up wins inside one tunnel because its members are mostly its phase2 rows and
+ * an idle selector reports "down" every cycle — down-over-up would paint a
+ * healthy tunnel red with nothing to expand. But only a FRESH up: a FortiGate
+ * dial-up instance is hardcoded "up" and a disconnected peer's last row is
+ * served until the grace horizon, so a stale up must never outvote the far
+ * end's fresh "down". This is the poller's own reduction for the connection
+ * edge drawn beside this one (absorb counts "up" only while fresh).
+ *
+ * Distinct tunnels bundled between one pair keep down-over-up (bundleEdges).
+ */
+export function logicalTunnelStatus(members: Array<Pick<VpnMapTunnel, 'status' | 'fresh'>>): string {
+  if (members.some((m) => m.fresh !== false && linkState(m.status) === 'up')) return 'up';
+  if (members.some((m) => linkState(m.status) === 'down')) return 'down';
+  if (members.some((m) => linkState(m.status) === 'up')) return 'up';
+  return members[0]?.status ?? '';
+}
+
+/**
+ * Tunnel edges for the V2 map: ONE line per logical tunnel per endpoint pair.
+ *
+ * Each end of a tunnel between two monitored devices reports it, and a
+ * FortiGate reports one tunnel through several rows (SSH config row, SNMP
+ * state row, one dial-up instance per connected peer). Drawing a line per row
+ * put the same tunnel on the map two and three times, one of them gray (owner
+ * report, 2026-11-30). Rows are united by (sorted endpoint pair, logical key):
+ *
+ *   - the target is the backend's matched peer, or an external node keyed by
+ *     the remote address — so two genuine dial-up users (different addresses)
+ *     stay two lines to two external nodes, each still named "dialup-<ip>";
+ *   - the key is the logical tunnel (logicalTunnelKey), so different tunnels
+ *     between one pair stay separate and bundleEdges collapses them as before.
+ *
+ * An unprovisioned site-to-site tunnel named differently on each end still
+ * draws one line per end: nothing identifies the two names as one tunnel.
+ *
+ * Ids are built from the key, not the row index, so they are stable across
+ * polls (an expanded bundle survives a refetch). The tail is URI-encoded:
+ * bundle members are joined and split on "," and tunnel and peer names are
+ * free text.
+ *
+ * A retired or removed peer is dead — the tunnel can never come up — so its
+ * rows draw nothing and are listed instead (once per device and tunnel).
+ */
+export function buildTunnelEdges(
+  vpnMap: VpnMapData,
+  deviceById: Map<string, { name: string }>,
+): { edges: TunnelEdge[]; external: ExternalPeerNode[]; deadPeers: DeadPeerTunnel[] } {
+  const external = new Map<string, ExternalPeerNode>();
+  const deadPeers: DeadPeerTunnel[] = [];
+  const deadSeen = new Set<string>();
+  const groups = new Map<
+    string,
+    { source: string; target: string; label: string; members: VpnMapTunnel[] }
+  >();
+
+  for (const [deviceId, vpn] of Object.entries(vpnMap)) {
+    if (!deviceById.has(deviceId)) continue;
+    for (const [idx, tunnel] of (vpn.tunnels ?? []).entries()) {
+      const key = logicalTunnelKey(tunnel);
+      const peerState = tunnel.peer_state;
+      if (peerState === 'retired' || peerState === 'removed') {
+        const deadKey = `${deviceId}|${key}`;
+        if (!deadSeen.has(deadKey)) {
+          deadSeen.add(deadKey);
+          deadPeers.push({
+            deviceName: deviceById.get(deviceId)?.name ?? deviceId,
+            tunnelName: tunnel.tunnel_group?.trim() || tunnel.tunnel_name,
+            peerName: tunnel.peer_name || '(device removed)',
+            peerState,
+          });
+        }
+        continue;
+      }
+      // matched_device_id is the backend's authoritative peer resolution
+      // (provisioned peer wins; a dialup remote_ip is a NAT gateway, not the
+      // peer). Re-deriving it from remote_ip picks the wrong device.
+      const remoteDevice = tunnel.matched_device_id
+        ? deviceById.has(String(tunnel.matched_device_id))
+          ? String(tunnel.matched_device_id)
+          : ''
+        : '';
+      const remote = tunnel.remote_ip ?? '';
+      const matched = tunnel.matched_name ?? '';
+      let targetId = remoteDevice;
+      if (!targetId) {
+        targetId = `ext-${remote || matched || `unknown-${deviceId}-${idx}`}`;
+        if (!external.has(targetId)) {
+          external.set(targetId, {
+            id: targetId,
+            label: remote || matched || 'remote peer',
+            kind: 'external',
+            status: tunnel.status,
+          });
+        }
+      }
+      const groupKey = `${[deviceId, targetId].sort().join('|')}|${key}`;
+      const group = groups.get(groupKey);
+      if (group) {
+        group.members.push(tunnel);
+      } else {
+        groups.set(groupKey, {
+          source: deviceId,
+          target: targetId,
+          label: tunnel.tunnel_group?.trim() || tunnel.tunnel_name,
+          members: [tunnel],
+        });
+      }
+    }
+  }
+
+  const edges: TunnelEdge[] = [];
+  for (const [groupKey, g] of groups) {
+    edges.push({
+      id: `tunnel-${encodeURIComponent(groupKey)}`,
+      source: g.source,
+      target: g.target,
+      kind: 'tunnel',
+      label: g.label,
+      status: logicalTunnelStatus(g.members),
+    });
+  }
+  return { edges, external: [...external.values()], deadPeers };
+}
+
+/**
+ * Whether a tunnel row's byte counters are an OBSERVATION. Mirrors the legacy
+ * console's tunnelCountersObserved: non-zero counters always are; a zero pair
+ * is only when the row itself claims a state. A config row counts nothing —
+ * and neither does a config row whose "up" was taken from a dial-up instance
+ * (status_inferred) — so its 0/0 renders as a dash, never as "0 B" of traffic.
+ */
+export function tunnelCountersObserved(row: {
+  status?: string;
+  bytes_in?: number;
+  bytes_out?: number;
+  status_inferred?: boolean;
+}): boolean {
+  if ((row.bytes_in ?? 0) !== 0 || (row.bytes_out ?? 0) !== 0) return true;
+  if (row.status_inferred) return false;
+  const s = String(row.status ?? '').trim().toLowerCase();
+  return s === 'up' || s === 'down';
+}

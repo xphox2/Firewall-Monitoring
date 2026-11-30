@@ -2049,30 +2049,6 @@ func (p *Poller) detectVPNConnections(devices []models.Device) (int, bool) {
 		provPairs = nil
 	}
 
-	// provisionedFor resolves the tunnel a row belongs to by NAME.
-	//
-	// The device reporting the row must be one of the recorded endpoints.
-	// vpn_status.tunnel_name is free text read off a device and only
-	// ipsec_tunnels.name is unique, so without this guard a tunnel hand-named
-	// "fwm-t11" on two unrelated firewalls would confidently pair the provisioned
-	// devices on the strength of an unrelated device's telemetry — and do it
-	// wearing the highest-confidence label.
-	provisionedFor := func(vpn models.VPNStatus) (database.ProvisionedTunnelPair, bool) {
-		for _, n := range []string{vpn.TunnelName, vpn.Phase1Name} {
-			if n == "" {
-				continue
-			}
-			pp, ok := provPairs[strings.ToLower(n)]
-			if !ok {
-				continue
-			}
-			if vpn.DeviceID == pp.A || vpn.DeviceID == pp.B {
-				return pp, true
-			}
-		}
-		return database.ProvisionedTunnelPair{}, false
-	}
-
 	// isDialup marks a row whose peer is identified ONLY by its observed source
 	// address. TunnelType — not the "dialup-" name prefix — is the correct key:
 	// the prefix is synthesized by our own collector as a fallback when the
@@ -2085,40 +2061,41 @@ func (p *Poller) detectVPNConnections(devices []models.Device) (int, bool) {
 	// the IP phase can skip rows already placed.
 	linked := make(map[int]*pairInfo, len(vpnStatuses))
 
-	for i, vpn := range vpnStatuses {
-		pp, ok := provisionedFor(vpn)
-		if !ok {
-			continue
-		}
-		pi := getPair(pp.A, pp.B, "provisioned", "ipsec")
-		pi.matchMethod = "provisioned" // wins even if an earlier phase created the pair
-		absorb(pi, vpn)
-		linked[i] = pi
-	}
-
-	// ---- Phase 0b: dialup children of a provisioned tunnel ------------------
+	// database.ProvisionedTunnelFor is the one attribution rule the map's peer
+	// lookup and the VPN readers share, so this edge, the map panel and the
+	// device badge cannot disagree about a row. Two arms:
+	//
+	// BY NAME. The device reporting the row must be one of the recorded
+	// endpoints. vpn_status.tunnel_name is free text read off a device and only
+	// ipsec_tunnels.name is unique, so without this guard a tunnel hand-named
+	// "fwm-t11" on two unrelated firewalls would confidently pair the provisioned
+	// devices on the strength of an unrelated device's telemetry — and do it
+	// wearing the highest-confidence label.
+	//
+	// DIAL-UP CHILDREN BY SELECTORS (formerly "Phase 0b").
 	//
 	// A FortiGate reports one tunnel as TWO rows from two different writers: the
 	// SSH path yields the phase1 name but, because `show ... phase1-interface` is
 	// CONFIG rather than live state, no liveness ("unknown") and no counters; the
 	// SNMP dialup table yields the liveness and the selectors but no usable name.
-	// Phase 0 pairs the tunnel from the first; without this step the edge would
-	// render red on a perfectly healthy tunnel.
+	// The name arm pairs the tunnel from the first; without the selector arm the
+	// edge would render red on a perfectly healthy tunnel.
 	//
 	// Matching on the selectors also means a subnet-bearing child alone can carry
 	// the tunnel if the SSH writer goes quiet — otherwise the tunnel would vanish
 	// from the map entirely, which is worse than the wrong-but-visible edge this
 	// change replaces.
+	//
+	// One pass is equivalent to the former two (name, then dial-up by subnets):
+	// each row's attribution is independent of every other row, ProvisionedTunnelFor
+	// tries the name arm first, and getPair/absorb are order-independent.
 	for i, vpn := range vpnStatuses {
-		if linked[i] != nil || !isDialup(vpn) {
-			continue
-		}
-		pp, ok := database.MatchProvisionedBySubnets(provPairs, vpn)
+		pp, ok := database.ProvisionedTunnelFor(provPairs, vpn)
 		if !ok {
 			continue
 		}
 		pi := getPair(pp.A, pp.B, "provisioned", "ipsec")
-		pi.matchMethod = "provisioned"
+		pi.matchMethod = "provisioned" // wins even if an earlier phase created the pair
 		absorb(pi, vpn)
 		linked[i] = pi
 	}

@@ -716,7 +716,9 @@
             let sum = 0, found = false, claims = false;
             e.rows.forEach(r => {
                 if ((e.prov.interleaved || {})[r.tunnel_name]) { sawShared = true; return; }
-                if (window.AdminCommon.tunnelClaim(r) !== '') claims = true;
+                // Counter claim, not state claim: a config row whose "up" was
+                // inferred from a dial-up instance counts nothing (status_inferred).
+                if (window.AdminCommon.tunnelCountersObserved(r)) claims = true;
                 const t = e.totals[r.tunnel_name];
                 if (t) { sum += (t.in_bytes || 0) + (t.out_bytes || 0); found = true; }
             });
@@ -759,8 +761,9 @@
             // delta query drops rows that never carried a byte, so a selector
             // that is genuinely INSTALLED and simply idle lands here — and the
             // honest reading of an up row with no traffic is zero, not "unknown".
-            // A config row makes no claim at all and correctly falls through.
-            if (claimedZero === null && AC.tunnelClaim(e.row) !== '') {
+            // A config row makes no claim at all and correctly falls through —
+            // including one whose "up" was inferred from a dial-up instance.
+            if (claimedZero === null && AC.tunnelCountersObserved(e.row)) {
                 claimedZero = { bytes: 0, tag: e.tag };
             }
         }

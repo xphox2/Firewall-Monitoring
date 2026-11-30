@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   activeTopologyDevices,
+  buildTunnelEdges,
+  logicalTunnelStatus,
+  tunnelCountersObserved,
+  type VpnMapData,
   bundleEdges,
   linkColour,
   linkState,
@@ -183,5 +187,171 @@ describe('normalizePositions', () => {
     for (const value of [null, undefined, 'nope', 42, []]) {
       expect(normalizePositions(value)).toEqual({});
     }
+  });
+});
+
+// Owner report, 2026-11-30: one provisioned dial-up tunnel (fwm-t15, HA-01 is
+// the dial-up server) was drawn as two same-named tunnels — one gray, one
+// green — plus a phantom external node. These pin one line per LOGICAL tunnel
+// per endpoint pair, and that genuine dial-up users still draw as dial-up.
+describe('buildTunnelEdges', () => {
+  const devices = new Map([
+    ['9', { name: 'lab-fgt-02' }],
+    ['10', { name: 'lab-fgt-01' }],
+    ['4', { name: 'branch-fw' }],
+  ]);
+
+  // The live rows after the server fix: the dial-up instance is attributed to
+  // HA-02, and HA-01's config row carries the instance's (inferred) "up".
+  const haMap: VpnMapData = {
+    '9': {
+      tunnels: [
+        { tunnel_name: 'fwm-t15', status: 'up', fresh: true, matched_device_id: 10, tunnel_group: 'fwm-t15', remote_ip: '203.0.113.5' },
+      ],
+    },
+    '10': {
+      tunnels: [
+        { tunnel_name: 'fwm-t15', status: 'up', status_inferred: true, fresh: true, matched_device_id: 9, tunnel_group: 'fwm-t15' },
+        { tunnel_name: 'dialup-198.51.100.7', status: 'up', fresh: true, matched_device_id: 9, tunnel_group: 'fwm-t15', remote_ip: '198.51.100.7' },
+      ],
+    },
+  };
+
+  it('draws the provisioned dial-up tunnel as exactly one green line, no phantom node', () => {
+    const { edges, external } = buildTunnelEdges(haMap, devices);
+    expect(edges).toHaveLength(1);
+    expect(edges[0].label).toBe('fwm-t15');
+    expect(edges[0].status).toBe('up');
+    expect([edges[0].source, edges[0].target].sort()).toEqual(['10', '9']);
+    expect(external).toHaveLength(0);
+  });
+
+  it('merges the two ends of an ordinary site-to-site tunnel', () => {
+    const { edges } = buildTunnelEdges(
+      {
+        '9': { tunnels: [{ tunnel_name: 'HQ-BR', status: 'up', fresh: true, matched_device_id: 10 }] },
+        '10': { tunnels: [{ tunnel_name: 'HQ-BR', status: 'up', fresh: true, matched_device_id: 9 }] },
+      },
+      devices,
+    );
+    expect(edges).toHaveLength(1);
+  });
+
+  it('keeps two genuine dial-up users as two dial-up lines to two external nodes', () => {
+    const { edges, external } = buildTunnelEdges(
+      {
+        '4': {
+          tunnels: [
+            { tunnel_name: 'dialup-198.51.100.7', status: 'up', fresh: true, remote_ip: '198.51.100.7' },
+            { tunnel_name: 'dialup-198.51.100.8', status: 'up', fresh: true, remote_ip: '198.51.100.8' },
+          ],
+        },
+      },
+      devices,
+    );
+    expect(edges.map((e) => e.label).sort()).toEqual(['dialup-198.51.100.7', 'dialup-198.51.100.8']);
+    expect(external.map((n) => n.label).sort()).toEqual(['198.51.100.7', '198.51.100.8']);
+  });
+
+  it('keeps an unprovisioned dial-up user separate even when it shares a group name', () => {
+    // Two users on one dial-up phase1 (same group), different addresses: the
+    // external target is part of the key, so they are never merged.
+    const { edges } = buildTunnelEdges(
+      {
+        '4': {
+          tunnels: [
+            { tunnel_name: 'u1', phase1_name: 'FCT', status: 'up', fresh: true, remote_ip: '198.51.100.7' },
+            { tunnel_name: 'u2', phase1_name: 'FCT', status: 'up', fresh: true, remote_ip: '198.51.100.8' },
+          ],
+        },
+      },
+      devices,
+    );
+    expect(edges).toHaveLength(2);
+  });
+
+  it('builds ids from the key, so a reordered poll keeps them', () => {
+    const reordered: VpnMapData = {
+      '10': { tunnels: [...(haMap['10'].tunnels ?? [])].reverse() },
+      '9': haMap['9'],
+    };
+    expect(buildTunnelEdges(reordered, devices).edges.map((e) => e.id)).toEqual(
+      buildTunnelEdges(haMap, devices).edges.map((e) => e.id),
+    );
+  });
+
+  it('never puts a comma in an id (bundle members are comma-joined)', () => {
+    const { edges } = buildTunnelEdges(
+      { '4': { tunnels: [{ tunnel_name: 'a,b', status: 'up', remote_ip: '198.51.100.9', matched_name: 'x,y' }] } },
+      devices,
+    );
+    expect(edges[0].id).not.toContain(',');
+    const bundled = bundleEdges([...edges, { ...edges[0], id: `${edges[0].id}-2` }], true);
+    const carrier = bundled.find((e) => e.bundle);
+    expect(carrier?.members?.join(',').split(',')).toEqual([`edge-${edges[0].id}`, `edge-${edges[0].id}-2`]);
+  });
+
+  it('lists a retired peer once per tunnel, under the logical name', () => {
+    const { edges, deadPeers } = buildTunnelEdges(
+      {
+        '10': {
+          tunnels: [
+            { tunnel_name: 'fwm-t15', status: 'up', tunnel_group: 'fwm-t15', peer_state: 'retired', peer_name: 'old-fw' },
+            { tunnel_name: 'dialup-198.51.100.7', status: 'up', tunnel_group: 'fwm-t15', peer_state: 'retired', peer_name: 'old-fw' },
+          ],
+        },
+      },
+      devices,
+    );
+    expect(edges).toHaveLength(0);
+    expect(deadPeers).toEqual([
+      { deviceName: 'lab-fgt-01', tunnelName: 'fwm-t15', peerName: 'old-fw', peerState: 'retired' },
+    ]);
+  });
+});
+
+describe('logicalTunnelStatus', () => {
+  it('a fresh up wins over an idle down phase2', () => {
+    expect(logicalTunnelStatus([{ status: 'up', fresh: true }, { status: 'down', fresh: true }])).toBe('up');
+  });
+  it('a fresh down beats a STALE up (a dial-up peer that left is still "up" until grace)', () => {
+    expect(logicalTunnelStatus([{ status: 'down', fresh: true }, { status: 'up', fresh: false }])).toBe('down');
+  });
+  it('all down is down', () => {
+    expect(logicalTunnelStatus([{ status: 'down' }, { status: 'down' }])).toBe('down');
+  });
+  it('unknown plus a fresh up is up', () => {
+    expect(logicalTunnelStatus([{ status: 'unknown' }, { status: 'up', fresh: true }])).toBe('up');
+  });
+  it('a lone stale up is still up (what its own row said)', () => {
+    expect(logicalTunnelStatus([{ status: 'up', fresh: false }])).toBe('up');
+  });
+  it('known limit: a FRESH dial-up up outvotes a fresh down for up to the fresh window', () => {
+    expect(logicalTunnelStatus([{ status: 'down', fresh: true }, { status: 'up', fresh: true }])).toBe('up');
+  });
+  it('distinct tunnels in one bundle keep down-over-up', () => {
+    const bundled = bundleEdges(
+      [
+        { id: 'a', source: '1', target: '2', kind: 'tunnel', status: 'up' },
+        { id: 'b', source: '1', target: '2', kind: 'tunnel', status: 'down' },
+      ],
+      true,
+    );
+    expect(bundled.find((e) => e.bundle)?.status).toBe('down');
+  });
+});
+
+describe('tunnelCountersObserved', () => {
+  it('a config row whose up was inferred counts nothing', () => {
+    expect(tunnelCountersObserved({ status: 'up', status_inferred: true, bytes_in: 0, bytes_out: 0 })).toBe(false);
+  });
+  it('a plain config row counts nothing', () => {
+    expect(tunnelCountersObserved({ status: 'unknown', bytes_in: 0, bytes_out: 0 })).toBe(false);
+  });
+  it('an observed up with zero traffic is a real zero', () => {
+    expect(tunnelCountersObserved({ status: 'up', bytes_in: 0, bytes_out: 0 })).toBe(true);
+  });
+  it('non-zero counters are always an observation', () => {
+    expect(tunnelCountersObserved({ status: 'unknown', bytes_in: 5 })).toBe(true);
   });
 });

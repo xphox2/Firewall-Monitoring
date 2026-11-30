@@ -5,6 +5,7 @@ import { apiFetch } from '@/lib/api';
 import { cn, formatBytes, formatCompactNumber } from '@/lib/utils';
 import { formatBitsPerSecond } from '@/lib/chart';
 import { bucketSeconds } from '@/lib/chart';
+import { tunnelCountersObserved } from '@/lib/topology';
 import { TimeSeriesChart } from '@/components/charts/time-series-chart';
 import { DetailSection } from '@/components/ui/detail-section';
 import { ConnectionBridge } from '@/components/topology/connection-bridge';
@@ -25,6 +26,8 @@ export interface TunnelRow {
   tunnel_uptime?: number;
   interface_name?: string;
   mode?: string;
+  /** Status taken from a connected dial-up instance; the row counts nothing. */
+  status_inferred?: boolean;
 }
 
 export interface InterfaceRow {
@@ -330,7 +333,11 @@ export function ConnectionTunnels({
                 {tunnel.remote_ip || '—'}
               </td>
               <td className="px-2 py-1.5 text-right font-mono text-[10px] text-text-dim">
-                {formatBytes(tunnel.bytes_in ?? 0)} / {formatBytes(tunnel.bytes_out ?? 0)}
+                {/* A config row (or one whose "up" came from a dial-up instance)
+                    counts nothing: a dash, never "0 B" of traffic. */}
+                {tunnelCountersObserved(tunnel)
+                  ? `${formatBytes(tunnel.bytes_in ?? 0)} / ${formatBytes(tunnel.bytes_out ?? 0)}`
+                  : '—'}
               </td>
               <td className="px-2 py-1.5 text-right font-mono text-[10px] text-text-faint">
                 {duration(tunnel.tunnel_uptime) || '—'}

@@ -397,6 +397,9 @@ func (d *Database) GetLatestVPNStatuses(deviceID uint) ([]models.VPNStatus, erro
 		// state row was returned". See mergeVPNWriters and vpnEvidenceEnds.
 		kept, _ := vpnEvidenceEnds(withinVPNGrace(statuses, now), d.loadVPNEvidence([]uint{deviceID}, now))
 		statuses = mergeVPNWriters(kept)
+		// A provisioned dial-up phase1's config row takes its connected
+		// instances' liveness — after the merge, as in every reader.
+		d.attachDialupInstanceState(statuses, now)
 	}
 	if err != nil {
 		return nil, err
@@ -715,6 +718,9 @@ func (d *Database) getAllLatestVPNStatusesWithDropsAt(now time.Time) ([]models.V
 	}
 	kept, drops := vpnEvidenceEnds(withinVPNGrace(statuses, now), d.loadVPNEvidence(nil, now))
 	merged := mergeVPNWriters(kept)
+	// After the merge and after the drop sets are final: this only rewrites a
+	// config row's status/timestamp, never which tunnels exist.
+	d.attachDialupInstanceState(merged, now)
 	return merged, vpnRemovedTunnels(drops, merged), nil
 }
 
@@ -750,7 +756,11 @@ func (d *Database) GetVPNTunnelCounts(deviceID uint) (up, total int, err error) 
 		return 0, 0, err
 	}
 	kept, _ := vpnEvidenceEnds(withinVPNGrace(statuses, now), d.loadVPNEvidence([]uint{deviceID}, now))
-	for _, s := range mergeVPNWriters(kept) {
+	merged := mergeVPNWriters(kept)
+	// Same step as the map and the device page, so the badge cannot read 1/2
+	// for a tunnel those two show as up.
+	d.attachDialupInstanceState(merged, now)
+	for _, s := range merged {
 		total++
 		if s.Status == "up" {
 			up++

@@ -140,18 +140,24 @@ func TestIPSecRollbackAndPhantomPeerUI(t *testing.T) {
 			t.Errorf("DEPLOY_TERMINAL is missing %s — a rollback settling there would be polled forever", s)
 		}
 	}
-	// A decommissioned peer must NOT be drawn as a phantom external node.
+	// A decommissioned peer must NOT be drawn as a phantom external node. The
+	// tunnel edges are built by buildTunnelEdges (lib/topology.ts, one line per
+	// logical tunnel per endpoint pair), which the workspace must use.
+	if !strings.Contains(body, "buildTunnelEdges(") {
+		t.Errorf("TopologyWorkspace.tsx no longer builds its tunnel edges with buildTunnelEdges — the dead-peer skip below would not apply")
+	}
+	topo := readRepoCode(t, "ui-v2/src/lib/topology.ts")
 	for _, needle := range []string{
 		"peer_state",
 		"peer_name",
 		"'retired'",
 		"'removed'",
 	} {
-		if !strings.Contains(body, needle) {
-			t.Errorf("TopologyWorkspace.tsx missing %q — a retired/removed peer must be skipped, not drawn as a phantom branch", needle)
+		if !strings.Contains(topo, needle) {
+			t.Errorf("lib/topology.ts missing %q — a retired/removed peer must be skipped, not drawn as a phantom branch", needle)
 		}
 	}
-	if strings.Contains(body, "tunnel.peer_state === 'retired' || tunnel.peer_state === 'removed'") {
-		t.Errorf("TopologyWorkspace.tsx must not hardcode the peer-state comparison inline; keep the peerState variable so both the node and the edge are skipped")
+	if strings.Contains(topo, "tunnel.peer_state === 'retired' || tunnel.peer_state === 'removed'") {
+		t.Errorf("lib/topology.ts must not hardcode the peer-state comparison inline; keep the peerState variable so both the node and the edge are skipped")
 	}
 }

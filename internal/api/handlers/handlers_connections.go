@@ -6,7 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
-	"strings"
+	"time"
 
 	"firewall-mon/internal/api/response"
 	"firewall-mon/internal/database"
@@ -636,6 +636,16 @@ func (h *Handler) GetVPNMapData(c *gin.Context) {
 		BytesOut      uint64 `json:"bytes_out"`
 		InterfaceName string `json:"interface_name"`
 		Mode          string `json:"mode"`
+		// StatusInferred: the status was taken from a connected dial-up
+		// instance of the same provisioned tunnel, not observed on this
+		// (config) row — show it, but never read its 0/0 counters as traffic.
+		StatusInferred bool `json:"status_inferred,omitempty"`
+		// Fresh: the row's evidence is inside VPNEvidenceFresh. A map edge
+		// that unites several rows of one tunnel lets only a FRESH "up" win —
+		// a dial-up instance is hardcoded up and a disconnected peer's last
+		// row is served until the grace horizon, so an ungated "up wins"
+		// would keep a dropped tunnel green for hours.
+		Fresh bool `json:"fresh"`
 	}
 	type deviceVPN struct {
 		Total   int          `json:"total"`
@@ -649,6 +659,7 @@ func (h *Handler) GetVPNMapData(c *gin.Context) {
 	// Peer lifecycle cache: a peer shared by several tunnels is resolved ONCE
 	// per request, not once per tunnel row.
 	peerCache := make(map[uint]peerLifecycleInfo, 4)
+	freshCutoff := time.Now().Add(-database.VPNEvidenceFresh)
 
 	for _, vpn := range vpnStatuses {
 		// A retired (or purged) device is not part of the live fleet map.
@@ -717,23 +728,25 @@ func (h *Handler) GetVPNMapData(c *gin.Context) {
 			dv.Down++
 		}
 		dv.Tunnels = append(dv.Tunnels, tunnelInfo{
-			TunnelName:    vpn.TunnelName,
-			TunnelType:    vpn.TunnelType,
-			Status:        vpn.Status,
-			RemoteIP:      vpn.RemoteIP,
-			MatchedDevID:  matchID,
-			MatchedName:   matchName,
-			PeerState:     peerState,
-			PeerName:      peerName,
-			Phase1Name:    vpn.Phase1Name,
-			TunnelGroup:   vpn.TunnelGroup,
-			LocalSubnet:   vpn.LocalSubnet,
-			RemoteSubnet:  vpn.RemoteSubnet,
-			TunnelUptime:  vpn.TunnelUptime,
-			BytesIn:       vpn.BytesIn,
-			BytesOut:      vpn.BytesOut,
-			InterfaceName: vpn.InterfaceName,
-			Mode:          vpn.Mode,
+			TunnelName:     vpn.TunnelName,
+			TunnelType:     vpn.TunnelType,
+			Status:         vpn.Status,
+			RemoteIP:       vpn.RemoteIP,
+			MatchedDevID:   matchID,
+			MatchedName:    matchName,
+			PeerState:      peerState,
+			PeerName:       peerName,
+			Phase1Name:     vpn.Phase1Name,
+			TunnelGroup:    vpn.TunnelGroup,
+			LocalSubnet:    vpn.LocalSubnet,
+			RemoteSubnet:   vpn.RemoteSubnet,
+			TunnelUptime:   vpn.TunnelUptime,
+			BytesIn:        vpn.BytesIn,
+			BytesOut:       vpn.BytesOut,
+			InterfaceName:  vpn.InterfaceName,
+			Mode:           vpn.Mode,
+			StatusInferred: vpn.StatusInferred,
+			Fresh:          !vpn.Timestamp.Before(freshCutoff),
 		})
 	}
 
@@ -779,34 +792,32 @@ func peerLifecycle(db database.Store, peer uint, cache map[uint]peerLifecycleInf
 }
 
 // provisionedPeer returns the far-end device of the tunnel this row belongs to,
-// when the row names a tunnel THIS system deployed.
+// when the row belongs to a tunnel THIS system deployed.
 //
-// It mirrors the precedence detectVPNConnections applies, so the map's per-device
-// panel and the edges it draws cannot give two different answers about who a
-// tunnel connects. Peer attribution from the remote IP is structurally wrong for
-// a dialup peer behind NAT — the responder observes the gateway's address, which
-// legitimately belongs to a different monitored device — and for a tunnel we
-// provisioned the endpoints are recorded fact rather than inference.
+// It applies database.ProvisionedTunnelFor — the same rule detectVPNConnections
+// pairs devices with — so the map's per-device panel and the edge it draws
+// cannot give two different answers about who a tunnel connects. That includes
+// a FortiGate dial-up INSTANCE row ("dialup-<peer-ip>", no phase1 name), which
+// only the selector arm can place: before, the poller drew the provisioned edge
+// from it while this lookup (name only) left it unattributed, so the V2 map
+// drew it to a phantom external node named after the peer's NAT address and
+// the legacy map counted it as an off-net user (owner report, 2026-11-30).
 //
-// The reporting device must be one of the recorded endpoints: vpn_status
-// tunnel names are free text read off a device, and only ipsec_tunnels.name is
-// unique, so an unrelated device reporting a same-named tunnel must not be able
-// to claim the pair.
+// Peer attribution from the remote IP is structurally wrong for a dialup peer
+// behind NAT — the responder observes the gateway's address, which legitimately
+// belongs to a different monitored device — and for a tunnel we provisioned the
+// endpoints are recorded fact rather than inference. A dial-up row that does
+// NOT match a provisioned tunnel (a genuine road-warrior) stays unattributed.
 func provisionedPeer(provPairs map[string]database.ProvisionedTunnelPair, vpn models.VPNStatus) (uint, bool) {
-	for _, n := range []string{vpn.TunnelName, vpn.Phase1Name} {
-		if n == "" {
-			continue
-		}
-		pp, ok := provPairs[strings.ToLower(n)]
-		if !ok {
-			continue
-		}
-		switch vpn.DeviceID {
-		case pp.A:
-			return pp.B, true
-		case pp.B:
-			return pp.A, true
-		}
+	pp, ok := database.ProvisionedTunnelFor(provPairs, vpn)
+	if !ok {
+		return 0, false
+	}
+	switch vpn.DeviceID {
+	case pp.A:
+		return pp.B, true
+	case pp.B:
+		return pp.A, true
 	}
 	return 0, false
 }
