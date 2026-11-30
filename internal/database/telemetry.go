@@ -694,7 +694,12 @@ func (d *Database) GetAllLatestVPNStatuses() ([]models.VPNStatus, error) {
 // inventory and absent from the merged result (see vpnRemovedTunnels). The
 // poller resolves open VPN_TUNNEL_DOWN alerts for exactly these.
 func (d *Database) GetAllLatestVPNStatusesWithDrops() ([]models.VPNStatus, []VPNDrop, error) {
-	now := time.Now()
+	return d.getAllLatestVPNStatusesWithDropsAt(time.Now())
+}
+
+// getAllLatestVPNStatusesWithDropsAt is the reader at an explicit clock, so a
+// test can step a listing sequence through the empty debounce.
+func (d *Database) getAllLatestVPNStatusesWithDropsAt(now time.Time) ([]models.VPNStatus, []VPNDrop, error) {
 	// UTC: see vpnZoneSlack — a local-zone bound widens the worst case past the slack.
 	prune := now.UTC().Add(-VPNEvidenceGrace - vpnZoneSlack)
 	var statuses []models.VPNStatus

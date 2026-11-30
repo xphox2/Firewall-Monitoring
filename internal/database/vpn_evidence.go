@@ -88,6 +88,41 @@ func (d *Database) migrateVPNInventoriesTombstones() error {
 	return d.db.AutoMigrate(&models.VPNInventory{}, &models.VPNTunnelTombstone{})
 }
 
+// migrateVPNInventoryLastListed (v87) adds listed_at / listed_tunnels — the
+// most recent non-empty listing — and backfills them from whichever stored
+// snapshot is non-empty (current first, then prev). Only rows still NULL are
+// touched, so a re-run is a no-op. A prev snapshot counts only when it really
+// exists: a first insert leaves prev_tunnels empty and prev_taken_at NULL, and an
+// empty-but-set listed_tunnels would let the reader drop without proof.
+func (d *Database) migrateVPNInventoryLastListed() error {
+	if d.dialect.IsPostgres() {
+		for _, ddl := range []string{
+			`ALTER TABLE vpn_inventories ADD COLUMN IF NOT EXISTS listed_at timestamptz`,
+			`ALTER TABLE vpn_inventories ADD COLUMN IF NOT EXISTS listed_tunnels text`,
+		} {
+			if err := d.execMaintenanceDDL(ddl); err != nil {
+				return fmt.Errorf("migrate v87 %q: %w", ddl, err)
+			}
+		}
+	} else if err := d.db.AutoMigrate(&models.VPNInventory{}); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`UPDATE vpn_inventories SET listed_at = taken_at, listed_tunnels = tunnels
+		  WHERE listed_at IS NULL AND tunnels IS NOT NULL AND tunnels NOT IN ('', '[]')`,
+		`UPDATE vpn_inventories SET listed_at = prev_taken_at, listed_tunnels = prev_tunnels
+		  WHERE listed_at IS NULL AND prev_taken_at IS NOT NULL
+		    AND prev_tunnels IS NOT NULL AND prev_tunnels NOT IN ('', '[]')`,
+	} {
+		res := d.db.Exec(q)
+		if res.Error != nil {
+			return fmt.Errorf("migrate v87 backfill: %w", res.Error)
+		}
+		log.Printf("migrate v87 vpn_inventories last listing: backfilled %d row(s)", res.RowsAffected)
+	}
+	return nil
+}
+
 // SaveVPNInventory stores a collector writer's listing for one device.
 //
 // The previous snapshot is rotated into prev_*; a listing no newer than the
@@ -120,6 +155,9 @@ func (d *Database) SaveVPNInventory(deviceID uint, source string, takenAt time.T
 				// No stored listing to compare with: debounce from now.
 				t := now
 				row.EmptySince = &t
+			} else {
+				t := takenAt
+				row.ListedAt, row.ListedTunnels = &t, string(blob)
 			}
 			// A concurrent first insert loses the unique index; the next
 			// cycle's listing rotates normally.
@@ -141,9 +179,13 @@ func (d *Database) SaveVPNInventory(deviceID uint, source string, takenAt time.T
 		}
 		// empty_since marks when the listing turned empty; it keeps its first
 		// value across further empty listings and clears on a non-empty one.
+		// listed_* follows only non-empty listings, so it survives the run of
+		// empties that the debounce is waiting out.
 		switch {
 		case len(tunnels) > 0:
 			fields["empty_since"] = nil
+			fields["listed_at"] = takenAt
+			fields["listed_tunnels"] = string(blob)
 		case cur.EmptySince == nil:
 			fields["empty_since"] = now
 		}
@@ -219,6 +261,11 @@ func vpnNameSet(blob string) map[string]bool {
 	names := decodeVPNNames(blob)
 	out := make(map[string]bool, len(names))
 	for _, n := range names {
+		// A blank name is never a tunnel (no row carries one): counting it
+		// would make a malformed [""] listing read as non-empty.
+		if strings.TrimSpace(n) == "" {
+			continue
+		}
 		out[strings.ToLower(n)] = true
 	}
 	return out
@@ -235,6 +282,10 @@ type vpnInvSnap struct {
 	prevAt     *time.Time
 	prevNames  map[string]bool
 	emptySince *time.Time
+	// listedAt/listedNames: the most recent NON-EMPTY listing (collector
+	// clock). Nil/empty when the source never listed anything.
+	listedAt    *time.Time
+	listedNames map[string]bool
 	// receivedAt is when the SERVER stored the current listing — the one
 	// clock that can be compared with a tombstone's removed_at.
 	receivedAt time.Time
@@ -294,6 +345,7 @@ func (d *Database) loadVPNEvidence(deviceIDs []uint, now time.Time) *vpnEvidence
 			takenAt: in.TakenAt, names: vpnNameSet(in.Tunnels),
 			prevAt: in.PrevTakenAt, prevNames: vpnNameSet(in.PrevTunnels),
 			emptySince: in.EmptySince, receivedAt: in.ReceivedAt,
+			listedAt: in.ListedAt, listedNames: vpnNameSet(in.ListedTunnels),
 		}
 	}
 	var tombs []models.VPNTunnelTombstone
@@ -484,6 +536,17 @@ func (e *vpnEvidence) inventoryDrops(r models.VPNStatus) bool {
 		return false
 	}
 	if len(in.names) == 0 && len(in.prevNames) == 0 {
+		// The empty debounce guards against a bogus empty walk, so it protects
+		// only the tunnels the last NON-EMPTY listing still had. A row that
+		// listing already omitted — taken after the row, so it would have
+		// carried the row's tunnel — was proven gone before the device
+		// emptied; protecting it would bring a dropped tunnel back for the
+		// whole debounce. listedNames must be non-empty: a missing or corrupt
+		// listing proves nothing.
+		if in.listedAt != nil && len(in.listedNames) > 0 &&
+			in.listedAt.After(r.Timestamp) && !in.listedNames[name] {
+			return true
+		}
 		if in.emptySince == nil || e.now.Sub(*in.emptySince) < vpnInventoryEmptyDebounce {
 			return false
 		}

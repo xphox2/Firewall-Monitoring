@@ -110,3 +110,66 @@ func TestPGVPNTombstone_UpsertOnRollback(t *testing.T) {
 		t.Fatalf("a redeploy left %d tombstones", n)
 	}
 }
+
+// v87 on a real PostgreSQL holding v86-shaped rows: the timestamptz/text
+// columns are added by ALTER … IF NOT EXISTS and backfilled only from a
+// snapshot that is really non-empty; a re-run changes nothing.
+func TestPGMigrateV87_OnPriorSchemaBackfills(t *testing.T) {
+	d := NewIntegrationDB(t)
+	g := d.Gorm()
+	if err := g.Exec(`ALTER TABLE vpn_inventories DROP COLUMN IF EXISTS listed_at, DROP COLUMN IF EXISTS listed_tunnels`).Error; err != nil {
+		t.Fatalf("drop columns: %v", err)
+	}
+	if err := g.Exec(`DELETE FROM vpn_inventories`).Error; err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 11, 30, 19, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	for _, s := range []struct {
+		dev              uint
+		tunnels, prevTun string
+		prevAt           *time.Time
+	}{
+		{1, `["A"]`, `["B"]`, &t1},
+		{2, `[]`, `["B"]`, &t1},
+		{3, `[]`, `[]`, &t1},
+		{4, `[]`, ``, nil},
+	} {
+		if err := g.Exec(`INSERT INTO vpn_inventories (device_id, source, taken_at, tunnels, prev_taken_at, prev_tunnels, received_at) VALUES (?, 'snmp', ?, ?, ?, ?, ?)`,
+			s.dev, t2, s.tunnels, s.prevAt, s.prevTun, t2).Error; err != nil {
+			t.Fatalf("seed %d: %v", s.dev, err)
+		}
+	}
+	if err := g.Exec(`DELETE FROM schema_migrations WHERE version = 87`).Error; err != nil {
+		t.Fatalf("forget v87: %v", err)
+	}
+	var list []migration
+	for _, m := range registeredMigrations {
+		if m.version == 87 {
+			list = append(list, m)
+		}
+	}
+	if err := d.runMigrationList(list); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	check := func(label string) {
+		t.Helper()
+		for dev, w := range map[uint]struct {
+			at  *time.Time
+			tun string
+		}{1: {&t2, `["A"]`}, 2: {&t1, `["B"]`}, 3: {nil, ""}, 4: {nil, ""}} {
+			var in models.VPNInventory
+			if err := g.Where("device_id = ? AND source = 'snmp'", dev).Take(&in).Error; err != nil {
+				t.Fatalf("%s: load %d: %v", label, dev, err)
+			}
+			if (w.at == nil) != (in.ListedAt == nil) || (w.at != nil && !in.ListedAt.Equal(*w.at)) || in.ListedTunnels != w.tun {
+				t.Fatalf("%s: device %d listed = %v %q, want %v %q", label, dev, in.ListedAt, in.ListedTunnels, w.at, w.tun)
+			}
+		}
+	}
+	check("after v87")
+	if err := d.migrateVPNInventoryLastListed(); err != nil {
+		t.Fatalf("re-run: %v", err)
+	}
+	check("after a re-run")
+}

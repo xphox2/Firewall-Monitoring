@@ -1,6 +1,32 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.472] - 2026-11-30
+
+### Fixed — a deleted tunnel came back while the device's tunnel list was empty
+
+- **What happened:** in a live test on a FortiGate, two tunnels were deleted
+  one after the other. The first left the map after two SNMP cycles. When the
+  second was deleted and the device's tunnel list became empty, the first
+  came back for the whole 10-minute empty-list wait, because that wait
+  protected every tunnel on the device.
+- **Fix:** each writer's most recent NON-EMPTY tunnel list is now kept through
+  any run of empty lists (`vpn_inventories.listed_at` / `listed_tunnels`,
+  migration v87, backfilled from the stored snapshots). While the device's
+  lists are empty, the 10-minute wait protects only the tunnels that last
+  non-empty list still had — its purpose is to ride out a bogus empty SNMP
+  walk. A tunnel that list had already omitted stays removed, and so does its
+  `VPN_TUNNEL_DOWN` auto-resolve.
+- **Upgrade note:** a writer whose two stored listings are both empty at
+  upgrade time has no non-empty listing to backfill from; it gets one from its
+  next non-empty listing and until then keeps the previous behaviour. A blank
+  tunnel name in a listing no longer counts as a listed tunnel. See
+  `MIGRATING.md` (migration v87).
+- **Tests:** a step-by-step replay of the live sequence through the real
+  reader (kept tunnels and removed set asserted on every cycle, with SSH
+  config siblings), the rule's edge cases, the upsert of the new columns, and
+  v87 on a database at the v86 schema (SQLite and PostgreSQL).
+
 ## [0.11.471] - 2026-11-29
 
 ### Fixed — deleted tunnels leave the topology map
