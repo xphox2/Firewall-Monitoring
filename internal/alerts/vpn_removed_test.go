@@ -72,3 +72,24 @@ func TestResolveVPNRemoved_KeepsEverUpSoAWrongDropStillAlerts(t *testing.T) {
 		t.Fatal("ResolveVPNRemoved cleared everUp: a tunnel that comes back down would never alert again")
 	}
 }
+
+// End to end: after a removal resolve, the same tunnel reporting down again
+// still fires VPN_TUNNEL_DOWN.
+func TestResolveVPNRemoved_ReturningDownTunnelAlertsAgain(t *testing.T) {
+	am, db := newTestManager(t)
+	vpn := models.VPNStatus{DeviceID: 9, TunnelName: "VPN-A", TunnelType: "ipsec", Status: "up", RemoteIP: "203.0.113.155", Timestamp: time.Now()}
+	if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil {
+		t.Fatal(err)
+	}
+	am.ResolveVPNRemoved(9, "VPN-A", false, nil)
+
+	vpn.Status = "down"
+	if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	db.Gorm().Model(&models.Alert{}).Where("device_id = 9 AND alert_type = ? AND metric_name = ? AND resolved_at IS NULL", "VPN_TUNNEL_DOWN", "vpn_VPN-A").Count(&n)
+	if n != 1 {
+		t.Fatalf("open VPN_TUNNEL_DOWN rows = %d, want 1 — a tunnel back after a removal must alert", n)
+	}
+}

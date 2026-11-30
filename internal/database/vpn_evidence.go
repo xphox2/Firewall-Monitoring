@@ -2,6 +2,7 @@ package database
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -105,7 +106,7 @@ func (d *Database) SaveVPNInventory(deviceID uint, source string, takenAt time.T
 		var cur models.VPNInventory
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("device_id = ? AND source = ?", deviceID, source).Take(&cur).Error
-		if err == gorm.ErrRecordNotFound {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			row := models.VPNInventory{DeviceID: deviceID, Source: source, TakenAt: takenAt, Tunnels: string(blob), ReceivedAt: now}
 			if len(tunnels) == 0 {
 				// No stored listing to compare with: debounce from now.
