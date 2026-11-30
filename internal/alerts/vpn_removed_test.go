@@ -1,0 +1,74 @@
+package alerts
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"firewall-mon/internal/models"
+)
+
+// ResolveVPNRemoved closes a deleted tunnel's VPN_TUNNEL_DOWN. Recovery
+// otherwise fires only on an "up" row, which a deleted tunnel never sends.
+
+func openVPNDown(dev uint, tunnel string, acked, suppressed bool) *models.Alert {
+	return &models.Alert{
+		Timestamp: time.Now().Add(-time.Hour), DeviceID: dev, AlertType: "VPN_TUNNEL_DOWN",
+		MetricName: "vpn_" + tunnel, Message: "VPN tunnel " + tunnel + " is down",
+		Acknowledged: acked, Suppressed: suppressed,
+	}
+}
+
+func TestResolveVPNRemoved_ClosesEveryOpenRowOfThatTunnel(t *testing.T) {
+	am, db := newTestManager(t)
+	unacked := openVPNDown(9, "fwm-t14", false, false)
+	acked := openVPNDown(9, "fwm-t14", true, false)
+	dampened := openVPNDown(9, "fwm-t14", false, true)
+	other := openVPNDown(9, "OTHER", false, false)
+	for _, a := range []*models.Alert{unacked, acked, dampened, other} {
+		seedAlert(t, db, a)
+	}
+
+	am.ResolveVPNRemoved(9, "fwm-t14", true, nil)
+
+	for _, a := range []*models.Alert{unacked, acked, dampened} {
+		got := getAlert(t, db, a.ID)
+		if got.ResolvedAt == nil {
+			t.Fatalf("alert %d (acked=%v suppressed=%v) still open", a.ID, a.Acknowledged, a.Suppressed)
+		}
+		if !strings.Contains(got.Notes, "rolled back by Firewall-Mon") {
+			t.Errorf("alert %d notes = %q, want the rollback reason", a.ID, got.Notes)
+		}
+	}
+	if getAlert(t, db, other.ID).ResolvedAt != nil {
+		t.Fatal("another tunnel's alert was resolved")
+	}
+
+	am.ResolveVPNRemoved(10, "TEST", false, nil) // nothing open: a no-op
+	seedAlert(t, db, openVPNDown(10, "TEST", false, false))
+	am.ResolveVPNRemoved(10, "TEST", false, nil)
+	var n int64
+	db.Gorm().Model(&models.Alert{}).Where("device_id = 10 AND resolved_at IS NULL AND alert_type = ?", "VPN_TUNNEL_DOWN").Count(&n)
+	if n != 0 {
+		t.Fatal("removed_from_config resolve left the alert open")
+	}
+}
+
+// everUp is left alone on purpose: if a removal were ever wrong and the
+// tunnel came back down, it must alert again.
+func TestResolveVPNRemoved_KeepsEverUpSoAWrongDropStillAlerts(t *testing.T) {
+	am, _ := newTestManager(t)
+	key := vpnDownKey(9, "VPN-A")
+	am.mu.Lock()
+	am.markEverUpLocked(key)
+	am.mu.Unlock()
+
+	am.ResolveVPNRemoved(9, "VPN-A", false, nil)
+
+	am.mu.Lock()
+	everUp := am.everUp[key]
+	am.mu.Unlock()
+	if !everUp {
+		t.Fatal("ResolveVPNRemoved cleared everUp: a tunnel that comes back down would never alert again")
+	}
+}

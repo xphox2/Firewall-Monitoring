@@ -403,6 +403,48 @@ func TestVPNReaders_NoEvidenceUnchanged(t *testing.T) {
 	}
 }
 
+// The peer cross-fill enriches a tunnel's missing selectors from the peer
+// device's rows. A peer tunnel whose evidence ended must not enrich anything —
+// otherwise a rolled-back tunnel's subnets keep surfacing on the other end.
+func TestGetLatestVPNStatuses_PeerCrossFillIgnoresEndedPeerTunnel(t *testing.T) {
+	for _, tomb := range []bool{false, true} {
+		d := NewDatabaseForTesting(t)
+		g := d.Gorm()
+		a := models.Device{Name: "fw-a", IPAddress: "10.0.5.254"}
+		b := models.Device{Name: "fw-b", IPAddress: "10.0.25.5"}
+		if err := g.Create(&a).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Create(&b).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Create(&models.DeviceConnection{Name: "a-b", SourceDeviceID: a.ID, DestDeviceID: b.ID}).Error; err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		seedVPN(t, d,
+			row(a.ID, "to-b", "to-b", "ipsec", "snmp", "up", now.Add(-time.Minute)),
+			func() models.VPNStatus {
+				r := row(b.ID, "fwm-t14", "fwm-t14", "ipsec", "snmp", "down", now.Add(-5*time.Minute))
+				r.RemoteIP, r.LocalSubnet, r.RemoteSubnet = "10.0.5.254", "10.0.25.0/24", "10.0.5.0/24"
+				return r
+			}(),
+		)
+		if tomb {
+			if err := g.Create(&models.VPNTunnelTombstone{DeviceID: b.ID, Phase1Name: "fwm-t14", RemovedAt: now}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		rows, err := d.GetLatestVPNStatuses(a.ID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("tomb=%v: rows %+v, %v", tomb, rows, err)
+		}
+		if got := rows[0].SubnetsInferred; got == tomb {
+			t.Fatalf("tomb=%v: SubnetsInferred = %v — an ended peer tunnel must not enrich, a live one must", tomb, got)
+		}
+	}
+}
+
 // --- tombstones ---------------------------------------------------------------
 
 func tombIntent() *ipsec.TunnelIntent {
