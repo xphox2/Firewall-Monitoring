@@ -113,6 +113,35 @@ func TestResolveVPNRemoved_FiredThenDownAgainMatchesOrdinaryRecovery(t *testing.
 	}
 }
 
+// …and once the cooldown has passed, the tunnel that came back down fires
+// again (2 rows): a removal resolve never silences a real outage for good.
+func TestResolveVPNRemoved_DownAgainAfterCooldownRefires(t *testing.T) {
+	am, db := newTestManager(t)
+	key := vpnDownKey(9, "VPN-A")
+	vpn := models.VPNStatus{DeviceID: 9, TunnelName: "VPN-A", TunnelType: "ipsec", Status: "up", RemoteIP: "203.0.113.155", Timestamp: time.Now()}
+	if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil {
+		t.Fatal(err)
+	}
+	vpn.Status = "down"
+	if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil { // fires
+		t.Fatal(err)
+	}
+	am.ResolveVPNRemoved(9, "VPN-A", false, nil)
+	// The cooldown passes.
+	am.mu.Lock()
+	am.lastAlert[key] = time.Now().Add(-24 * time.Hour)
+	am.mu.Unlock()
+	if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var total, open int64
+	db.Gorm().Model(&models.Alert{}).Where("device_id = 9 AND alert_type = ? AND metric_name = ?", "VPN_TUNNEL_DOWN", "vpn_VPN-A").Count(&total)
+	db.Gorm().Model(&models.Alert{}).Where("device_id = 9 AND alert_type = ? AND metric_name = ? AND resolved_at IS NULL", "VPN_TUNNEL_DOWN", "vpn_VPN-A").Count(&open)
+	if total != 2 || open != 1 {
+		t.Fatalf("rows = %d (open %d), want 2 (1 open): the resolved first fire, then a re-fire after the cooldown", total, open)
+	}
+}
+
 // End to end: after a removal resolve, the same tunnel reporting down again
 // still fires VPN_TUNNEL_DOWN (no prior fire, so no cooldown in the way).
 func TestResolveVPNRemoved_ReturningDownTunnelAlertsAgain(t *testing.T) {

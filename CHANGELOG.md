@@ -78,7 +78,12 @@ All notable changes to this project are documented in this file.
   rollback with a time before the tombstone. A listing the server received
   after the rollback that names the tunnel now overrides the tombstone, so a
   re-created tunnel is not hidden. Collectors that send no listings keep that
-  exposure for the size of the clock skew.
+  exposure for the size of the clock skew. A read taken just before the
+  deletion but received just after the rollback can override it only until
+  that writer's next listing: about one SNMP cycle (~60 s) for an SNMP walk,
+  until the next accepted SSH listing (~15 min) for an SSH read, or — if that
+  writer's listings stop — until the inventory rules or the 3 h horizon end
+  the row.
 - The peer subnet cross-fill now gives the drop rules the peer's newest row
   per tunnel too, so an SNMP sibling that carries no selectors can still end
   its SSH config row there.
@@ -87,6 +92,11 @@ All notable changes to this project are documented in this file.
   writer merge sees the same columns as the map's.
 - `vpn_inventories` no longer refreshed within the `vpn_status` retention
   window are pruned.
+- Round 2: the peer cross-fill skips its extra reads when there is nothing to
+  enrich from or no evidence on the peers; ignored listings (unknown source,
+  unassigned device) log at most once per 15 minutes per probe and device;
+  added tests for inventory pruning, the stored listing reaching the
+  tombstone override, and a re-fire once the cooldown has passed.
 
 ## [0.11.470] - 2026-11-29
 

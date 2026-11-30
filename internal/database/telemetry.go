@@ -469,35 +469,45 @@ func (d *Database) GetLatestVPNStatuses(deviceID uint) ([]models.VPNStatus, erro
 		// count — not the unfiltered history, whose cost grows with retention
 		// (AUDIT-035). The subnet filter is then applied to what survived, in
 		// the original order.
-		var peerLatest []models.VPNStatus
-		peerSub := d.db.Model(&models.VPNStatus{}).
-			Select("device_id, tunnel_name, MAX(timestamp) as max_ts").
-			Where("device_id IN ? AND timestamp >= ?", ids, peerPrune).
-			Group("device_id, tunnel_name, " + vpnStateClass)
-		d.db.Where("device_id IN ? AND timestamp >= ? AND (device_id, tunnel_name, timestamp) IN (?)", ids, peerPrune, peerSub).
-			Find(&peerLatest)
-		seen := make(map[uint]bool, len(peerVPNs))
-		for _, pv := range peerVPNs {
-			seen[pv.ID] = true
-		}
-		evidenceRows := append([]models.VPNStatus(nil), peerVPNs...)
-		for _, pv := range peerLatest {
-			if !seen[pv.ID] {
-				evidenceRows = append(evidenceRows, pv)
+		//
+		// Nothing to enrich from, or no evidence on any peer, skips both the
+		// evidence read and the newest-row read. A failed newest-row read
+		// leaves Rule 2b without siblings, which only ever KEEPS rows.
+		if len(peerVPNs) > 0 {
+			if ev := d.loadVPNEvidence(ids, now); !ev.empty() {
+				var peerLatest []models.VPNStatus
+				peerSub := d.db.Model(&models.VPNStatus{}).
+					Select("device_id, tunnel_name, MAX(timestamp) as max_ts").
+					Where("device_id IN ? AND timestamp >= ?", ids, peerPrune).
+					Group("device_id, tunnel_name, " + vpnStateClass)
+				if lerr := d.db.Where("device_id IN ? AND timestamp >= ? AND (device_id, tunnel_name, timestamp) IN (?)", ids, peerPrune, peerSub).
+					Find(&peerLatest).Error; lerr != nil {
+					log.Printf("GetLatestVPNStatuses: peer newest-row read for device %d failed (sibling drops skipped): %v", deviceID, lerr)
+				}
+				seen := make(map[uint]bool, len(peerVPNs))
+				for _, pv := range peerVPNs {
+					seen[pv.ID] = true
+				}
+				evidenceRows := append([]models.VPNStatus(nil), peerVPNs...)
+				for _, pv := range peerLatest {
+					if !seen[pv.ID] {
+						evidenceRows = append(evidenceRows, pv)
+					}
+				}
+				keptRows, _ := vpnEvidenceEnds(evidenceRows, ev)
+				keptIDs := make(map[uint]bool, len(keptRows))
+				for _, k := range keptRows {
+					keptIDs[k.ID] = true
+				}
+				filtered := peerVPNs[:0]
+				for _, pv := range peerVPNs {
+					if keptIDs[pv.ID] {
+						filtered = append(filtered, pv)
+					}
+				}
+				peerVPNs = filtered
 			}
 		}
-		keptRows, _ := vpnEvidenceEnds(evidenceRows, d.loadVPNEvidence(ids, now))
-		keptIDs := make(map[uint]bool, len(keptRows))
-		for _, k := range keptRows {
-			keptIDs[k.ID] = true
-		}
-		filtered := peerVPNs[:0]
-		for _, pv := range peerVPNs {
-			if keptIDs[pv.ID] {
-				filtered = append(filtered, pv)
-			}
-		}
-		peerVPNs = filtered
 		for _, pv := range peerVPNs {
 			if pv.RemoteIP == "" {
 				continue

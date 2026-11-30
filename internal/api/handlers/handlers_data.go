@@ -4,11 +4,13 @@ import (
 	"crypto/md5" // (gosec G501 excluded in CI: non-crypto config-change checksum)
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"firewall-mon/internal/alerts"
@@ -1035,7 +1037,42 @@ const (
 	vpnInventoryMaxNames   = 2000
 	vpnInventoryMaxNameLen = 256
 	vpnInventoryMaxBody    = 1 << 20
+	// vpnInventoryIgnoreLogEvery bounds the "ignored" log lines: a listing is
+	// sent every SNMP cycle, so an ignored one would otherwise log every
+	// minute per device until someone fixes the assignment.
+	vpnInventoryIgnoreLogEvery = 15 * time.Minute
 )
+
+// logThrottle lets one log line per key through every `every`.
+type logThrottle struct {
+	mu    sync.Mutex
+	every time.Duration
+	last  map[string]time.Time
+}
+
+func (l *logThrottle) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == nil {
+		l.last = make(map[string]time.Time)
+	}
+	if t, ok := l.last[key]; ok && now.Sub(t) < l.every {
+		return false
+	}
+	// Bounded: keys are (probe, device[, source]); drop stale entries when the
+	// map grows rather than keep every key forever.
+	if len(l.last) > 4096 {
+		for k, t := range l.last {
+			if now.Sub(t) >= l.every {
+				delete(l.last, k)
+			}
+		}
+	}
+	l.last[key] = now
+	return true
+}
+
+var vpnInventoryIgnoreLog = &logThrottle{every: vpnInventoryIgnoreLogEvery}
 
 // ReceiveVPNInventory stores a VPN inventory (POST /api/probes/:id/vpn-inventory).
 //
@@ -1085,7 +1122,9 @@ func (h *Handler) ReceiveVPNInventory(c *gin.Context) {
 		}
 	}
 	if !database.ValidVPNSource(body.Source) {
-		log.Printf("ReceiveVPNInventory: probe %d sent unknown source %q for device %d; ignored", probe.ID, body.Source, body.DeviceID)
+		if vpnInventoryIgnoreLog.allow(fmt.Sprintf("src/%d/%d/%s", probe.ID, body.DeviceID, body.Source), time.Now()) {
+			log.Printf("ReceiveVPNInventory: probe %d sent unknown source %q for device %d; ignored (logged at most every %s)", probe.ID, body.Source, body.DeviceID, vpnInventoryIgnoreLogEvery)
+		}
 		c.JSON(http.StatusAccepted, response.Success(gin.H{"saved": 0}))
 		return
 	}
@@ -1096,6 +1135,9 @@ func (h *Handler) ReceiveVPNInventory(c *gin.Context) {
 		return
 	}
 	if !allowed[body.DeviceID] {
+		if vpnInventoryIgnoreLog.allow(fmt.Sprintf("dev/%d/%d", probe.ID, body.DeviceID), time.Now()) {
+			log.Printf("ReceiveVPNInventory: probe %d sent a listing for device %d, which is not assigned to it; ignored (logged at most every %s)", probe.ID, body.DeviceID, vpnInventoryIgnoreLogEvery)
+		}
 		c.JSON(http.StatusAccepted, response.Success(gin.H{"saved": 0, "ignored": "device not assigned to this probe"}))
 		return
 	}

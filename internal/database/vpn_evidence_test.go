@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"firewall-mon/internal/config"
 	"firewall-mon/internal/ipsec"
 	"firewall-mon/internal/models"
 )
@@ -580,6 +581,64 @@ func TestMigrateV85V86_OnPriorSchema(t *testing.T) {
 	}
 	if err := d.migrateVPNInventoriesTombstones(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// --- review round 2 -----------------------------------------------------------
+
+// CleanupOldData prunes inventories nobody refreshed within the vpn_status
+// retention window, and keeps fresh ones.
+func TestCleanupOldData_PrunesStaleVPNInventories(t *testing.T) {
+	d := NewDatabaseForTesting(t)
+	now := time.Now()
+	if err := d.SaveVPNInventory(1, VPNSourceSNMP, now.Add(-41*24*time.Hour), []string{"A"}, now.Add(-40*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveVPNInventory(2, VPNSourceSNMP, now.Add(-time.Hour), []string{"A"}, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CleanupOldData(config.RetentionConfig{DefaultDays: 30, SyslogCriticalDays: 30, SyslogInfoDays: 7, FlowDays: 30}); err != nil {
+		t.Fatal(err)
+	}
+	var devs []uint
+	if err := d.Gorm().Model(&models.VPNInventory{}).Order("device_id").Pluck("device_id", &devs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 1 || devs[0] != 2 {
+		t.Fatalf("inventories left for devices %v, want only the fresh one (2)", devs)
+	}
+}
+
+// End to end through the database: a stored listing's received_at (server
+// time) reaches relistedAfter via loadVPNEvidence, so a lagging collector's
+// row for a re-created tunnel survives the tombstone — and does not when the
+// later listing does not name it.
+func TestVPNReaders_TombstoneYieldsToStoredRelisting(t *testing.T) {
+	for _, lists := range []bool{true, false} {
+		d := NewDatabaseForTesting(t)
+		now := time.Now()
+		removed := now.Add(-10 * time.Minute)
+		if err := d.Gorm().Create(&models.VPNTunnelTombstone{DeviceID: 9, Phase1Name: "fwm-t14", RemovedAt: removed}).Error; err != nil {
+			t.Fatal(err)
+		}
+		// The collector's clock runs behind: its post-rollback row is stamped
+		// before removed_at.
+		seedVPN(t, d, row(9, "fwm-t14", "fwm-t14", "ipsec", "snmp", "up", removed.Add(-time.Minute)))
+		listing := []string{"other"}
+		if lists {
+			listing = []string{"FWM-T14"}
+		}
+		// Received (server clock) after the rollback; taken_at on the lagging clock.
+		if err := d.SaveVPNInventory(9, VPNSourceSNMP, removed.Add(-time.Minute), listing, now.Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := d.GetLatestVPNStatuses(9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(rows) == 1; got != lists {
+			t.Fatalf("listing names it=%v: row kept=%v", lists, got)
+		}
 	}
 }
 

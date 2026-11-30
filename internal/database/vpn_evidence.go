@@ -412,6 +412,9 @@ func (e *vpnEvidence) tombstoned(r models.VPNStatus) bool {
 			}
 			return true
 		}
+		// relistedAfter is deliberately NOT consulted here: inventories list
+		// only base-table ipsec names, never a "dialup-<ip>" row, so no listing
+		// can ever re-confirm one.
 		if r.TunnelType == "ipsec-dialup" && t.hasPair && provisionedCarries(t.pair, r) && !e.liveCarries(r) {
 			return true
 		}
@@ -422,9 +425,17 @@ func (e *vpnEvidence) tombstoned(r models.VPNStatus) bool {
 // relistedAfter reports whether the device has, from either writer, a current
 // listing the SERVER received after `after` that names the tunnel: the tunnel
 // is back on the box since the rollback, whatever the collector's clock says.
-// Only the CURRENT listing counts, so a walk taken just before the deletion but
-// received just after it overrides the tombstone for one cycle at most: the
-// next listing no longer names the tunnel.
+//
+// Only the CURRENT listing counts, so a read taken just before the deletion but
+// received just after the rollback overrides the tombstone only until that
+// writer's next listing replaces it:
+//   - an SNMP walk racing the rollback: one SNMP cycle at most (~60 s);
+//   - an in-flight SSH read: until the next accepted SSH listing (~15 min);
+//   - if that writer's listings stop altogether: until Rule 2/2b ends the row
+//     or it leaves the evidence horizon.
+//
+// Both writers are honoured on purpose. SNMP cannot refute an SSH-only tunnel
+// (one the base table does not list), so trusting SNMP alone would hide those.
 func (e *vpnEvidence) relistedAfter(device uint, lowerName string, after time.Time) bool {
 	for _, src := range []string{VPNSourceSNMP, VPNSourceSSHConfig} {
 		in := e.inv[vpnInvKey{device, src}]
