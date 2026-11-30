@@ -459,8 +459,45 @@ func (d *Database) GetLatestVPNStatuses(deviceID uint) ([]models.VPNStatus, erro
 			Order("device_id, timestamp DESC").Find(&peerVPNs)
 		// A peer tunnel whose evidence ended early (tombstoned, or gone from
 		// the peer's own listing) must not enrich this device's rows either —
-		// the same rule every reader here applies. Order is preserved.
-		peerVPNs, _ = vpnEvidenceEnds(peerVPNs, d.loadVPNEvidence(ids, now))
+		// the same rule every reader here applies.
+		//
+		// The drop rules see the subnet-bearing history PLUS the peers' newest
+		// row per tunnel and writer class, whatever its subnets: Rule 2b drops
+		// an SSH config row only through its SNMP sibling, and that sibling may
+		// carry no selectors, so the subnet filter alone would hide it. The
+		// newest-row read is one grouped, indexed query bounded by tunnel
+		// count — not the unfiltered history, whose cost grows with retention
+		// (AUDIT-035). The subnet filter is then applied to what survived, in
+		// the original order.
+		var peerLatest []models.VPNStatus
+		peerSub := d.db.Model(&models.VPNStatus{}).
+			Select("device_id, tunnel_name, MAX(timestamp) as max_ts").
+			Where("device_id IN ? AND timestamp >= ?", ids, peerPrune).
+			Group("device_id, tunnel_name, " + vpnStateClass)
+		d.db.Where("device_id IN ? AND timestamp >= ? AND (device_id, tunnel_name, timestamp) IN (?)", ids, peerPrune, peerSub).
+			Find(&peerLatest)
+		seen := make(map[uint]bool, len(peerVPNs))
+		for _, pv := range peerVPNs {
+			seen[pv.ID] = true
+		}
+		evidenceRows := append([]models.VPNStatus(nil), peerVPNs...)
+		for _, pv := range peerLatest {
+			if !seen[pv.ID] {
+				evidenceRows = append(evidenceRows, pv)
+			}
+		}
+		keptRows, _ := vpnEvidenceEnds(evidenceRows, d.loadVPNEvidence(ids, now))
+		keptIDs := make(map[uint]bool, len(keptRows))
+		for _, k := range keptRows {
+			keptIDs[k.ID] = true
+		}
+		filtered := peerVPNs[:0]
+		for _, pv := range peerVPNs {
+			if keptIDs[pv.ID] {
+				filtered = append(filtered, pv)
+			}
+		}
+		peerVPNs = filtered
 		for _, pv := range peerVPNs {
 			if pv.RemoteIP == "" {
 				continue
@@ -688,9 +725,10 @@ func (d *Database) GetVPNTunnelCounts(deviceID uint) (up, total int, err error) 
 	// UTC: see vpnZoneSlack — a local-zone bound widens the worst case past the slack.
 	prune := now.UTC().Add(-VPNEvidenceGrace - vpnZoneSlack)
 	var statuses []models.VPNStatus
-	// Every column the drop rules read is selected (device_id included: the
-	// rules key on it), so the badge drops exactly what the map drops.
-	if err = d.db.Select("device_id, tunnel_name, tunnel_type, source, phase1_name, local_subnet, remote_subnet, status, timestamp").
+	// Every column the drop rules and the writer merge read is selected
+	// (device_id included: the rules key on it), so the badge drops and merges
+	// exactly what the map does.
+	if err = d.db.Select("device_id, tunnel_name, tunnel_type, source, phase1_name, local_subnet, remote_subnet, interface_name, mode, status, timestamp").
 		Where("device_id = ? AND timestamp >= ? AND (tunnel_name, timestamp) IN (?)",
 			deviceID, prune, vpnLatestSubquery(d.db, deviceID, prune)).
 		Find(&statuses).Error; err != nil {

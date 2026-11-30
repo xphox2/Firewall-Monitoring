@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -36,7 +37,9 @@ func TestReceiveVPNInventory_Contract(t *testing.T) {
 		{"missing list refused", map[string]interface{}{"device_id": dev.ID, "source": "snmp", "taken_at": now}, http.StatusBadRequest},
 		{"no device refused", map[string]interface{}{"source": "snmp", "taken_at": now, "tunnels": []string{}}, http.StatusBadRequest},
 		{"unknown source accepted and ignored", map[string]interface{}{"device_id": dev.ID, "source": "future", "taken_at": now, "tunnels": []string{}}, http.StatusAccepted},
-		{"foreign device refused", map[string]interface{}{"device_id": other.ID, "source": "snmp", "taken_at": now, "tunnels": []string{}}, http.StatusForbidden},
+		// 202, never 403: the collector's snapshot sender reads 401/403 as
+		// "this probe was rejected" and re-registers.
+		{"foreign device ignored (202)", map[string]interface{}{"device_id": other.ID, "source": "snmp", "taken_at": now, "tunnels": []string{}}, http.StatusAccepted},
 		{"name too long refused", map[string]interface{}{"device_id": dev.ID, "source": "snmp", "taken_at": now, "tunnels": []string{long}}, http.StatusBadRequest},
 		{"too many names refused", map[string]interface{}{"device_id": dev.ID, "source": "snmp", "taken_at": now, "tunnels": many}, http.StatusRequestEntityTooLarge},
 	}
@@ -52,6 +55,49 @@ func TestReceiveVPNInventory_Contract(t *testing.T) {
 	if len(stored) != 2 || stored[0].Source != "snmp" || stored[0].Tunnels != `["VPN-A"]` || stored[1].Tunnels != `[]` {
 		t.Fatalf("stored = %+v, want the snmp and ssh_config listings only", stored)
 	}
+}
+
+// An exact resend (same X-Probe-Batch-ID) is deduped, and a lookup failure
+// answers 503 (retry) rather than a permanent refusal.
+func TestReceiveVPNInventory_BatchDedupAndLookupFailure(t *testing.T) {
+	h, db := setupTestHandler(t)
+	probe, dev := setupProbeAndDevice(t, db)
+	send := func(batchID string, tunnels []string, at time.Time) int {
+		body := fmt.Sprintf(`{"device_id":%d,"source":"snmp","taken_at":%q,"tunnels":%s}`, dev.ID, at.UTC().Format(time.RFC3339Nano), jsonList(tunnels))
+		return doRawProbeRequest(t, h.ReceiveVPNInventory, "POST", "/vpn-inventory", probe.ID, probe.RegistrationKey, body,
+			map[string]string{"X-Probe-Batch-ID": batchID}).Code
+	}
+	t1 := time.Now().Add(-2 * time.Minute)
+	if code := send("inv-1", []string{"A"}, t1); code != http.StatusOK {
+		t.Fatalf("first send: %d", code)
+	}
+	// The same batch again, even with a different body, is a resend: ignored.
+	if code := send("inv-1", []string{}, t1.Add(time.Minute)); code != http.StatusOK {
+		t.Fatalf("resend: %d", code)
+	}
+	var in models.VPNInventory
+	if err := db.Gorm().Take(&in).Error; err != nil {
+		t.Fatal(err)
+	}
+	if in.PrevTakenAt != nil || in.Tunnels != `["A"]` {
+		t.Fatalf("a deduped resend changed the stored listing: %+v", in)
+	}
+
+	// Ownership lookup failing (devices table gone) → 503, nothing stored.
+	if err := db.Gorm().Exec(`DROP TABLE devices`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if code := send("inv-2", []string{}, t1.Add(2*time.Minute)); code != http.StatusServiceUnavailable {
+		t.Fatalf("lookup failure: status %d, want 503", code)
+	}
+}
+
+func jsonList(ns []string) string {
+	q := make([]string, len(ns))
+	for i, n := range ns {
+		q[i] = fmt.Sprintf("%q", n)
+	}
+	return "[" + strings.Join(q, ",") + "]"
 }
 
 // A future taken_at is clamped to receipt time, like every row timestamp.

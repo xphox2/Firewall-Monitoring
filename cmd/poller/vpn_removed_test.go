@@ -71,3 +71,17 @@ func TestResolveRemovedVPNAlerts_OnlyProvenRemovals(t *testing.T) {
 		t.Error("absence alone resolved an alert")
 	}
 }
+
+// The drop set is keyed case-insensitively, so the alert match must be too,
+// and the resolve must use the ALERT's own spelling (an exact metric match).
+func TestResolveRemovedVPNAlerts_CaseInsensitive(t *testing.T) {
+	p, db := newTelemetryTestPoller(t)
+	dev := &models.Device{Name: "fw-ha01", IPAddress: "10.0.25.5"}
+	mustCreate(t, db, dev)
+	id := openVPNAlert(t, db, dev.ID, "Test")
+	p.resolveRemovedVPNAlerts([]database.VPNDrop{{DeviceID: dev.ID, TunnelName: "TEST", Reason: database.VPNDropRemovedFromConfig}},
+		map[uint]*models.Device{dev.ID: dev})
+	if alertOpen(t, db, id) {
+		t.Fatal("an alert whose tunnel name differs only in case was not resolved")
+	}
+}

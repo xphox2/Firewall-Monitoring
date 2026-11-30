@@ -62,6 +62,32 @@ All notable changes to this project are documented in this file.
   proven removals only, the peer cross-fill, and v85/v86 on a database
   created at the prior schema (SQLite and the PostgreSQL lane).
 
+### Review fixes
+
+- An identical listing replayed with a nanosecond `taken_at` no longer counts
+  as a new one: listings are stored and compared at microseconds (what
+  PostgreSQL keeps), so a replay cannot rotate itself into the previous
+  snapshot and defeat the two-listing debounce. The endpoint also dedups an
+  exact resend by `X-Probe-Batch-ID`.
+- A listing for a device not assigned to the probe is ignored with 202, not
+  403 — the collector treats 401/403 as "this probe was rejected" and
+  re-registers. A failed ownership lookup answers 503 (retry).
+- If the provisioned tunnels cannot be read, a tombstoned tunnel's selectors
+  no longer drop dial-up rows (a live tunnel may carry them).
+- A collector whose clock runs behind can stamp a row reported after a
+  rollback with a time before the tombstone. A listing the server received
+  after the rollback that names the tunnel now overrides the tombstone, so a
+  re-created tunnel is not hidden. Collectors that send no listings keep that
+  exposure for the size of the clock skew.
+- The peer subnet cross-fill now gives the drop rules the peer's newest row
+  per tunnel too, so an SNMP sibling that carries no selectors can still end
+  its SSH config row there.
+- An open `VPN_TUNNEL_DOWN` is matched to a removed tunnel case-insensitively.
+- The tunnel badge's query reads `interface_name` and `mode` as well, so its
+  writer merge sees the same columns as the map's.
+- `vpn_inventories` no longer refreshed within the `vpn_status` retention
+  window are pruned.
+
 ## [0.11.470] - 2026-11-29
 
 ### Fixed — an IPSec deploy can no longer lock Firewall-Mon out of a FortiGate's API

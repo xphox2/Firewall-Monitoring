@@ -73,8 +73,48 @@ func TestResolveVPNRemoved_KeepsEverUpSoAWrongDropStillAlerts(t *testing.T) {
 	}
 }
 
+// Fired → removed-resolve → down again. A removal resolve is an ordinary
+// recovery (sendRecovery): it closes the episode but leaves the cooldown, so a
+// tunnel that comes back down INSIDE the cooldown is silent — exactly as after
+// an "up" recovery. This pins that the two paths behave the same.
+func TestResolveVPNRemoved_FiredThenDownAgainMatchesOrdinaryRecovery(t *testing.T) {
+	run := func(removal bool) int64 {
+		am, db := newTestManager(t)
+		vpn := models.VPNStatus{DeviceID: 9, TunnelName: "VPN-A", TunnelType: "ipsec", Status: "up", RemoteIP: "203.0.113.155", Timestamp: time.Now()}
+		if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil {
+			t.Fatal(err)
+		}
+		vpn.Status = "down"
+		if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil { // fires
+			t.Fatal(err)
+		}
+		if removal {
+			am.ResolveVPNRemoved(9, "VPN-A", false, nil)
+		} else {
+			vpn.Status = "up"
+			if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil { // ordinary recovery
+				t.Fatal(err)
+			}
+			vpn.Status = "down"
+		}
+		if err := am.CheckVPNStatus([]models.VPNStatus{vpn}, nil); err != nil {
+			t.Fatal(err)
+		}
+		var n int64
+		db.Gorm().Model(&models.Alert{}).Where("device_id = 9 AND alert_type = ? AND metric_name = ?", "VPN_TUNNEL_DOWN", "vpn_VPN-A").Count(&n)
+		return n
+	}
+	afterRemoval, afterRecovery := run(true), run(false)
+	if afterRemoval != afterRecovery {
+		t.Fatalf("down-again after a removal resolve made %d alert rows, after an ordinary recovery %d — the two must behave alike", afterRemoval, afterRecovery)
+	}
+	if afterRemoval != 1 {
+		t.Fatalf("alert rows = %d, want 1: the first fire, then silence inside the cooldown", afterRemoval)
+	}
+}
+
 // End to end: after a removal resolve, the same tunnel reporting down again
-// still fires VPN_TUNNEL_DOWN.
+// still fires VPN_TUNNEL_DOWN (no prior fire, so no cooldown in the way).
 func TestResolveVPNRemoved_ReturningDownTunnelAlertsAgain(t *testing.T) {
 	am, db := newTestManager(t)
 	vpn := models.VPNStatus{DeviceID: 9, TunnelName: "VPN-A", TunnelType: "ipsec", Status: "up", RemoteIP: "203.0.113.155", Timestamp: time.Now()}

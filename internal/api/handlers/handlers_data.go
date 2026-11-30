@@ -1041,14 +1041,22 @@ const (
 //
 // Only an explicit list is a listing: a missing or null `tunnels` is refused
 // (400), because reading it as "empty" would end every tunnel on the device.
-// An unknown source is accepted and ignored (202) so a newer collector's extra
-// writer cannot fail the relay. Snapshots are never spooled collector-side;
-// the store ignores one no newer than what it holds (see SaveVPNInventory).
+// An unknown source, and a device not assigned to this probe, are accepted and
+// ignored (202): the collector's snapshot sender treats 401/403 as "this probe
+// was rejected" and re-registers, so neither may answer that way. A failed
+// ownership lookup answers 503 (retry), never a guess. Snapshots are never
+// spooled collector-side; the store ignores one no newer than what it holds
+// (see SaveVPNInventory), and X-Probe-Batch-ID dedups an exact resend.
 func (h *Handler) ReceiveVPNInventory(c *gin.Context) {
 	probe, ok := h.validateProbe(c)
 	if !ok {
 		return
 	}
+	batchID, dup := h.batchDedupCheck(c, probe.ID)
+	if dup {
+		return
+	}
+	defer h.markBatchIfOK(c, probe.ID, batchID)
 	if c.Request == nil || c.Request.Body == nil {
 		c.JSON(http.StatusBadRequest, response.Error("missing body"))
 		return
@@ -1081,8 +1089,14 @@ func (h *Handler) ReceiveVPNInventory(c *gin.Context) {
 		c.JSON(http.StatusAccepted, response.Success(gin.H{"saved": 0}))
 		return
 	}
-	if allowed := h.probeDeviceIDs(probe.ID); !allowed[body.DeviceID] {
-		c.JSON(http.StatusForbidden, response.Error("device not assigned to this probe"))
+	allowed, aerr := h.probeDeviceIDsErr(probe.ID)
+	if aerr != nil {
+		log.Printf("ReceiveVPNInventory: device lookup failed for probe %d: %v", probe.ID, aerr)
+		c.JSON(http.StatusServiceUnavailable, response.Error("device lookup failed; retry"))
+		return
+	}
+	if !allowed[body.DeviceID] {
+		c.JSON(http.StatusAccepted, response.Success(gin.H{"saved": 0, "ignored": "device not assigned to this probe"}))
 		return
 	}
 	now := time.Now()

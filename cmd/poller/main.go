@@ -1831,16 +1831,23 @@ func (p *Poller) resolveRemovedVPNAlerts(removed []database.VPNDrop, devByID map
 	if len(rows) == 0 {
 		return
 	}
-	open := make(map[openKey]bool, len(rows))
+	// Matched case-insensitively, like the drop set (vpnRemovedTunnels keys
+	// on the lower-cased name), but resolved under the ALERT's own spelling:
+	// the resolve is an exact metric_name match.
+	open := make(map[openKey]string, len(rows))
 	for _, r := range rows {
-		open[openKey{r.DeviceID, r.MetricName}] = true
+		open[openKey{r.DeviceID, strings.ToLower(r.MetricName)}] = r.MetricName
 	}
 	for _, rm := range removed {
 		dev, ok := devByID[rm.DeviceID]
-		if !ok || !open[openKey{rm.DeviceID, "vpn_" + rm.TunnelName}] {
+		if !ok {
 			continue
 		}
-		p.alertManager.ResolveVPNRemoved(rm.DeviceID, rm.TunnelName, rm.Reason == database.VPNDropTombstone, dev.SiteID)
+		metric, isOpen := open[openKey{rm.DeviceID, strings.ToLower("vpn_" + rm.TunnelName)}]
+		if !isOpen {
+			continue
+		}
+		p.alertManager.ResolveVPNRemoved(rm.DeviceID, strings.TrimPrefix(metric, "vpn_"), rm.Reason == database.VPNDropTombstone, dev.SiteID)
 	}
 }
 

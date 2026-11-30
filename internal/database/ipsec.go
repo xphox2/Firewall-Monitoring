@@ -389,6 +389,11 @@ const (
 	IPSecRollbackStatusRollbackFailed = "rollback_failed"
 )
 
+// IPSecDeployStatusDeploying is the status a deploy starts in. Mirrors the
+// handler's literal for the same reason as IPSecRollbackStatusRollingBack: the
+// database layer must not depend on the http layer.
+const IPSecDeployStatusDeploying = "deploying"
+
 // ipsecApplyReportView is the minimal shape of the collector's ApplyReport the
 // server needs to decide per-end success and to recover the UUIDs the device
 // assigned. It carries no secrets.

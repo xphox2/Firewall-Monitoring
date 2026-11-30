@@ -98,6 +98,14 @@ func (d *Database) SaveVPNInventory(deviceID uint, source string, takenAt time.T
 	if tunnels == nil {
 		return fmt.Errorf("vpn inventory: nil tunnel list")
 	}
+	// PostgreSQL stores microseconds. Compared at nanosecond precision, a
+	// replayed identical listing would read as NEWER than its own stored copy
+	// (the stored value lost its nanoseconds) and rotate into prev_* — two
+	// "consecutive" listings out of one, defeating the debounce. Truncate
+	// before comparing and before storing, so both sides agree on every
+	// dialect.
+	takenAt = takenAt.Truncate(time.Microsecond)
+	now = now.Truncate(time.Microsecond)
 	blob, err := json.Marshal(tunnels)
 	if err != nil {
 		return err
@@ -157,7 +165,7 @@ func (d *Database) SaveVPNInventory(deviceID uint, source string, takenAt time.T
 //     prior status is gone after the UPDATE; clearing on every deploy start is
 //     harmless, since a draft has none.)
 func writeIPSecTombstonesTx(tx *gorm.DB, id uint, toStatus string, now time.Time) error {
-	if toStatus != IPSecRollbackStatusRolledBack && toStatus != "deploying" {
+	if toStatus != IPSecRollbackStatusRolledBack && toStatus != IPSecDeployStatusDeploying {
 		return nil
 	}
 	var m models.IPSecTunnel
@@ -176,7 +184,7 @@ func writeIPSecTombstonesTx(tx *gorm.DB, id uint, toStatus string, now time.Time
 	if len(ends) == 0 {
 		return nil
 	}
-	if toStatus == "deploying" {
+	if toStatus == IPSecDeployStatusDeploying {
 		return tx.Where("device_id IN ? AND phase1_name = ?", ends, m.Name).Delete(&models.VPNTunnelTombstone{}).Error
 	}
 	pair := provisionedPairFromModel(&m)
@@ -227,6 +235,9 @@ type vpnInvSnap struct {
 	prevAt     *time.Time
 	prevNames  map[string]bool
 	emptySince *time.Time
+	// receivedAt is when the SERVER stored the current listing — the one
+	// clock that can be compared with a tombstone's removed_at.
+	receivedAt time.Time
 }
 
 type vpnTomb struct {
@@ -242,9 +253,12 @@ type vpnEvidence struct {
 	tombs map[uint][]vpnTomb
 	now   time.Time
 	// live returns the currently provisioned pairs (lazy: only a tombstoned
-	// device's dial-up rows ever need it).
-	live    func() map[string]ProvisionedTunnelPair
+	// device's dial-up rows ever need it). A lookup error is kept, and makes
+	// liveCarries answer "yes" — keep the row — rather than drop a dial-up
+	// row a live tunnel may well carry.
+	live    func() (map[string]ProvisionedTunnelPair, error)
 	liveMap map[string]ProvisionedTunnelPair
+	liveErr error
 	liveOK  bool
 }
 
@@ -256,13 +270,12 @@ func (e *vpnEvidence) empty() bool { return e == nil || (len(e.inv) == 0 && len(
 // while longer but can never hide a live one.
 func (d *Database) loadVPNEvidence(deviceIDs []uint, now time.Time) *vpnEvidence {
 	ev := &vpnEvidence{inv: map[vpnInvKey]*vpnInvSnap{}, tombs: map[uint][]vpnTomb{}, now: now}
-	ev.live = func() map[string]ProvisionedTunnelPair {
+	ev.live = func() (map[string]ProvisionedTunnelPair, error) {
 		pairs, err := d.GetProvisionedTunnelPairs()
 		if err != nil {
-			log.Printf("vpn evidence: provisioned pairs: %v", err)
-			return nil
+			log.Printf("vpn evidence: provisioned pairs (dial-up selector drops skipped this read): %v", err)
 		}
-		return pairs
+		return pairs, err
 	}
 	var invs []models.VPNInventory
 	q := d.db.Model(&models.VPNInventory{})
@@ -280,7 +293,7 @@ func (d *Database) loadVPNEvidence(deviceIDs []uint, now time.Time) *vpnEvidence
 		ev.inv[vpnInvKey{in.DeviceID, in.Source}] = &vpnInvSnap{
 			takenAt: in.TakenAt, names: vpnNameSet(in.Tunnels),
 			prevAt: in.PrevTakenAt, prevNames: vpnNameSet(in.PrevTunnels),
-			emptySince: in.EmptySince,
+			emptySince: in.EmptySince, receivedAt: in.ReceivedAt,
 		}
 	}
 	var tombs []models.VPNTunnelTombstone
@@ -384,12 +397,19 @@ func (e *vpnEvidence) tombstoned(r models.VPNStatus) bool {
 	p1 := strings.ToLower(r.Phase1Name)
 	for _, t := range tombs {
 		// Clock note: removed_at is the SERVER's clock, the row's timestamp the
-		// collector's. A collector running ahead can stamp a pre-deletion row
-		// after removed_at; that row then falls to Rule 2 or the horizon.
+		// collector's. A collector running AHEAD can stamp a pre-deletion row
+		// after removed_at; that row then falls to Rule 2 or the horizon. A
+		// collector running BEHIND can stamp a row reported after the rollback
+		// before removed_at, which would hide a re-created tunnel; that is what
+		// relistedAfter guards, comparing server time with server time. Old
+		// collectors (no inventory) keep that exposure for the size of the skew.
 		if r.Timestamp.After(t.removedAt) {
 			continue
 		}
 		if (p1 != "" && p1 == t.phase1) || name == t.phase1 || strings.HasPrefix(name, t.phase1+":") {
+			if e.relistedAfter(r.DeviceID, name, t.removedAt) {
+				continue
+			}
 			return true
 		}
 		if r.TunnelType == "ipsec-dialup" && t.hasPair && provisionedCarries(t.pair, r) && !e.liveCarries(r) {
@@ -399,12 +419,35 @@ func (e *vpnEvidence) tombstoned(r models.VPNStatus) bool {
 	return false
 }
 
+// relistedAfter reports whether the device has, from either writer, a current
+// listing the SERVER received after `after` that names the tunnel: the tunnel
+// is back on the box since the rollback, whatever the collector's clock says.
+// Only the CURRENT listing counts, so a walk taken just before the deletion but
+// received just after it overrides the tombstone for one cycle at most: the
+// next listing no longer names the tunnel.
+func (e *vpnEvidence) relistedAfter(device uint, lowerName string, after time.Time) bool {
+	for _, src := range []string{VPNSourceSNMP, VPNSourceSSHConfig} {
+		in := e.inv[vpnInvKey{device, src}]
+		if in != nil && in.receivedAt.After(after) && in.names[lowerName] {
+			return true
+		}
+	}
+	return false
+}
+
+// liveCarries reports whether a currently provisioned tunnel on the device
+// carries the row. When the provisioned pairs cannot be read it answers true:
+// the row is kept, because dropping a dial-up row a live tunnel carries would
+// hide a working tunnel.
 func (e *vpnEvidence) liveCarries(r models.VPNStatus) bool {
 	if !e.liveOK {
 		e.liveOK = true
 		if e.live != nil {
-			e.liveMap = e.live()
+			e.liveMap, e.liveErr = e.live()
 		}
+	}
+	if e.liveErr != nil {
+		return true
 	}
 	for _, p := range e.liveMap {
 		if (p.A == r.DeviceID || p.B == r.DeviceID) && provisionedCarries(p, r) {

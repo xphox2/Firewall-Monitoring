@@ -2,6 +2,7 @@ package database
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func evWith(now time.Time) *vpnEvidence {
 		inv:   map[vpnInvKey]*vpnInvSnap{},
 		tombs: map[uint][]vpnTomb{},
 		now:   now,
-		live:  func() map[string]ProvisionedTunnelPair { return nil },
+		live:  func() (map[string]ProvisionedTunnelPair, error) { return nil, nil },
 	}
 }
 
@@ -83,7 +84,7 @@ func TestVPNEvidenceEnds_Rule1Tombstone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ev := evWith(now)
 			live := tc.live
-			ev.live = func() map[string]ProvisionedTunnelPair { return live }
+			ev.live = func() (map[string]ProvisionedTunnelPair, error) { return live, nil }
 			ev.tombs[1] = []vpnTomb{{phase1: "fwm-t14", removedAt: removed, pair: pair, hasPair: true}}
 			kept, drops := vpnEvidenceEnds([]models.VPNStatus{tc.r}, ev)
 			if got := len(kept) == 0; got != tc.want {
@@ -579,5 +580,124 @@ func TestMigrateV85V86_OnPriorSchema(t *testing.T) {
 	}
 	if err := d.migrateVPNInventoriesTombstones(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// --- review round 1 -----------------------------------------------------------
+
+// A replayed identical listing whose taken_at carries nanoseconds must not
+// rotate: PostgreSQL keeps microseconds, so compared at full precision the
+// replay would read as newer than its own stored copy.
+func TestSaveVPNInventory_NanosecondReplayDoesNotRotate(t *testing.T) {
+	d := NewDatabaseForTesting(t)
+	now := time.Now()
+	at := time.Date(2026, 11, 29, 21, 0, 0, 123456789, time.UTC)
+	for i := 0; i < 3; i++ {
+		if err := d.SaveVPNInventory(1, VPNSourceSNMP, at, []string{"A"}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := loadInv(t, d, 1, VPNSourceSNMP)
+	if in.PrevTakenAt != nil {
+		t.Fatalf("an identical replay rotated into prev_*: %+v", in)
+	}
+	if in.TakenAt.Nanosecond()%1000 != 0 {
+		t.Fatalf("taken_at stored with sub-microsecond precision: %v", in.TakenAt)
+	}
+}
+
+// When the provisioned pairs cannot be read, a dial-up row that a tombstoned
+// tunnel's selectors match is KEPT: a live tunnel may carry it.
+func TestVPNEvidenceEnds_LiveLookupErrorKeepsDialupRow(t *testing.T) {
+	now := time.Now()
+	ev := evWith(now)
+	ev.live = func() (map[string]ProvisionedTunnelPair, error) { return nil, errors.New("db down") }
+	ev.tombs[1] = []vpnTomb{{phase1: "fwm-t14", removedAt: now, hasPair: true,
+		pair: ProvisionedTunnelPair{Name: "fwm-t14", A: 1, B: 2, ASubnets: []string{"10.0.5.0/24"}, BSubnets: []string{"10.0.25.0/24"}}}}
+	r := row(1, "dialup-203.0.113.7", "", "ipsec-dialup", "snmp", "up", now.Add(-time.Minute))
+	r.LocalSubnet, r.RemoteSubnet = "10.0.5.0/24", "10.0.25.0/24"
+	if kept, _ := vpnEvidenceEnds([]models.VPNStatus{r}, ev); len(kept) != 1 {
+		t.Fatal("a failed live-pair lookup dropped a dial-up row")
+	}
+	// A NAMED row is still ended by the tombstone: the lookup only guards the
+	// selector match.
+	if kept, _ := vpnEvidenceEnds([]models.VPNStatus{row(1, "fwm-t14", "fwm-t14", "ipsec", "snmp", "down", now.Add(-time.Minute))}, ev); len(kept) != 0 {
+		t.Fatal("the named tunnel must still be ended")
+	}
+}
+
+// A collector clock running behind can stamp a row reported AFTER the rollback
+// with a time before removed_at. A listing the server received after the
+// tombstone that names the tunnel proves it is back, so the tombstone yields;
+// a later listing that does not name it does not.
+func TestVPNEvidenceEnds_TombstoneYieldsToLaterRelisting(t *testing.T) {
+	now := time.Now()
+	removed := now.Add(-5 * time.Minute)
+	lagging := row(1, "fwm-t14", "fwm-t14", "ipsec", "snmp", "up", removed.Add(-time.Minute)) // collector clock behind
+	for _, tc := range []struct {
+		name     string
+		src      string
+		listing  []string
+		received time.Time
+		wantKept bool
+	}{
+		{"SNMP listing received after the rollback names it", VPNSourceSNMP, []string{"fwm-t14"}, removed.Add(time.Minute), true},
+		{"SSH listing received after the rollback names it (case-insensitive)", VPNSourceSSHConfig, []string{"FWM-T14"}, removed.Add(time.Minute), true},
+		{"later listing without it: tombstone holds", VPNSourceSNMP, []string{"other"}, removed.Add(time.Minute), false},
+		{"listing naming it but received before the rollback: tombstone holds", VPNSourceSNMP, []string{"fwm-t14"}, removed.Add(-time.Minute), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := evWith(now)
+			ev.tombs[1] = []vpnTomb{{phase1: "fwm-t14", removedAt: removed}}
+			ev.inv[vpnInvKey{1, tc.src}] = &vpnInvSnap{takenAt: tc.received, names: names(tc.listing...), receivedAt: tc.received}
+			kept, _ := vpnEvidenceEnds([]models.VPNStatus{lagging}, ev)
+			if got := len(kept) == 1; got != tc.wantKept {
+				t.Fatalf("kept = %v, want %v", got, tc.wantKept)
+			}
+		})
+	}
+}
+
+// Rule 2b inside the peer cross-fill: the peer's SSH config row carries the
+// selectors, its SNMP sibling none. The sibling must still reach the drop
+// rules, or a removed tunnel's config row keeps enriching the other end.
+func TestGetLatestVPNStatuses_PeerCrossFillSeesSubnetlessSNMPSibling(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		d := NewDatabaseForTesting(t)
+		g := d.Gorm()
+		a := models.Device{Name: "fw-a", IPAddress: "10.0.5.254"}
+		b := models.Device{Name: "fw-b", IPAddress: "10.0.25.5"}
+		if err := g.Create(&a).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Create(&b).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Create(&models.DeviceConnection{Name: "a-b", SourceDeviceID: a.ID, DestDeviceID: b.ID}).Error; err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		s0 := now.Add(-20 * time.Minute)
+		cfg := row(b.ID, "TEST", "TEST", "ipsec", "ssh_config", "unknown", s0.Add(-5*time.Minute))
+		cfg.RemoteIP, cfg.LocalSubnet, cfg.RemoteSubnet = "10.0.5.254", "10.0.25.0/24", "10.0.5.0/24"
+		seedVPN(t, d,
+			row(a.ID, "to-b", "to-b", "ipsec", "snmp", "up", now.Add(-time.Minute)),
+			row(b.ID, "TEST", "TEST", "ipsec", "snmp", "down", s0), // no selectors
+			cfg,
+		)
+		if gone {
+			for _, at := range []time.Time{now.Add(-2 * time.Minute), now.Add(-time.Minute)} {
+				if err := d.SaveVPNInventory(b.ID, VPNSourceSNMP, at, []string{"other"}, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		rows, err := d.GetLatestVPNStatuses(a.ID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("gone=%v: rows %+v, %v", gone, rows, err)
+		}
+		if got := rows[0].SubnetsInferred; got == gone {
+			t.Fatalf("gone=%v: SubnetsInferred = %v — the removed tunnel's config row must not enrich, a live one must", gone, got)
+		}
 	}
 }

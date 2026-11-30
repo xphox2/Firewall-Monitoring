@@ -1245,16 +1245,28 @@ func (h *Handler) validateProbe(c *gin.Context) (*models.Probe, bool) {
 // attributed to devices assigned to a different probe. A security allow-list
 // must fail closed: on error, deny everything and let the collector retry.
 func (h *Handler) probeDeviceIDs(probeID uint) map[uint]bool {
-	deviceIDs, err := h.db.GetDeviceIDsByProbe(probeID)
+	ids, err := h.probeDeviceIDsErr(probeID)
 	if err != nil {
 		log.Printf("probeDeviceIDs: device lookup failed for probe %d, denying all device-attributed telemetry this batch: %v", probeID, err)
 		return map[uint]bool{}
+	}
+	return ids
+}
+
+// probeDeviceIDsErr is probeDeviceIDs with the lookup error surfaced, for a
+// handler that must tell "not your device" (a permanent answer) apart from
+// "could not check" (retry later) — the VPN inventory, whose collector side
+// must never mistake a transient DB error for a rejected device.
+func (h *Handler) probeDeviceIDsErr(probeID uint) (map[uint]bool, error) {
+	deviceIDs, err := h.db.GetDeviceIDsByProbe(probeID)
+	if err != nil {
+		return nil, err
 	}
 	ids := make(map[uint]bool, len(deviceIDs))
 	for _, id := range deviceIDs {
 		ids[id] = true
 	}
-	return ids
+	return ids, nil
 }
 
 // GetProbesStatsBatch returns the stored-row totals of many probes in a fixed

@@ -58,4 +58,55 @@ func TestPGMigrateV85V86_OnPriorSchema(t *testing.T) {
 	if err := g.Where("device_id = 1 AND source = ?", VPNSourceSNMP).Take(&in).Error; err != nil || in.PrevTunnels != `["A"]` || in.EmptySince == nil {
 		t.Fatalf("inventory on PG = %+v (%v)", in, err)
 	}
+
+	// An identical replay with a nanosecond taken_at must not rotate: PG keeps
+	// microseconds, so an untruncated comparison would read it as newer.
+	nano := time.Date(2026, 11, 29, 21, 0, 0, 123456789, time.UTC)
+	for i := 0; i < 3; i++ {
+		if err := d.SaveVPNInventory(2, VPNSourceSNMP, nano, []string{"A"}, now); err != nil {
+			t.Fatalf("replay %d: %v", i, err)
+		}
+	}
+	var replayed models.VPNInventory
+	if err := g.Where("device_id = 2 AND source = ?", VPNSourceSNMP).Take(&replayed).Error; err != nil || replayed.PrevTakenAt != nil {
+		t.Fatalf("a nanosecond replay rotated on PG: %+v (%v)", replayed, err)
+	}
+}
+
+// The tombstone upsert (ON CONFLICT (device_id, phase1_name) DO UPDATE) on a
+// real PostgreSQL: a stale tombstone already present for the tunnel is
+// refreshed in place by the rolled_back transition, not duplicated.
+func TestPGVPNTombstone_UpsertOnRollback(t *testing.T) {
+	d := NewIntegrationDB(t)
+	g := d.Gorm()
+	m, err := IPSecIntentToModel(tombIntent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Status = IPSecRollbackStatusRollingBack
+	if err := d.CreateIPSecTunnel(m); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := g.Create(&models.VPNTunnelTombstone{DeviceID: 9, Phase1Name: m.Name, RemovedAt: old}).Error; err != nil {
+		t.Fatalf("seed stale tombstone: %v", err)
+	}
+	if err := d.TransitionIPSecDeploy(m.ID, []string{IPSecRollbackStatusRollingBack}, IPSecRollbackStatusRolledBack, "", "", false, nil); err != nil {
+		t.Fatalf("rolled_back transition: %v", err)
+	}
+	var tombs []models.VPNTunnelTombstone
+	if err := g.Where("phase1_name = ?", m.Name).Order("device_id").Find(&tombs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(tombs) != 2 || tombs[0].DeviceID != 9 || !tombs[0].RemovedAt.After(old.Add(time.Hour)) || tombs[0].Selectors == "" {
+		t.Fatalf("tombstones after upsert = %+v, want one per end with device 9 refreshed", tombs)
+	}
+	if err := d.TransitionIPSecDeploy(m.ID, []string{IPSecRollbackStatusRolledBack}, IPSecDeployStatusDeploying, "", "", false, nil); err != nil {
+		t.Fatalf("deploy transition: %v", err)
+	}
+	var n int64
+	g.Model(&models.VPNTunnelTombstone{}).Where("phase1_name = ?", m.Name).Count(&n)
+	if n != 0 {
+		t.Fatalf("a redeploy left %d tombstones", n)
+	}
 }
