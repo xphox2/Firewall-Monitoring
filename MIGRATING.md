@@ -38,10 +38,10 @@ versions can talk to which server versions, and what to do when a
 in the `POST /api/probes/register` request and response bodies. It is **not**
 the semantic version of either binary; it is a small integer bumped in
 lockstep with this file whenever the relay handshake changes shape. The
-current maximum is **`6`**; v1 through v5 remain fully supported.
+current maximum is **`7`**; v1 through v6 remain fully supported.
 
 When a probe registers it sends its `schema_version`. The server validates it
-against `[relay.SchemaVersionMin, relay.SchemaVersionMax]` (currently `1`-`6`)
+against `[relay.SchemaVersionMin, relay.SchemaVersionMax]` (currently `1`-`7`)
 and, since server v0.11.75, **persists the selected version on the probe row**
 (`probes.schema_version`) — version-gated downstream features key off the
 stored value. Three outcomes:
@@ -49,8 +49,8 @@ stored value. Three outcomes:
 | Probe sends | Server response | What happens next |
 |---|---|---|
 | `schema_version` absent | 200 OK, treated as v1 | The probe registers as before (pre-handshake collectors). |
-| `schema_version: 1`–`6` | 200 OK, selected version echoed + persisted | The probe registers normally. |
-| anything outside `1-6` | **426 Upgrade Required**, header `X-Probe-Schema-Version-Supported: 1-6` | The probe refuses to register. The body names the rejected version and points here. |
+| `schema_version: 1`–`7` | 200 OK, selected version echoed + persisted | The probe registers normally. |
+| anything outside `1-7` | **426 Upgrade Required**, header `X-Probe-Schema-Version-Supported: 1-7` | The probe refuses to register. The body names the rejected version and points here. |
 
 Version history:
 
@@ -84,6 +84,18 @@ Version history:
   straight from < 1.3.48 to 1.3.50 replays a spool its old parser framed
   positionally (no hint), and those rows are still re-framed under the v6
   registration.
+- **v7** — **VPN inventory snapshots** (server 0.11.471, collector 1.3.54):
+  `POST /api/probes/:id/vpn-inventory` with
+  `{"device_id", "source": "snmp"|"ssh_config", "taken_at", "tunnels": [...]}`
+  — one collector writer's complete listing of a device's ipsec tunnels,
+  sent after every successful config-level read (including an empty `[]`;
+  a missing or `null` list is refused with 400) and never spooled.
+  `vpn_status` rows gain a `source` tag. The server ends a tunnel's
+  evidence once it is missing from two consecutive listings of its own
+  writer, instead of waiting out the 3 h horizon. Deploy the server first;
+  a 1.3.54 collector against an older server renegotiates down to v6 and
+  sends no inventory. A collector registered at v6 does not renegotiate
+  until it re-registers, so restart it after the server upgrade.
 
 The consts in `internal/relay/relay.go` are the single source of truth —
 shipping a future version only requires bumping `SchemaVersionMax` there and

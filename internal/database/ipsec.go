@@ -211,29 +211,37 @@ func (d *Database) GetProvisionedTunnelPairs() (map[string]ProvisionedTunnelPair
 		if m.Name == "" || m.ADeviceID == 0 || m.BDeviceID == 0 {
 			continue
 		}
-		p := ProvisionedTunnelPair{Name: m.Name, A: m.ADeviceID, B: m.BDeviceID}
-		// Selectors are best-effort: a tunnel whose intent won't decode can still
-		// attribute by name, which is the primary job. Losing the subnets only
-		// costs the caller the ability to recognise unnamed rows.
-		if in, ierr := IPSecModelToIntent(&m); ierr == nil && in != nil {
-			p.ASubnets = append([]string(nil), in.Ends[0].ProtectedSubnets...)
-			p.BSubnets = append([]string(nil), in.Ends[1].ProtectedSubnets...)
-			// Pair-level detail only where pairs exist. Route-based negotiates a
-			// single 0.0.0.0/0 selector, and PathsFor reports exactly that — which
-			// would match every row on the box if used for attribution, so it is
-			// deliberately left nil and the subnet lists stay authoritative there.
-			if in.Mode == ipsec.ModePolicyBased {
-				p.PathDetail = true
-				for _, path := range in.PathsFor(0) {
-					if path.Enabled {
-						p.EnabledPaths = append(p.EnabledPaths, [2]string{path.Local, path.Remote})
-					}
+		out[strings.ToLower(m.Name)] = provisionedPairFromModel(&m)
+	}
+	return out, nil
+}
+
+// provisionedPairFromModel projects a tunnel row onto the pair the
+// connection-map detector and the VPN tombstones match by. Shared by
+// GetProvisionedTunnelPairs and writeIPSecTombstonesTx so the two can never
+// derive different selectors from the same intent.
+func provisionedPairFromModel(m *models.IPSecTunnel) ProvisionedTunnelPair {
+	p := ProvisionedTunnelPair{Name: m.Name, A: m.ADeviceID, B: m.BDeviceID}
+	// Selectors are best-effort: a tunnel whose intent won't decode can still
+	// attribute by name, which is the primary job. Losing the subnets only
+	// costs the caller the ability to recognise unnamed rows.
+	if in, ierr := IPSecModelToIntent(m); ierr == nil && in != nil {
+		p.ASubnets = append([]string(nil), in.Ends[0].ProtectedSubnets...)
+		p.BSubnets = append([]string(nil), in.Ends[1].ProtectedSubnets...)
+		// Pair-level detail only where pairs exist. Route-based negotiates a
+		// single 0.0.0.0/0 selector, and PathsFor reports exactly that — which
+		// would match every row on the box if used for attribution, so it is
+		// deliberately left nil and the subnet lists stay authoritative there.
+		if in.Mode == ipsec.ModePolicyBased {
+			p.PathDetail = true
+			for _, path := range in.PathsFor(0) {
+				if path.Enabled {
+					p.EnabledPaths = append(p.EnabledPaths, [2]string{path.Local, path.Remote})
 				}
 			}
 		}
-		out[strings.ToLower(m.Name)] = p
 	}
-	return out, nil
+	return p
 }
 
 // UpdateIPSecTunnel updates a tunnel. A PSK equal to the redaction mask (or
@@ -358,7 +366,9 @@ func (d *Database) transitionIPSecDeploy(id uint, fromStatuses []string, prevRev
 				return err
 			}
 		}
-		return nil
+		// VPN tombstones ride the same transaction: written on rolled_back,
+		// cleared on a new deploy (see writeIPSecTombstonesTx).
+		return writeIPSecTombstonesTx(tx, id, toStatus, time.Now())
 	})
 }
 
@@ -378,6 +388,11 @@ const (
 	IPSecRollbackStatusRolledBack     = "rolled_back"
 	IPSecRollbackStatusRollbackFailed = "rollback_failed"
 )
+
+// IPSecDeployStatusDeploying is the status a deploy starts in. Mirrors the
+// handler's literal for the same reason as IPSecRollbackStatusRollingBack: the
+// database layer must not depend on the http layer.
+const IPSecDeployStatusDeploying = "deploying"
 
 // ipsecApplyReportView is the minimal shape of the collector's ApplyReport the
 // server needs to decide per-end success and to recover the UUIDs the device

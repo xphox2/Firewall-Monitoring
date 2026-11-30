@@ -122,6 +122,71 @@ func ipsecOneWriterProblems(t *testing.T, path, rel string) []string {
 	return problems
 }
 
+// TestVPNTombstones_WrittenOnlyInTheDeployTransition extends the one-writer
+// rule to the VPN tombstones: they are exactly as durable as the rolled_back
+// they describe only because they are written inside transitionIPSecDeploy's
+// transaction. So writeIPSecTombstonesTx may be called only from
+// transitionIPSecDeploy, and a VPNTunnelTombstone may be built only inside
+// writeIPSecTombstonesTx (purge and retention delete by table/model, which is
+// not a write of a tombstone).
+func TestVPNTombstones_WrittenOnlyInTheDeployTransition(t *testing.T) {
+	_, here, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate the test file")
+	}
+	root := filepath.Join(filepath.Dir(here), "..", "..")
+	calls := 0
+	for _, dir := range []string{"internal", "cmd"} {
+		err := filepath.Walk(filepath.Join(root, dir), func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, path)
+			rel = filepath.ToSlash(rel)
+			fset := token.NewFileSet()
+			f, perr := parser.ParseFile(fset, path, nil, 0)
+			if perr != nil {
+				t.Fatalf("parse %s: %v", rel, perr)
+			}
+			for _, decl := range f.Decls {
+				fn, isFunc := decl.(*ast.FuncDecl)
+				name := ""
+				if isFunc {
+					name = fn.Name.Name
+				}
+				ast.Inspect(decl, func(n ast.Node) bool {
+					switch x := n.(type) {
+					case *ast.CallExpr:
+						if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "writeIPSecTombstonesTx" {
+							calls++
+							if rel != "internal/database/ipsec.go" || name != "transitionIPSecDeploy" {
+								t.Errorf("%s:%d: writeIPSecTombstonesTx called outside transitionIPSecDeploy — a tombstone must commit with its rolled_back", rel, fset.Position(x.Pos()).Line)
+							}
+						}
+					case *ast.CompositeLit:
+						if sel, ok := x.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "VPNTunnelTombstone" && len(x.Elts) > 0 {
+							if rel != "internal/database/vpn_evidence.go" || name != "writeIPSecTombstonesTx" {
+								t.Errorf("%s:%d: builds a VPNTunnelTombstone outside writeIPSecTombstonesTx", rel, fset.Position(x.Pos()).Line)
+							}
+						}
+					}
+					return true
+				})
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("writeIPSecTombstonesTx has %d call sites, want exactly 1 (transitionIPSecDeploy)", calls)
+	}
+}
+
 // ipsecDeclaredTypes maps the parameters and locals of fn to their declared
 // type text (var x T, x := T{…}, x := &T{…}).
 func ipsecDeclaredTypes(fset *token.FileSet, fn *ast.FuncDecl) map[string]string {

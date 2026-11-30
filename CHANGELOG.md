@@ -1,6 +1,103 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.471] - 2026-11-29
+
+### Fixed — deleted tunnels leave the topology map
+
+- **What happened:** a tunnel deleted from a FortiGate — by hand ("TEST") or
+  by a Firewall-Mon rollback ("fwm-t14") — stayed on the topology map for up
+  to 3 hours. The collector never says "this is the complete list", so a
+  deleted tunnel simply stopped being reported and only aged out of the 3 h
+  evidence horizon.
+- **Rolled-back tunnels leave at once.** A rollback that reaches `rolled_back`
+  now writes a tombstone for the tunnel on each end device, in the same
+  database transaction. Every reader stops treating the tunnel's rows up to
+  that moment as state — including its unnamed dial-up rows, matched by the
+  tunnel's selectors. Deploying the tunnel again clears the tombstones.
+- **Hand-deleted FortiGate tunnels leave in about two poll cycles** (relay
+  schema v7, collector 1.3.54). After every successful read of the FortiGate
+  SNMP site-to-site table and of the SSH IPsec config, the collector sends
+  that writer's complete tunnel list, including an empty one
+  (`POST /api/probes/:id/vpn-inventory`), and tags each `vpn_status` row with
+  its writer (`source`). A tunnel missing from two consecutive lists of its
+  own writer stops being state. When SNMP proves a tunnel gone, its SSH
+  config row goes with it unless an SSH read after the last SNMP sighting
+  still lists it. Two empty lists in a row (an SNMP agent restart, an HA
+  failover) wait 10 minutes before they remove anything.
+- **Session lists keep the horizon.** Dial-up, SSL-VPN, OPNsense API and
+  interface-based tunnels, and rows from older collectors, still age out
+  after 3 hours: a disconnected peer is not a deleted tunnel.
+- **Siblings fixed with it:**
+  - an open `VPN_TUNNEL_DOWN` for a tunnel proven gone now resolves ("removed
+    from the device configuration" or "rolled back by Firewall-Mon"). A
+    tunnel that merely stopped reporting keeps its alert;
+  - the dashboard's VPN counts now come from the same reader as the map and
+    the device badge. Before, they took each device's newest rows with no
+    horizon, so a deleted tunnel's count could stay forever;
+  - the device badge, device page, connection detail, IRC status and the
+    connection map's tunnel names all drop the same tunnels;
+  - the peer subnet cross-fill no longer copies selectors from a peer tunnel
+    that has ended.
+- **Migrations:** v85 adds `vpn_status.source`; v86 adds `vpn_inventories`
+  and `vpn_tunnel_tombstones` (both removed with a device purge; tombstones
+  pruned with `vpn_status` retention).
+- **Upgrade:** deploy the server first. A v6 collector keeps working
+  unchanged; restart the collector after upgrading it to 1.3.54 so it
+  re-registers at schema v7.
+
+### Tests
+
+- The drop rules as tables: tombstones by name, phase1, OPNsense child
+  prefix and dial-up selectors (and not when a live tunnel carries the row);
+  inventories only for the writer's own rows, only after two lists, never on
+  an equal timestamp, never for untagged or session rows, the 10-minute empty
+  debounce; the bounded SSH sibling rule, including an SSH confirmation that
+  persists across later SNMP cycles.
+- Inventory storage: rotation, replays and overlapping polls ignored,
+  `empty_since`. Tombstones written only inside the deploy transition (with a
+  go/parser guardrail), cleared on redeploy.
+- Readers end to end, the vpn-map goldens for the TEST and fwm-t14 shapes,
+  the dashboard count, the ingest contract and source tag, alert resolves for
+  proven removals only, the peer cross-fill, and v85/v86 on a database
+  created at the prior schema (SQLite and the PostgreSQL lane).
+
+### Review fixes
+
+- An identical listing replayed with a nanosecond `taken_at` no longer counts
+  as a new one: listings are stored and compared at microseconds (what
+  PostgreSQL keeps), so a replay cannot rotate itself into the previous
+  snapshot and defeat the two-listing debounce. The endpoint also dedups an
+  exact resend by `X-Probe-Batch-ID`.
+- A listing for a device not assigned to the probe is ignored with 202, not
+  403 — the collector treats 401/403 as "this probe was rejected" and
+  re-registers. A failed ownership lookup answers 503 (retry).
+- If the provisioned tunnels cannot be read, a tombstoned tunnel's selectors
+  no longer drop dial-up rows (a live tunnel may carry them).
+- A collector whose clock runs behind can stamp a row reported after a
+  rollback with a time before the tombstone. A listing the server received
+  after the rollback that names the tunnel now overrides the tombstone, so a
+  re-created tunnel is not hidden. Collectors that send no listings keep that
+  exposure for the size of the clock skew. A read taken just before the
+  deletion but received just after the rollback can override it only until
+  that writer's next listing: about one SNMP cycle (~60 s) for an SNMP walk,
+  until the next accepted SSH listing (~15 min) for an SSH read, or — if that
+  writer's listings stop — until the inventory rules or the 3 h horizon end
+  the row.
+- The peer subnet cross-fill now gives the drop rules the peer's newest row
+  per tunnel too, so an SNMP sibling that carries no selectors can still end
+  its SSH config row there.
+- An open `VPN_TUNNEL_DOWN` is matched to a removed tunnel case-insensitively.
+- The tunnel badge's query reads `interface_name` and `mode` as well, so its
+  writer merge sees the same columns as the map's.
+- `vpn_inventories` no longer refreshed within the `vpn_status` retention
+  window are pruned.
+- Round 2: the peer cross-fill skips its extra reads when there is nothing to
+  enrich from or no evidence on the peers; ignored listings (unknown source,
+  unassigned device) log at most once per 15 minutes per probe and device;
+  added tests for inventory pruning, the stored listing reaching the
+  tombstone override, and a re-fire once the cooldown has passed.
+
 ## [0.11.470] - 2026-11-29
 
 ### Fixed — an IPSec deploy can no longer lock Firewall-Mon out of a FortiGate's API

@@ -3,16 +3,21 @@ package handlers
 import (
 	"crypto/md5" // (gosec G501 excluded in CI: non-crypto config-change checksum)
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"firewall-mon/internal/alerts"
 	"firewall-mon/internal/api/response"
 	"firewall-mon/internal/classify"
 	"firewall-mon/internal/configdiff"
+	"firewall-mon/internal/database"
 	"firewall-mon/internal/deny"
 	"firewall-mon/internal/httputil"
 	"firewall-mon/internal/models"
@@ -995,6 +1000,13 @@ func (h *Handler) ReceiveVPNStatuses(c *gin.Context) {
 		}
 		statuses[i].Timestamp = clampIngestTimestamp(statuses[i].Timestamp, now)
 		statuses[i].ID = 0 // AUDIT T7: server-assigned PK; ignore any client-supplied id
+		// The writer tag decides which inventory may drop the row, so only the
+		// two collector writers are stored. Anything else is blanked, never a
+		// reason to refuse the batch (the decode stays lenient for mixed
+		// versions), and a blank row simply keeps the evidence horizon.
+		if !database.ValidVPNSource(statuses[i].Source) {
+			statuses[i].Source = ""
+		}
 		if statuses[i].DeviceID > 0 {
 			trackDeviceTime(deviceTimes, statuses[i].DeviceID, statuses[i].Timestamp)
 		}
@@ -1009,6 +1021,134 @@ func (h *Handler) ReceiveVPNStatuses(c *gin.Context) {
 	h.bumpDevicesOnline(deviceTimes, now)
 
 	c.JSON(http.StatusOK, response.Success(gin.H{"saved": len(filtered)}))
+}
+
+// vpnInventoryBody is the relay schema v7 VPN inventory: one collector
+// writer's complete listing of one device's ipsec tunnels. Tunnels is a
+// pointer so a missing or null list can be told apart from an explicit [].
+type vpnInventoryBody struct {
+	DeviceID uint      `json:"device_id"`
+	Source   string    `json:"source"`
+	TakenAt  time.Time `json:"taken_at"`
+	Tunnels  *[]string `json:"tunnels"`
+}
+
+const (
+	vpnInventoryMaxNames   = 2000
+	vpnInventoryMaxNameLen = 256
+	vpnInventoryMaxBody    = 1 << 20
+	// vpnInventoryIgnoreLogEvery bounds the "ignored" log lines: a listing is
+	// sent every SNMP cycle, so an ignored one would otherwise log every
+	// minute per device until someone fixes the assignment.
+	vpnInventoryIgnoreLogEvery = 15 * time.Minute
+)
+
+// logThrottle lets one log line per key through every `every`.
+type logThrottle struct {
+	mu    sync.Mutex
+	every time.Duration
+	last  map[string]time.Time
+}
+
+func (l *logThrottle) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == nil {
+		l.last = make(map[string]time.Time)
+	}
+	if t, ok := l.last[key]; ok && now.Sub(t) < l.every {
+		return false
+	}
+	// Bounded: keys are (probe, device[, source]); drop stale entries when the
+	// map grows rather than keep every key forever.
+	if len(l.last) > 4096 {
+		for k, t := range l.last {
+			if now.Sub(t) >= l.every {
+				delete(l.last, k)
+			}
+		}
+	}
+	l.last[key] = now
+	return true
+}
+
+var vpnInventoryIgnoreLog = &logThrottle{every: vpnInventoryIgnoreLogEvery}
+
+// ReceiveVPNInventory stores a VPN inventory (POST /api/probes/:id/vpn-inventory).
+//
+// Only an explicit list is a listing: a missing or null `tunnels` is refused
+// (400), because reading it as "empty" would end every tunnel on the device.
+// An unknown source, and a device not assigned to this probe, are accepted and
+// ignored (202): the collector's snapshot sender treats 401/403 as "this probe
+// was rejected" and re-registers, so neither may answer that way. A failed
+// ownership lookup answers 503 (retry), never a guess. Snapshots are never
+// spooled collector-side; the store ignores one no newer than what it holds
+// (see SaveVPNInventory), and X-Probe-Batch-ID dedups an exact resend.
+func (h *Handler) ReceiveVPNInventory(c *gin.Context) {
+	probe, ok := h.validateProbe(c)
+	if !ok {
+		return
+	}
+	batchID, dup := h.batchDedupCheck(c, probe.ID)
+	if dup {
+		return
+	}
+	defer h.markBatchIfOK(c, probe.ID, batchID)
+	if c.Request == nil || c.Request.Body == nil {
+		c.JSON(http.StatusBadRequest, response.Error("missing body"))
+		return
+	}
+	var body vpnInventoryBody
+	if err := json.NewDecoder(io.LimitReader(c.Request.Body, vpnInventoryMaxBody)).Decode(&body); err != nil {
+		c.JSON(http.StatusBadRequest, response.Error("invalid vpn inventory"))
+		return
+	}
+	if body.Tunnels == nil {
+		c.JSON(http.StatusBadRequest, response.Error("tunnels must be a list ([] when the device has none)"))
+		return
+	}
+	if body.DeviceID == 0 {
+		c.JSON(http.StatusBadRequest, response.Error("device_id is required"))
+		return
+	}
+	if len(*body.Tunnels) > vpnInventoryMaxNames {
+		c.JSON(http.StatusRequestEntityTooLarge, response.Error("too many tunnels in one inventory"))
+		return
+	}
+	for _, n := range *body.Tunnels {
+		if len(n) > vpnInventoryMaxNameLen {
+			c.JSON(http.StatusBadRequest, response.Error("tunnel name too long"))
+			return
+		}
+	}
+	if !database.ValidVPNSource(body.Source) {
+		if vpnInventoryIgnoreLog.allow(fmt.Sprintf("src/%d/%d/%s", probe.ID, body.DeviceID, body.Source), time.Now()) {
+			log.Printf("ReceiveVPNInventory: probe %d sent unknown source %q for device %d; ignored (logged at most every %s)", probe.ID, body.Source, body.DeviceID, vpnInventoryIgnoreLogEvery)
+		}
+		c.JSON(http.StatusAccepted, response.Success(gin.H{"saved": 0}))
+		return
+	}
+	allowed, aerr := h.probeDeviceIDsErr(probe.ID)
+	if aerr != nil {
+		log.Printf("ReceiveVPNInventory: device lookup failed for probe %d: %v", probe.ID, aerr)
+		c.JSON(http.StatusServiceUnavailable, response.Error("device lookup failed; retry"))
+		return
+	}
+	if !allowed[body.DeviceID] {
+		if vpnInventoryIgnoreLog.allow(fmt.Sprintf("dev/%d/%d", probe.ID, body.DeviceID), time.Now()) {
+			log.Printf("ReceiveVPNInventory: probe %d sent a listing for device %d, which is not assigned to it; ignored (logged at most every %s)", probe.ID, body.DeviceID, vpnInventoryIgnoreLogEvery)
+		}
+		c.JSON(http.StatusAccepted, response.Success(gin.H{"saved": 0, "ignored": "device not assigned to this probe"}))
+		return
+	}
+	now := time.Now()
+	takenAt := clampIngestTimestamp(body.TakenAt, now)
+	if err := h.db.SaveVPNInventory(body.DeviceID, body.Source, takenAt, *body.Tunnels, now); err != nil {
+		log.Printf("ReceiveVPNInventory: DB save error: %v", err)
+		httputil.InternalError(c, "Failed to save VPN inventory", err)
+		return
+	}
+	c.JSON(http.StatusOK, response.Success(gin.H{"saved": 1}))
 }
 
 func (h *Handler) ReceiveHAStatuses(c *gin.Context) {

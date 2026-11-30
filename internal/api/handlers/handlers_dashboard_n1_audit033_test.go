@@ -43,9 +43,20 @@ func TestGetDashboardAll_BatchedEnrichments_AUDIT033(t *testing.T) {
 	mk(&models.InterfaceStats{DeviceID: dev.ID, Timestamp: T, Status: "up"})
 	mk(&models.InterfaceStats{DeviceID: dev.ID, Timestamp: T, Status: "up"})
 	mk(&models.InterfaceStats{DeviceID: dev.ID, Timestamp: T, Status: "down"})
-	// vpn_status: 2 at T (1 up).
-	mk(&models.VPNStatus{DeviceID: dev.ID, Timestamp: T, Status: "up"})
-	mk(&models.VPNStatus{DeviceID: dev.ID, Timestamp: T, Status: "down"})
+	// vpn_status: the dashboard counts tunnels through the same reader as the
+	// map and the badge (v0.11.471) — inside the evidence horizon, merged, and
+	// minus tunnels proven gone. Two current tunnels (1 up), plus one that
+	// aged out (outside the horizon) and one its own SNMP listings dropped.
+	recent := time.Now().Add(-time.Minute)
+	mk(&models.VPNStatus{DeviceID: dev.ID, Timestamp: recent, TunnelName: "t-up", TunnelType: "ipsec", Source: "snmp", Status: "up"})
+	mk(&models.VPNStatus{DeviceID: dev.ID, Timestamp: recent, TunnelName: "t-down", TunnelType: "ipsec", Source: "snmp", Status: "down"})
+	mk(&models.VPNStatus{DeviceID: dev.ID, Timestamp: T, TunnelName: "aged-out", Status: "up"})
+	mk(&models.VPNStatus{DeviceID: dev.ID, Timestamp: recent.Add(-5 * time.Minute), TunnelName: "TEST", TunnelType: "ipsec", Source: "snmp", Status: "down"})
+	for i, at := range []time.Time{recent.Add(-2 * time.Minute), recent} {
+		if err := db.SaveVPNInventory(dev.ID, "snmp", at.Add(time.Duration(i)*time.Second), []string{"t-up", "t-down"}, time.Now()); err != nil {
+			t.Fatalf("seed inventory: %v", err)
+		}
+	}
 	// sdwan_health: 2 at T (1 alive).
 	mk(&models.SDWANHealth{DeviceID: dev.ID, Timestamp: T, State: "alive"})
 	mk(&models.SDWANHealth{DeviceID: dev.ID, Timestamp: T, State: "down"})

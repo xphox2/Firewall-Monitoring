@@ -86,6 +86,8 @@ func TestRegisteredMigrations_Tail(t *testing.T) {
 		version int
 		name    string
 	}{
+		{86, "vpn_inventories_tombstones"},
+		{85, "vpn_status_source"},
 		{84, "ipsec_deploy_rev"},
 		{83, "used_totp_codes"},
 		{82, "readd_net_events_indexes"},

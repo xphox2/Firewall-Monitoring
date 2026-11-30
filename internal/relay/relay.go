@@ -54,11 +54,21 @@ import "time"
 //     at ≥ SchemaVersionFramed and still re-frames v5 rows, so mixed fleets
 //     keep working. Raising SchemaVersionMin to 6 (dropping the fallback) is
 //     a Phase 2 transition release, not this one.
+//   - v7 adds VPN INVENTORY snapshots (server 0.11.471 / collector 1.3.54): a
+//     collector writer's complete listing of one device's ipsec tunnels,
+//     POST /probes/:id/vpn-inventory {device_id, source, taken_at, tunnels},
+//     sent after every successful config-level read (the FortiGate SNMP base
+//     table, the FortiGate SSH config) including an EMPTY one, and never
+//     spooled. vpn_status rows gain a `source` tag (snmp | ssh_config). The
+//     server ends a tunnel's evidence once it is missing from two consecutive
+//     listings of its own writer (database/vpn_evidence.go). Rows from a v6
+//     collector carry no source and keep the 3 h evidence horizon, so mixed
+//     fleets keep working; deploy the server first.
 //
 // v1 stays supported (Min=1) throughout for mixed-version deploys.
 const (
 	SchemaVersionMin = 1
-	SchemaVersionMax = 6
+	SchemaVersionMax = 7
 )
 
 // SchemaVersionFramed is the first schema version whose collector guarantees

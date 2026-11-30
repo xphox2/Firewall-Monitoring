@@ -1979,6 +1979,25 @@ func (am *AlertManager) CheckVPNStatus(vpnStatuses []models.VPNStatus, siteID *u
 	return nil
 }
 
+// ResolveVPNRemoved closes a tunnel's open VPN_TUNNEL_DOWN because the tunnel
+// is PROVEN gone — Firewall-Mon rolled it back (tombstone) or the device's own
+// complete listing no longer has it — not merely unreported. Recovery fires
+// only on an "up" row otherwise, which a deleted tunnel never sends, so its
+// alert would stay open forever.
+//
+// Same close path as a recovery (sendRecovery: precise DB resolve, including
+// acked and dampened/suppressed open rows, plus the policy-routed resolve
+// notification when it was active in this process). everUp is deliberately
+// left alone: if a removal were ever wrong and the tunnel came back down, it
+// must alert again.
+func (am *AlertManager) ResolveVPNRemoved(deviceID uint, tunnelName string, rolledBack bool, siteID *uint) {
+	msg := fmt.Sprintf("VPN tunnel %s was removed from the device configuration", tunnelName)
+	if rolledBack {
+		msg = fmt.Sprintf("VPN tunnel %s was rolled back by Firewall-Mon", tunnelName)
+	}
+	am.sendRecovery(vpnDownKey(deviceID, tunnelName), "VPN_TUNNEL_DOWN", fmt.Sprintf("vpn_%s", tunnelName), msg, deviceID, siteID)
+}
+
 func (am *AlertManager) CheckDeviceOffline(device *models.Device) error {
 	am.mu.Lock()
 	now := time.Now()

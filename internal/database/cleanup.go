@@ -1067,6 +1067,20 @@ func (d *Database) CleanupOldData(ret config.RetentionConfig) error {
 		"status IN (?)", []string{DevicePurgeStatusDone, DevicePurgeStatusFailed, DevicePurgeStatusCancelled}); err != nil {
 		errs = append(errs, fmt.Errorf("failed to cleanup device_purge_jobs: %w", err))
 	}
+	// v86: VPN rollback tombstones only matter while rows they end are still
+	// inside the evidence horizon; keep them as long as vpn_status itself, so a
+	// tombstone never outlives — or dies before — the rows it describes.
+	tombCutoff := time.Now().AddDate(0, 0, -statusFallback(ret.VPNStatusDays, statusDays))
+	if err := d.batchedDeleteOlderThanOn(&models.VPNTunnelTombstone{}, "removed_at", cleanupOrderBy("vpn_tunnel_tombstones", "removed_at"), tombCutoff, ""); err != nil {
+		errs = append(errs, fmt.Errorf("failed to cleanup vpn_tunnel_tombstones: %w", err))
+	}
+	// v86: a VPN inventory nobody has refreshed for the same window belongs
+	// to a writer that stopped (a device moved off SSH polling, a collector
+	// gone). Its rows are long out of the horizon, so it can end nothing;
+	// prune it rather than keep it forever.
+	if err := d.batchedDeleteOlderThanOn(&models.VPNInventory{}, "received_at", cleanupOrderBy("vpn_inventories", "received_at"), tombCutoff, ""); err != nil {
+		errs = append(errs, fmt.Errorf("failed to cleanup vpn_inventories: %w", err))
+	}
 	// v0.11.297: terminal normalize_backfill_jobs rows, the same 30-day trail.
 	if err := d.batchedDeleteOlderThanOn(&models.NormalizeBackfillJob{}, "updated_at", cleanupOrderBy("normalize_backfill_jobs", "updated_at"), cmdCutoff,
 		"status IN (?)", []string{NormalizeBackfillStatusDone, NormalizeBackfillStatusFailed, NormalizeBackfillStatusCancelled}); err != nil {

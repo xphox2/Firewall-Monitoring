@@ -88,6 +88,10 @@ var baselineModels = []interface{}{
 	&models.SyslogIngestHourly{},
 	// v65: device purge jobs.
 	&models.DevicePurgeJob{},
+	// v86: VPN inventories and rollback tombstones (device-keyed, so they
+	// must also be in devicePurgeTables).
+	&models.VPNInventory{},
+	&models.VPNTunnelTombstone{},
 	// v72: normalized event tables. On a fresh install v1 creates the two
 	// partitioned ones plain and v2 converts them (the denied_events path);
 	// on an existing install v72 does both. The three small ones are plain.
