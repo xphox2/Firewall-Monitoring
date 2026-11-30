@@ -138,6 +138,7 @@ var registeredMigrations = []migration{
 	{version: 84, name: "ipsec_deploy_rev", run: (*Database).migrateIPSecDeployRev},
 	{version: 85, name: "vpn_status_source", run: (*Database).migrateVPNStatusSource},
 	{version: 86, name: "vpn_inventories_tombstones", run: (*Database).migrateVPNInventoriesTombstones},
+	{version: 87, name: "vpn_inventory_last_listed", run: (*Database).migrateVPNInventoryLastListed},
 }
 
 // RunMigrations applies every registered migration not yet recorded in

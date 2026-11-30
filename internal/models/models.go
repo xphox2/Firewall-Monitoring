@@ -1240,6 +1240,13 @@ type VPNInventory struct {
 	// listings act only after it is 10 minutes old.
 	EmptySince *time.Time `json:"empty_since"`
 	ReceivedAt time.Time  `json:"received_at"`
+	// ListedAt / ListedTunnels are the most recent NON-EMPTY listing (collector
+	// clock, like TakenAt), kept through any run of empty listings (migration
+	// v87). The empty debounce protects only the tunnels this listing still
+	// had: one it already omitted was proven gone before the device emptied,
+	// and must not come back for the length of the debounce.
+	ListedAt      *time.Time `json:"listed_at"`
+	ListedTunnels string     `json:"listed_tunnels" gorm:"type:text"`
 }
 
 func (VPNInventory) TableName() string { return "vpn_inventories" }
