@@ -982,10 +982,24 @@ func (h *Handler) GetDashboardAll(c *gin.Context) {
 				e.IfaceDown = int(r.Total - r.Up)
 			}
 		}
-		for _, r := range runUpAgg("vpn_status") {
-			if e := enrichments[r.DeviceID]; e != nil {
-				e.VPNTotal = int(r.Total)
-				e.VPNUp = int(r.Up)
+		// VPN counts come from the same reader as the map and the device
+		// badge — one evidence horizon, one two-writer merge, one set of early
+		// ends (tombstones, inventories) — instead of a per-device MAX(timestamp)
+		// with no horizon, which froze a deleted tunnel's count forever and
+		// counted only whichever writer reported last. One fleet read,
+		// filtered to the dashboard's devices.
+		if vpns, verr := db.GetAllLatestVPNStatuses(); verr != nil {
+			log.Printf("dashboard: vpn summary: %v", verr)
+		} else {
+			for _, v := range vpns {
+				e := enrichments[v.DeviceID]
+				if e == nil {
+					continue
+				}
+				e.VPNTotal++
+				if v.Status == "up" {
+					e.VPNUp++
+				}
 			}
 		}
 

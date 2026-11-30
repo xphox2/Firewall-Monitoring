@@ -30,12 +30,11 @@ func TestProbeSchemaVersionHandshake(t *testing.T) {
 	relaySrc := readFile(t, "../../internal/relay/relay.go")
 	for _, needle := range []string{
 		"SchemaVersionMin = 1",
-		// v6 = the syslog framing contract (format hint + correct header
-		// columns on every row; the server skips its re-framing fallback for
-		// v6 probes). Bump this needle in LOCKSTEP with the collector repo's
-		// relay.SchemaVersionMax and the MIGRATING.md / SUPPORT-MATRIX.md
-		// tables.
-		"SchemaVersionMax = 6",
+		// v7 = VPN inventory snapshots (POST /probes/:id/vpn-inventory and the
+		// vpn_status source tag). Bump this needle in LOCKSTEP with the
+		// collector repo's relay.SchemaVersionMax and the MIGRATING.md /
+		// SUPPORT-MATRIX.md tables.
+		"SchemaVersionMax = 7",
 		"SchemaVersionFramed = 6",
 	} {
 		if !strings.Contains(relaySrc, needle) {

@@ -1708,11 +1708,12 @@ func (p *Poller) checkRelayedTelemetry(devices []models.Device, staleAfter time.
 
 	// VPN tunnel status (down alerts + up recovery).
 	if p.alertManager != nil {
-		vpns, err := p.db.GetAllLatestVPNStatuses()
+		vpns, removed, err := p.db.GetAllLatestVPNStatusesWithDrops()
 		if err != nil {
 			log.Printf("Telemetry check: failed to get VPN statuses - %v", err)
 			return
 		}
+		p.resolveRemovedVPNAlerts(removed, devByID)
 		vpnsByDevice := make(map[uint][]models.VPNStatus)
 		for _, vpn := range vpns {
 			if vpn.Timestamp.Before(cutoff) {
@@ -1797,6 +1798,49 @@ func (p *Poller) resolveInterfaceEverUp(ifaces []models.InterfaceStats, siteID *
 		} else if !p.alertManager.IsInterfaceEverUp(iface.DeviceID, iface.Name) {
 			p.alertManager.AutoResolveInterfaceDown(iface.DeviceID, iface.Name, siteID)
 		}
+	}
+}
+
+// resolveRemovedVPNAlerts closes the open VPN_TUNNEL_DOWN alerts of tunnels
+// that are PROVEN gone (removed: tombstoned or missing from their writer's own
+// listing, and absent from the merged view — see
+// GetAllLatestVPNStatusesWithDrops). A tunnel that merely aged out is not here,
+// so absence alone still never resolves anything.
+//
+// The open alerts are read once per pass and only the intersection is acted
+// on: a removed tunnel stays in `removed` every cycle until its rows age out,
+// and without the intersection each cycle would re-run a resolve UPDATE.
+func (p *Poller) resolveRemovedVPNAlerts(removed []database.VPNDrop, devByID map[uint]*models.Device) {
+	if len(removed) == 0 || p.alertManager == nil {
+		return
+	}
+	type openKey struct {
+		device uint
+		metric string
+	}
+	var rows []struct {
+		DeviceID   uint
+		MetricName string
+	}
+	if err := p.db.Gorm().Model(&models.Alert{}).Select("device_id, metric_name").
+		Where("alert_type = ? AND resolved_at IS NULL", "VPN_TUNNEL_DOWN").
+		Scan(&rows).Error; err != nil {
+		log.Printf("Telemetry check: open VPN alerts lookup failed: %v", err)
+		return
+	}
+	if len(rows) == 0 {
+		return
+	}
+	open := make(map[openKey]bool, len(rows))
+	for _, r := range rows {
+		open[openKey{r.DeviceID, r.MetricName}] = true
+	}
+	for _, rm := range removed {
+		dev, ok := devByID[rm.DeviceID]
+		if !ok || !open[openKey{rm.DeviceID, "vpn_" + rm.TunnelName}] {
+			continue
+		}
+		p.alertManager.ResolveVPNRemoved(rm.DeviceID, rm.TunnelName, rm.Reason == database.VPNDropTombstone, dev.SiteID)
 	}
 }
 
