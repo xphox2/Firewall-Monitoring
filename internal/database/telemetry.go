@@ -392,9 +392,11 @@ func (d *Database) GetLatestVPNStatuses(deviceID uint) ([]models.VPNStatus, erro
 		deviceID, prune, vpnLatestSubquery(d.db, deviceID, prune)).
 		Find(&statuses).Error
 	if err == nil {
-		// Grace FIRST, then merge: the fallback keys off "no state row survived",
-		// not "no state row was returned". See mergeVPNWriters.
-		statuses = mergeVPNWriters(withinVPNGrace(statuses, now))
+		// Grace FIRST, then the early evidence ends (tombstones, inventories),
+		// then merge: the fallback keys off "no state row survived", not "no
+		// state row was returned". See mergeVPNWriters and vpnEvidenceEnds.
+		kept, _ := vpnEvidenceEnds(withinVPNGrace(statuses, now), d.loadVPNEvidence([]uint{deviceID}, now))
+		statuses = mergeVPNWriters(kept)
 	}
 	if err != nil {
 		return nil, err
@@ -455,6 +457,10 @@ func (d *Database) GetLatestVPNStatuses(deviceID uint) ([]models.VPNStatus, erro
 		var peerVPNs []models.VPNStatus
 		d.db.Where("device_id IN ? AND timestamp >= ? AND (local_subnet != '' OR remote_subnet != '')", ids, peerPrune).
 			Order("device_id, timestamp DESC").Find(&peerVPNs)
+		// A peer tunnel whose evidence ended early (tombstoned, or gone from
+		// the peer's own listing) must not enrich this device's rows either —
+		// the same rule every reader here applies. Order is preserved.
+		peerVPNs, _ = vpnEvidenceEnds(peerVPNs, d.loadVPNEvidence(ids, now))
 		for _, pv := range peerVPNs {
 			if pv.RemoteIP == "" {
 				continue
@@ -632,6 +638,15 @@ func coerceDBTime(v any) (time.Time, bool) {
 // why this is per-TUNNEL rather than per-device, and why the horizon lives in
 // the query rather than at the call sites.
 func (d *Database) GetAllLatestVPNStatuses() ([]models.VPNStatus, error) {
+	rows, _, err := d.GetAllLatestVPNStatusesWithDrops()
+	return rows, err
+}
+
+// GetAllLatestVPNStatusesWithDrops is GetAllLatestVPNStatuses plus the tunnels
+// whose evidence ended early and that are GONE — dropped by a tombstone or an
+// inventory and absent from the merged result (see vpnRemovedTunnels). The
+// poller resolves open VPN_TUNNEL_DOWN alerts for exactly these.
+func (d *Database) GetAllLatestVPNStatusesWithDrops() ([]models.VPNStatus, []VPNDrop, error) {
 	now := time.Now()
 	// UTC: see vpnZoneSlack — a local-zone bound widens the worst case past the slack.
 	prune := now.UTC().Add(-VPNEvidenceGrace - vpnZoneSlack)
@@ -644,9 +659,11 @@ func (d *Database) GetAllLatestVPNStatuses() ([]models.VPNStatus, error) {
 		Group("device_id, tunnel_name, " + vpnStateClass)
 	if err := d.db.Where("timestamp >= ? AND (device_id, tunnel_name, timestamp) IN (?)", prune, sub).
 		Find(&statuses).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return mergeVPNWriters(withinVPNGrace(statuses, now)), nil
+	kept, drops := vpnEvidenceEnds(withinVPNGrace(statuses, now), d.loadVPNEvidence(nil, now))
+	merged := mergeVPNWriters(kept)
+	return merged, vpnRemovedTunnels(drops, merged), nil
 }
 
 // GetVPNTunnelCounts returns the up and total tunnel counts for a device using
@@ -671,13 +688,16 @@ func (d *Database) GetVPNTunnelCounts(deviceID uint) (up, total int, err error) 
 	// UTC: see vpnZoneSlack — a local-zone bound widens the worst case past the slack.
 	prune := now.UTC().Add(-VPNEvidenceGrace - vpnZoneSlack)
 	var statuses []models.VPNStatus
-	if err = d.db.Select("tunnel_name, status, timestamp").
+	// Every column the drop rules read is selected (device_id included: the
+	// rules key on it), so the badge drops exactly what the map drops.
+	if err = d.db.Select("device_id, tunnel_name, tunnel_type, source, phase1_name, local_subnet, remote_subnet, status, timestamp").
 		Where("device_id = ? AND timestamp >= ? AND (tunnel_name, timestamp) IN (?)",
 			deviceID, prune, vpnLatestSubquery(d.db, deviceID, prune)).
 		Find(&statuses).Error; err != nil {
 		return 0, 0, err
 	}
-	for _, s := range mergeVPNWriters(withinVPNGrace(statuses, now)) {
+	kept, _ := vpnEvidenceEnds(withinVPNGrace(statuses, now), d.loadVPNEvidence([]uint{deviceID}, now))
+	for _, s := range mergeVPNWriters(kept) {
 		total++
 		if s.Status == "up" {
 			up++

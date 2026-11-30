@@ -88,6 +88,9 @@ var devicePurgeTables = []purgeTable{
 	{table: "flow_detections", columns: []string{"device_id"}, orderBy: "id"},
 	{table: "probe_commands", columns: []string{"device_id"}, orderBy: "id"},
 	{table: "device_tunnels", columns: []string{"device_id"}, orderBy: "id"},
+	// v86: a purged device's VPN listings and rollback tombstones.
+	{table: "vpn_inventories", columns: []string{"device_id"}, orderBy: "id"},
+	{table: "vpn_tunnel_tombstones", columns: []string{"device_id"}, orderBy: "id"},
 	{table: "device_alert_configs", columns: []string{"device_id"}, orderBy: "id"},
 	{table: "event_rules", columns: []string{"device_id"}, orderBy: "id"},
 	{table: "maintenance_windows", columns: []string{"device_id"}, orderBy: "id"},

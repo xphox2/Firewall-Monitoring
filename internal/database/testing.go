@@ -95,6 +95,9 @@ var testModels = []interface{}{
 	&models.WebAuthnCredential{},
 	// v83: TOTP replay guard.
 	&models.UsedTOTPCode{},
+	// v86: VPN inventories and rollback tombstones.
+	&models.VPNInventory{},
+	&models.VPNTunnelTombstone{},
 	&models.Incident{},
 	// v0.11.46: flow-source silencing table.
 	&models.FlowSourceSuppression{},

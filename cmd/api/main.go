@@ -847,6 +847,9 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 		api.POST("/probes/:id/system-status", middleware.ProbeRateLimiter(), handler.ReceiveSystemStatuses)
 		api.POST("/probes/:id/interface-stats", middleware.ProbeRateLimiter(), handler.ReceiveInterfaceStats)
 		api.POST("/probes/:id/vpn-status", middleware.ProbeRateLimiter(), handler.ReceiveVPNStatuses)
+		// Relay schema v7: a writer's complete ipsec tunnel listing per device
+		// (see database/vpn_evidence.go).
+		api.POST("/probes/:id/vpn-inventory", middleware.ProbeRateLimiter(), handler.ReceiveVPNInventory)
 		api.POST("/probes/:id/hardware-sensors", middleware.ProbeRateLimiter(), handler.ReceiveHardwareSensors)
 		api.POST("/probes/:id/processor-stats", middleware.ProbeRateLimiter(), handler.ReceiveProcessorStats)
 		api.POST("/probes/:id/disk-usage", middleware.ProbeRateLimiter(), handler.ReceiveDiskUsage)

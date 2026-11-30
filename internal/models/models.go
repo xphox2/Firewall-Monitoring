@@ -232,6 +232,12 @@ type VPNStatus struct {
 	TunnelUptime  uint64    `json:"tunnel_uptime"`
 	InterfaceName string    `json:"interface_name"`
 	Mode          string    `json:"mode"`
+	// Source names the collector writer that produced the row: "snmp" (the
+	// ~60s poll) or "ssh_config" (the FortiGate config read). Empty for rows
+	// from collectors before relay schema v7 and for server-side writers
+	// (OPNsense telemetry). Only a sourced row can be dropped by a VPN
+	// inventory, which lists exactly one writer's tunnels (migration v85).
+	Source string `json:"source" gorm:"size:16;not null;default:''"`
 	// LastUpAt — most recent timestamp at which this tunnel reported
 	// `status='up'` for this device. Computed (not stored) by
 	// GetLatestVPNStatuses (v0.10.217, bundle D4) by scanning historical
@@ -1212,6 +1218,47 @@ type UsedTOTPCode struct {
 }
 
 func (UsedTOTPCode) TableName() string { return "used_totp_codes" }
+
+// VPNInventory is a collector writer's complete listing of one device's ipsec
+// tunnels (relay schema v7, migration v86): the last two snapshots per
+// (device, source), so a tunnel is dropped only once it is missing from two in
+// a row. See database.vpnEvidenceEnds.
+type VPNInventory struct {
+	ID       uint   `json:"id" gorm:"primaryKey"`
+	DeviceID uint   `json:"device_id" gorm:"not null;uniqueIndex:idx_vpn_inventory_dev_src,priority:1"`
+	Source   string `json:"source" gorm:"size:16;not null;uniqueIndex:idx_vpn_inventory_dev_src,priority:2"`
+	// TakenAt is the collector's cycle timestamp (the same instant stamped on
+	// the cycle's rows); Tunnels the JSON array of tunnel names, [] when none.
+	TakenAt time.Time `json:"taken_at"`
+	Tunnels string    `json:"tunnels" gorm:"type:text"`
+	// The previous snapshot, rotated out when a newer one is stored. Nil
+	// before the second snapshot ever arrives: no drop can happen until then.
+	PrevTakenAt *time.Time `json:"prev_taken_at"`
+	PrevTunnels string     `json:"prev_tunnels" gorm:"type:text"`
+	// EmptySince is set (server clock) when the current listing turns empty
+	// after a non-empty one, and cleared by any non-empty listing. Two empty
+	// listings act only after it is 10 minutes old.
+	EmptySince *time.Time `json:"empty_since"`
+	ReceivedAt time.Time  `json:"received_at"`
+}
+
+func (VPNInventory) TableName() string { return "vpn_inventories" }
+
+// VPNTunnelTombstone records that Firewall-Mon removed a tunnel it provisioned
+// from a device (written in the same transaction as the rolled_back
+// transition; cleared when the tunnel is deployed again). Rows reported for
+// that tunnel up to RemovedAt are no longer state. Migration v86.
+type VPNTunnelTombstone struct {
+	ID         uint   `json:"id" gorm:"primaryKey"`
+	DeviceID   uint   `json:"device_id" gorm:"not null;uniqueIndex:idx_vpn_tombstone_dev_p1,priority:1"`
+	Phase1Name string `json:"phase1_name" gorm:"size:128;not null;uniqueIndex:idx_vpn_tombstone_dev_p1,priority:2"`
+	// Selectors is the tunnel's ProvisionedTunnelPair as JSON — what it
+	// carried — so its unnamed dial-up rows (dialup-<ip>) can be matched too.
+	Selectors string    `json:"selectors" gorm:"type:text"`
+	RemovedAt time.Time `json:"removed_at" gorm:"index"`
+}
+
+func (VPNTunnelTombstone) TableName() string { return "vpn_tunnel_tombstones" }
 
 // AdminRecoveryCode is a single-use 2FA fallback code (P0-3). Only the
 // sha256: hash is stored (same at-rest scheme as probe keys / API tokens);

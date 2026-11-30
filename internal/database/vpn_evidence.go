@@ -1,0 +1,488 @@
+package database
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"firewall-mon/internal/models"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// Ends of VPN evidence: telling a DELETED tunnel apart from one that merely was
+// not reported this cycle.
+//
+// Before relay schema v7 the server had no way to know a tunnel was gone: the
+// collector sends nothing for zero tunnels and nothing for a failed poll, so a
+// deleted tunnel just stopped being reported and aged out of the 3 h evidence
+// horizon (VPNEvidenceGrace) — drawn on the map, counted on the dashboard and
+// holding its VPN_TUNNEL_DOWN alert open the whole time.
+//
+// Two facts now end a tunnel's evidence early:
+//
+//  1. A TOMBSTONE — Firewall-Mon rolled the tunnel back itself. Written in the
+//     same transaction as the rolled_back transition (transitionIPSecDeploy),
+//     cleared when the tunnel is deployed again.
+//  2. An INVENTORY — a collector writer's complete listing of a device's ipsec
+//     tunnels. Only the two CONFIG-LEVEL listings send one: the FortiGate SNMP
+//     base table (fgVpnTunTable lists a static tunnel whether or not it is up)
+//     and the FortiGate SSH config read. Session listings (dial-up, SSL-VPN,
+//     OPNsense API, IF-MIB) send none — a disconnected peer is not a deleted
+//     tunnel — and keep the horizon.
+//
+// An inventory only ever drops rows of its OWN writer (vpn_status.source), and
+// only once the tunnel is missing from two consecutive listings. Rows from
+// collectors before v7 carry no source and keep the horizon.
+
+const (
+	// VPNDropTombstone: Firewall-Mon rolled the tunnel back.
+	VPNDropTombstone = "tombstone"
+	// VPNDropRemovedFromConfig: the device's own complete listing no longer has it.
+	VPNDropRemovedFromConfig = "removed_from_config"
+
+	// VPNSourceSNMP and VPNSourceSSHConfig are the two collector writers that
+	// tag their rows and send inventories.
+	VPNSourceSNMP      = "snmp"
+	VPNSourceSSHConfig = "ssh_config"
+
+	// vpnInventoryEmptyDebounce is how long two EMPTY listings must persist
+	// before they drop anything: an SNMP agent restart, an HA failover or a
+	// view change can return a successful but empty base-table walk.
+	vpnInventoryEmptyDebounce = 10 * time.Minute
+)
+
+// ValidVPNSource reports whether s is a collector writer tag.
+func ValidVPNSource(s string) bool { return s == VPNSourceSNMP || s == VPNSourceSSHConfig }
+
+// VPNDrop is a tunnel whose evidence ended early, and why.
+type VPNDrop struct {
+	DeviceID   uint
+	TunnelName string
+	Reason     string
+}
+
+// migrateVPNStatusSource (v85) adds vpn_status.source. A constant-default
+// column is metadata-only on PostgreSQL 11+ (no rewrite, fast even if the table
+// is partitioned) — the v52 system_status.source precedent. The baseline
+// AutoMigrate (v1) already ran on existing installs and never adds it.
+func (d *Database) migrateVPNStatusSource() error {
+	if !d.dialect.IsPostgres() {
+		return d.db.AutoMigrate(&models.VPNStatus{})
+	}
+	if err := d.execMaintenanceDDL(`ALTER TABLE vpn_status ADD COLUMN IF NOT EXISTS source varchar(16) NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("migrate v85 add vpn_status.source: %w", err)
+	}
+	log.Printf("migrate v85 vpn_status.source: ensured column exists (varchar(16) not null default '')")
+	return nil
+}
+
+// migrateVPNInventoriesTombstones (v86) creates vpn_inventories and
+// vpn_tunnel_tombstones. Small, unpartitioned, AutoMigrate is idempotent — the
+// v65 device_purge_jobs precedent.
+func (d *Database) migrateVPNInventoriesTombstones() error {
+	return d.db.AutoMigrate(&models.VPNInventory{}, &models.VPNTunnelTombstone{})
+}
+
+// SaveVPNInventory stores a collector writer's listing for one device.
+//
+// The previous snapshot is rotated into prev_*; a listing no newer than the
+// stored one is ignored (a replayed or overlapping send), so stored state only
+// moves forward. tunnels must be non-nil: nil is not "empty" (the handler
+// rejects it before it gets here).
+func (d *Database) SaveVPNInventory(deviceID uint, source string, takenAt time.Time, tunnels []string, now time.Time) error {
+	if tunnels == nil {
+		return fmt.Errorf("vpn inventory: nil tunnel list")
+	}
+	blob, err := json.Marshal(tunnels)
+	if err != nil {
+		return err
+	}
+	return d.db.Transaction(func(tx *gorm.DB) error {
+		var cur models.VPNInventory
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("device_id = ? AND source = ?", deviceID, source).Take(&cur).Error
+		if err == gorm.ErrRecordNotFound {
+			row := models.VPNInventory{DeviceID: deviceID, Source: source, TakenAt: takenAt, Tunnels: string(blob), ReceivedAt: now}
+			if len(tunnels) == 0 {
+				// No stored listing to compare with: debounce from now.
+				t := now
+				row.EmptySince = &t
+			}
+			// A concurrent first insert loses the unique index; the next
+			// cycle's listing rotates normally.
+			return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
+		}
+		if err != nil {
+			return err
+		}
+		if !takenAt.After(cur.TakenAt) {
+			return nil // older or equal: replay / overlapping poll
+		}
+		prevAt := cur.TakenAt
+		fields := map[string]interface{}{
+			"taken_at":      takenAt,
+			"tunnels":       string(blob),
+			"prev_taken_at": prevAt,
+			"prev_tunnels":  cur.Tunnels,
+			"received_at":   now,
+		}
+		// empty_since marks when the listing turned empty; it keeps its first
+		// value across further empty listings and clears on a non-empty one.
+		switch {
+		case len(tunnels) > 0:
+			fields["empty_since"] = nil
+		case cur.EmptySince == nil:
+			fields["empty_since"] = now
+		}
+		return tx.Model(&models.VPNInventory{}).Where("id = ?", cur.ID).Updates(fields).Error
+	})
+}
+
+// writeIPSecTombstonesTx is the in-transaction hook of transitionIPSecDeploy —
+// its ONLY caller (a guardrail test pins that, alongside the deploy_json
+// one-writer rule). Running inside the guarded transition is what makes the
+// tombstone exactly as durable as the status it describes: a rolled_back that
+// commits always has its tombstones, one that loses the guard never does.
+//
+//   - rolled_back: one tombstone per end device, phase1_name = the tunnel's
+//     name, with the tunnel's selectors so its unnamed dial-up rows match too.
+//     Selectors are stored, not re-read, because a rolled_back tunnel's intent
+//     can be edited afterwards.
+//   - deploying: the tunnel is going back onto its devices — clear them. (The
+//     prior status is gone after the UPDATE; clearing on every deploy start is
+//     harmless, since a draft has none.)
+func writeIPSecTombstonesTx(tx *gorm.DB, id uint, toStatus string, now time.Time) error {
+	if toStatus != IPSecRollbackStatusRolledBack && toStatus != "deploying" {
+		return nil
+	}
+	var m models.IPSecTunnel
+	if err := tx.Select("id", "name", "a_device_id", "b_device_id", "intent_json").Take(&m, id).Error; err != nil {
+		return err
+	}
+	if m.Name == "" {
+		return nil
+	}
+	ends := make([]uint, 0, 2)
+	for _, dev := range []uint{m.ADeviceID, m.BDeviceID} {
+		if dev != 0 {
+			ends = append(ends, dev)
+		}
+	}
+	if len(ends) == 0 {
+		return nil
+	}
+	if toStatus == "deploying" {
+		return tx.Where("device_id IN ? AND phase1_name = ?", ends, m.Name).Delete(&models.VPNTunnelTombstone{}).Error
+	}
+	pair := provisionedPairFromModel(&m)
+	sel, err := json.Marshal(pair)
+	if err != nil {
+		return err
+	}
+	for _, dev := range ends {
+		row := models.VPNTunnelTombstone{DeviceID: dev, Phase1Name: m.Name, Selectors: string(sel), RemovedAt: now}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "device_id"}, {Name: "phase1_name"}},
+			DoUpdates: clause.AssignmentColumns([]string{"selectors", "removed_at"}),
+		}).Create(&row).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func decodeVPNNames(blob string) []string {
+	if strings.TrimSpace(blob) == "" {
+		return nil
+	}
+	var names []string
+	if json.Unmarshal([]byte(blob), &names) != nil {
+		return nil
+	}
+	return names
+}
+
+func vpnNameSet(blob string) map[string]bool {
+	names := decodeVPNNames(blob)
+	out := make(map[string]bool, len(names))
+	for _, n := range names {
+		out[strings.ToLower(n)] = true
+	}
+	return out
+}
+
+type vpnInvKey struct {
+	device uint
+	source string
+}
+
+type vpnInvSnap struct {
+	takenAt    time.Time
+	names      map[string]bool
+	prevAt     *time.Time
+	prevNames  map[string]bool
+	emptySince *time.Time
+}
+
+type vpnTomb struct {
+	phase1    string // lower-cased
+	removedAt time.Time
+	pair      ProvisionedTunnelPair
+	hasPair   bool
+}
+
+// vpnEvidence is everything the drop rules need, loaded once per read.
+type vpnEvidence struct {
+	inv   map[vpnInvKey]*vpnInvSnap
+	tombs map[uint][]vpnTomb
+	now   time.Time
+	// live returns the currently provisioned pairs (lazy: only a tombstoned
+	// device's dial-up rows ever need it).
+	live    func() map[string]ProvisionedTunnelPair
+	liveMap map[string]ProvisionedTunnelPair
+	liveOK  bool
+}
+
+func (e *vpnEvidence) empty() bool { return e == nil || (len(e.inv) == 0 && len(e.tombs) == 0) }
+
+// loadVPNEvidence reads the inventories and tombstones of the given devices
+// (nil = every device). A read failure is logged and yields NO evidence: the
+// readers then fall back to the horizon, which can show a deleted tunnel a
+// while longer but can never hide a live one.
+func (d *Database) loadVPNEvidence(deviceIDs []uint, now time.Time) *vpnEvidence {
+	ev := &vpnEvidence{inv: map[vpnInvKey]*vpnInvSnap{}, tombs: map[uint][]vpnTomb{}, now: now}
+	ev.live = func() map[string]ProvisionedTunnelPair {
+		pairs, err := d.GetProvisionedTunnelPairs()
+		if err != nil {
+			log.Printf("vpn evidence: provisioned pairs: %v", err)
+			return nil
+		}
+		return pairs
+	}
+	var invs []models.VPNInventory
+	q := d.db.Model(&models.VPNInventory{})
+	if deviceIDs != nil {
+		if len(deviceIDs) == 0 {
+			return ev
+		}
+		q = q.Where("device_id IN ?", deviceIDs)
+	}
+	if err := q.Find(&invs).Error; err != nil {
+		log.Printf("vpn evidence: inventories: %v", err)
+		return &vpnEvidence{now: now}
+	}
+	for _, in := range invs {
+		ev.inv[vpnInvKey{in.DeviceID, in.Source}] = &vpnInvSnap{
+			takenAt: in.TakenAt, names: vpnNameSet(in.Tunnels),
+			prevAt: in.PrevTakenAt, prevNames: vpnNameSet(in.PrevTunnels),
+			emptySince: in.EmptySince,
+		}
+	}
+	var tombs []models.VPNTunnelTombstone
+	tq := d.db.Model(&models.VPNTunnelTombstone{})
+	if deviceIDs != nil {
+		tq = tq.Where("device_id IN ?", deviceIDs)
+	}
+	if err := tq.Find(&tombs).Error; err != nil {
+		log.Printf("vpn evidence: tombstones: %v", err)
+		return &vpnEvidence{now: now}
+	}
+	for _, t := range tombs {
+		vt := vpnTomb{phase1: strings.ToLower(t.Phase1Name), removedAt: t.RemovedAt}
+		if strings.TrimSpace(t.Selectors) != "" && json.Unmarshal([]byte(t.Selectors), &vt.pair) == nil {
+			vt.hasPair = true
+		}
+		ev.tombs[t.DeviceID] = append(ev.tombs[t.DeviceID], vt)
+	}
+	return ev
+}
+
+// vpnEvidenceEnds applies the two early ends to rows that already passed
+// withinVPNGrace, BEFORE mergeVPNWriters (the same placement the merge's
+// config fallback depends on: a dropped state row lets a surviving config row
+// carry the tunnel). It returns the rows kept and one VPNDrop per dropped row.
+//
+// Rule 1 (tombstone): a row on a tombstoned device reported no later than the
+// tombstone, named for the tunnel (phase1_name, tunnel_name, or the OPNsense
+// child "<name>:…"), from any source. An unnamed dial-up row (ipsec-dialup,
+// "dialup-<ip>") matches by the tunnel's stored selectors, unless a LIVE
+// provisioned tunnel on the device also carries it.
+//
+// Rule 2 (inventory, same source, debounced): an ipsec row tagged snmp or
+// ssh_config whose tunnel is absent from BOTH stored listings of its own
+// writer, both taken after the row. Two EMPTY listings additionally wait
+// vpnInventoryEmptyDebounce.
+//
+// Rule 2b (sibling, bounded): an ssh_config row is also dropped when Rule 2
+// dropped the snmp row s of the same tunnel AND phase1, the config row is no
+// newer than s (the last SNMP sighting), and no SSH listing taken after s
+// still lists the tunnel. Anchoring to s — which does not move — means one SSH
+// read after SNMP lost the tunnel keeps it for as long as SSH keeps listing it.
+func vpnEvidenceEnds(rows []models.VPNStatus, ev *vpnEvidence) ([]models.VPNStatus, []VPNDrop) {
+	if ev.empty() || len(rows) == 0 {
+		return rows, nil
+	}
+	type tkey struct {
+		device uint
+		name   string
+	}
+	dropped := make([]string, len(rows)) // reason per row, "" = kept
+	lastSNMPDrop := map[tkey]models.VPNStatus{}
+	for i := range rows {
+		r := rows[i]
+		if ev.tombstoned(r) {
+			dropped[i] = VPNDropTombstone
+			continue
+		}
+		if ev.inventoryDrops(r) {
+			dropped[i] = VPNDropRemovedFromConfig
+			if r.Source == VPNSourceSNMP {
+				k := tkey{r.DeviceID, strings.ToLower(r.TunnelName)}
+				if prev, ok := lastSNMPDrop[k]; !ok || r.Timestamp.After(prev.Timestamp) {
+					lastSNMPDrop[k] = r
+				}
+			}
+		}
+	}
+	for i := range rows {
+		c := rows[i]
+		if dropped[i] != "" || c.Source != VPNSourceSSHConfig || c.TunnelType != "ipsec" {
+			continue
+		}
+		s, ok := lastSNMPDrop[tkey{c.DeviceID, strings.ToLower(c.TunnelName)}]
+		if !ok || !strings.EqualFold(s.Phase1Name, c.Phase1Name) || c.Timestamp.After(s.Timestamp) {
+			continue
+		}
+		if ev.sshListsAfter(c.DeviceID, c.TunnelName, s.Timestamp) {
+			continue
+		}
+		dropped[i] = VPNDropRemovedFromConfig
+	}
+	kept := rows[:0:0]
+	var drops []VPNDrop
+	for i := range rows {
+		if dropped[i] == "" {
+			kept = append(kept, rows[i])
+			continue
+		}
+		drops = append(drops, VPNDrop{DeviceID: rows[i].DeviceID, TunnelName: rows[i].TunnelName, Reason: dropped[i]})
+	}
+	return kept, drops
+}
+
+func (e *vpnEvidence) tombstoned(r models.VPNStatus) bool {
+	tombs := e.tombs[r.DeviceID]
+	if len(tombs) == 0 {
+		return false
+	}
+	name := strings.ToLower(r.TunnelName)
+	p1 := strings.ToLower(r.Phase1Name)
+	for _, t := range tombs {
+		// Clock note: removed_at is the SERVER's clock, the row's timestamp the
+		// collector's. A collector running ahead can stamp a pre-deletion row
+		// after removed_at; that row then falls to Rule 2 or the horizon.
+		if r.Timestamp.After(t.removedAt) {
+			continue
+		}
+		if (p1 != "" && p1 == t.phase1) || name == t.phase1 || strings.HasPrefix(name, t.phase1+":") {
+			return true
+		}
+		if r.TunnelType == "ipsec-dialup" && t.hasPair && provisionedCarries(t.pair, r) && !e.liveCarries(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *vpnEvidence) liveCarries(r models.VPNStatus) bool {
+	if !e.liveOK {
+		e.liveOK = true
+		if e.live != nil {
+			e.liveMap = e.live()
+		}
+	}
+	for _, p := range e.liveMap {
+		if (p.A == r.DeviceID || p.B == r.DeviceID) && provisionedCarries(p, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *vpnEvidence) inventoryDrops(r models.VPNStatus) bool {
+	if r.TunnelType != "ipsec" || !ValidVPNSource(r.Source) {
+		return false
+	}
+	in := e.inv[vpnInvKey{r.DeviceID, r.Source}]
+	if in == nil || in.prevAt == nil {
+		return false
+	}
+	if !in.takenAt.After(r.Timestamp) || !in.prevAt.After(r.Timestamp) {
+		return false
+	}
+	name := strings.ToLower(r.TunnelName)
+	if in.names[name] || in.prevNames[name] {
+		return false
+	}
+	if len(in.names) == 0 && len(in.prevNames) == 0 {
+		if in.emptySince == nil || e.now.Sub(*in.emptySince) < vpnInventoryEmptyDebounce {
+			return false
+		}
+	}
+	return true
+}
+
+// sshListsAfter reports whether an SSH listing taken after t lists the tunnel.
+func (e *vpnEvidence) sshListsAfter(device uint, tunnel string, t time.Time) bool {
+	in := e.inv[vpnInvKey{device, VPNSourceSSHConfig}]
+	if in == nil {
+		return false
+	}
+	name := strings.ToLower(tunnel)
+	if in.takenAt.After(t) && in.names[name] {
+		return true
+	}
+	if in.prevAt != nil && in.prevAt.After(t) && in.prevNames[name] {
+		return true
+	}
+	return false
+}
+
+// vpnRemovedTunnels reduces drops to the tunnels that are GONE: dropped and
+// absent from the merged kept set. A state row dropped while the tunnel's
+// config row survives means the tunnel still exists, so it is not removed.
+// One entry per (device, tunnel); a tombstone reason wins.
+func vpnRemovedTunnels(drops []VPNDrop, kept []models.VPNStatus) []VPNDrop {
+	if len(drops) == 0 {
+		return nil
+	}
+	type tkey struct {
+		device uint
+		name   string
+	}
+	alive := make(map[tkey]bool, len(kept))
+	for _, k := range kept {
+		alive[tkey{k.DeviceID, strings.ToLower(k.TunnelName)}] = true
+	}
+	idx := map[tkey]int{}
+	var out []VPNDrop
+	for _, dr := range drops {
+		k := tkey{dr.DeviceID, strings.ToLower(dr.TunnelName)}
+		if alive[k] {
+			continue
+		}
+		if i, ok := idx[k]; ok {
+			if dr.Reason == VPNDropTombstone {
+				out[i].Reason = VPNDropTombstone
+			}
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, dr)
+	}
+	return out
+}

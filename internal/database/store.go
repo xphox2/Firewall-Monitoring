@@ -402,6 +402,10 @@ type TelemetryReadStore interface {
 	GetLatestSystemStatus() (*models.SystemStatus, error)
 	GetLatestVPNStatuses(deviceID uint) ([]models.VPNStatus, error)
 	GetAllLatestVPNStatuses() ([]models.VPNStatus, error)
+	// GetAllLatestVPNStatusesWithDrops also returns the tunnels proven gone
+	// (tombstoned or missing from their writer's own listing). See vpn_evidence.go.
+	GetAllLatestVPNStatusesWithDrops() ([]models.VPNStatus, []VPNDrop, error)
+	SaveVPNInventory(deviceID uint, source string, takenAt time.Time, tunnels []string, now time.Time) error
 	// ResolveTunnelGroups stamps the computed TunnelGroup on rows fetched by a
 	// path that does not resolve it (GetAllLatestVPNStatuses). GetLatestVPNStatuses
 	// already calls it, so only the map path needs this.
