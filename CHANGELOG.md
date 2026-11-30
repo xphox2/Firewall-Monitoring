@@ -35,12 +35,22 @@ All notable changes to this project are documented in this file.
   both of its selectors fall inside ONE provisioned tunnel that has that
   device as an endpoint (ties refused). Any other dial-up user keeps its
   `dialup-<ip>` name, its own line and its external node.
-- **Known limits:** after a provisioned dial-up tunnel drops, its line and the
-  config row can stay green for up to the 30-minute fresh window, because the
-  collector reports dial-up instances as always up (the connection edge has
-  the same rule; alerts still fire from the far end). An unprovisioned dial-up
-  server's config rows stay as they were. Two dial-up entries from one peer
-  address share the collector's synthesized name (pre-existing).
+- **A disconnected dial-up peer now leaves within two SNMP polls.** The
+  collector reports a dial-up instance as "up" and simply stops reporting it
+  when the peer disconnects, so its last row used to be served as "up" for the
+  whole 3-hour evidence horizon: a dropped provisioned dial-up tunnel stayed
+  green on the map and its connection link, and a departed road-warrior kept
+  counting as "connected" (seen live: the tunnel dropped at 23:18 UTC and would
+  have stayed green). Every SNMP poll also sends the device's tunnel listing,
+  stamped with the poll time, so a session row older than the last two
+  listings was absent from both polls and is no longer served. It is not a
+  deleted tunnel: it never resolves alerts. Devices without SNMP listings
+  (non-FortiGate, older collectors) keep the horizon, and there the merged
+  line and the config row still trust a dial-up "up" for the 30-minute fresh
+  window.
+- **Known limits:** an unprovisioned dial-up server's config rows stay as they
+  were. Two dial-up entries from one peer address share the collector's
+  synthesized name (pre-existing).
 - **Tests:** the live rows through all three readers (multi-path, fresh vs
   stale, precheck query count, ties, unprovisioned control); the map payload
   (attribution, `status_inferred`, `fresh`); an alerting guard; the V2 edge

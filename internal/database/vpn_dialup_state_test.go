@@ -328,3 +328,50 @@ func TestDialupState_Guard_LookupErrorLeavesRowsUnchanged(t *testing.T) {
 		t.Errorf("lookup error still changed the config row: %+v", r)
 	}
 }
+
+// THE LIVE DROP, 2026-11-30 23:18 UTC: HA-01's peer disconnected, so its
+// dial-up instance stopped arriving while HA-01 kept polling (an empty SNMP
+// listing every minute) and HA-02 reported the tunnel down. The instance's last
+// row must stop being served as "up" once two SNMP polls have passed without
+// it — otherwise HA-01's config row inherits a stale "up" and the map keeps a
+// dropped tunnel green. The fresh window alone (30 min) would not catch this.
+func TestDialupState_DisconnectedPeerEndsWithinTwoPolls(t *testing.T) {
+	d := NewDatabaseForTesting(t)
+	seedProvisionedTunnel(t, d, "fwm-t15", 10, 9, "192.168.25.0/24", "192.168.5.0/24")
+	now := time.Now()
+	lastSeen := now.Add(-22 * time.Minute) // inside the 30-min fresh window
+	saveVPN(t, d, haDialupConfig(now.Add(-14*time.Minute)), haDialupInstance(lastSeen))
+	for _, at := range []time.Time{now.Add(-2 * time.Minute), now.Add(-time.Minute)} {
+		if err := d.SaveVPNInventory(10, VPNSourceSNMP, at, []string{}, at.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows, err := d.GetLatestVPNStatuses(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.TunnelName == "dialup-198.51.100.7" {
+			t.Fatalf("the disconnected peer's session row is still served (status %q)", r.Status)
+		}
+	}
+	if r := rowNamed(t, rows, 10, "fwm-t15"); r.Status != "unknown" || r.StatusInferred {
+		t.Errorf("config row status=%q inferred=%v, want unknown/false — the peer left", r.Status, r.StatusInferred)
+	}
+	all, removed, err := d.GetAllLatestVPNStatusesWithDrops()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range all {
+		if r.TunnelName == "dialup-198.51.100.7" {
+			t.Fatal("the fleet reader still serves the ended session")
+		}
+	}
+	if len(removed) != 0 {
+		t.Errorf("an ended session is not a deleted tunnel; removed = %+v", removed)
+	}
+	if up, total, _ := d.GetVPNTunnelCounts(10); up != 0 || total != 1 {
+		t.Errorf("badge = %d/%d, want 0/1", up, total)
+	}
+}
