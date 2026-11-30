@@ -13,7 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Owner report, 2026-11-30: a provisioned dial-up tunnel (HA-01 is the dial-up
+// Owner report, 2026-11-30: a provisioned dial-up tunnel (the hub is the dial-up
 // server) was drawn as two same-named tunnels plus a phantom external node.
 // The poller paired the devices from the dial-up INSTANCE row by selectors, but
 // this handler's peer lookup matched by name only — so the instance came out
@@ -53,17 +53,17 @@ func seedDialupMap(t *testing.T, db *database.Database, now time.Time) {
 		t.Fatalf("seed tunnel: %v", err)
 	}
 	if err := db.SaveVPNStatuses([]models.VPNStatus{
-		// HA-02 side: its own state row (fresh).
+		// Far-end side: its own state row (fresh).
 		{DeviceID: 9, TunnelName: "fwm-t15", Phase1Name: "fwm-t15", TunnelType: "ipsec", Source: "snmp",
 			Status: "up", RemoteIP: "203.0.113.5", BytesIn: 10, Timestamp: now.Add(-30 * time.Second)},
-		// HA-01 side: SSH config row + the dial-up instance (the NAT address).
+		// Hub side: SSH config row + the dial-up instance (the NAT address).
 		{DeviceID: 10, TunnelName: "fwm-t15", Phase1Name: "fwm-t15", TunnelType: "ipsec", Source: "ssh_config",
 			Status: "unknown", LocalSubnet: "192.168.25.0/24", RemoteSubnet: "192.168.5.0/24", Timestamp: now.Add(-10 * time.Minute)},
 		{DeviceID: 10, TunnelName: "dialup-198.51.100.7", TunnelType: "ipsec-dialup", Source: "snmp", Status: "up",
 			RemoteIP: "198.51.100.7", LocalSubnet: "192.168.25.0/24", RemoteSubnet: "192.168.5.0/32",
 			BytesIn: 50, Timestamp: now.Add(-20 * time.Second)},
-		// A genuine, unprovisioned dial-up user on an unrelated device (the prod
-		// NUDAY-FW shape), from the SAME public address. It must stay off-net.
+		// A genuine, unprovisioned dial-up user on an unrelated device (a
+		// production shape), from the SAME public address. It must stay off-net.
 		{DeviceID: 4, TunnelName: "dialup-198.51.100.7", TunnelType: "ipsec-dialup", Source: "snmp", Status: "up",
 			RemoteIP: "198.51.100.7", LocalSubnet: "192.168.35.0/24", RemoteSubnet: "192.168.5.0/32",
 			Timestamp: now.Add(-50 * time.Minute)},

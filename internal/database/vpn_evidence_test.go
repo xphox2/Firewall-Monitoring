@@ -788,6 +788,14 @@ func TestVPNEvidenceEnds_DialupSessionEnded(t *testing.T) {
 		{"in the previous poll (one dial-up walk missed): kept", session, inv(t0.Add(time.Minute), tptr(t0)), false},
 		{"in the current poll: kept", session, inv(t0, tptr(t0.Add(-time.Minute))), false},
 		{"first-ever listing (no previous): kept", session, inv(t0.Add(2*time.Minute), nil), false},
+		// A collector clock AHEAD of the server: the rows and the listing of one
+		// poll are clamped to their own arrival times, the listing a couple of
+		// seconds later. That same-poll listing must not count as a miss, so one
+		// silent dial-up walk failure (the next poll) still keeps the session.
+		{"clock ahead, same-poll listing 2s later + one missed walk: kept", session,
+			inv(t0.Add(62*time.Second), tptr(t0.Add(2*time.Second))), false},
+		{"clock ahead, two missed walks: ended", session,
+			inv(t0.Add(122*time.Second), tptr(t0.Add(62*time.Second))), true},
 		{"untagged session row (old collector): kept", row(1, "dialup-203.0.113.9", "", "ipsec-dialup", "", "up", t0),
 			inv(t0.Add(2*time.Minute), tptr(t0.Add(time.Minute))), false},
 		{"another device's listing proves nothing", row(2, "dialup-203.0.113.9", "", "ipsec-dialup", "snmp", "up", t0),

@@ -2209,7 +2209,11 @@ func (p *Poller) detectVPNConnections(devices []models.Device) (int, bool) {
 			pi.tunnelNames[vpn.TunnelName] = true
 			if isFresh(vpn) {
 				pi.anyFresh = true
-				if vpn.Status == "up" {
+				// An inferred "up" (a provisioned dial-up config row that
+				// borrowed its instance's liveness) is not an observation
+				// for a pair this fallback found by NAME — only for the
+				// provisioned pair the instance itself belongs to.
+				if vpn.Status == "up" && !vpn.StatusInferred {
 					pi.anyUp = true
 				}
 			}
@@ -2351,7 +2355,8 @@ func (p *Poller) detectVPNConnections(devices []models.Device) (int, bool) {
 				pi.tunnelNames[vpn.TunnelName] = true
 				if isFresh(vpn) {
 					pi.anyFresh = true
-					if vpn.Status == "up" {
+					// Not an inferred "up": see the tunnel_indirect phase.
+					if vpn.Status == "up" && !vpn.StatusInferred {
 						pi.anyUp = true
 					}
 				}
@@ -2679,7 +2684,9 @@ func (p *Poller) detectOverlayConnections(devices []models.Device) (int, bool) {
 	hasDirectLink := func(devA, devB uint) bool {
 		// Check if device A has an UP VPN tunnel pointing to device B's IP
 		for _, t := range vpnByDevice[devA] {
-			if t.Status != "up" {
+			// An inferred "up" was not observed on this row; only an
+			// observed up verifies a direct link.
+			if t.Status != "up" || t.StatusInferred {
 				continue
 			}
 			if did, ok := ipToDeviceID[t.RemoteIP]; ok && did == devB {
@@ -2688,7 +2695,7 @@ func (p *Poller) detectOverlayConnections(devices []models.Device) (int, bool) {
 		}
 		// Check if device B has an UP VPN tunnel pointing to device A's IP
 		for _, t := range vpnByDevice[devB] {
-			if t.Status != "up" {
+			if t.Status != "up" || t.StatusInferred {
 				continue
 			}
 			if did, ok := ipToDeviceID[t.RemoteIP]; ok && did == devA {

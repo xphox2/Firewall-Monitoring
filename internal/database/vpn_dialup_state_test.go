@@ -14,7 +14,7 @@ import (
 // liveness) and one SNMP "dialup-<peer-ip>" instance row per connected peer.
 // The writer merge pairs by name, so the config row stayed "unknown" — drawn as
 // a gray tunnel beside the green instance (owner report, 2026-11-30, fwm-t15
-// HA-01 ↔ HA-02). attachDialupInstanceState closes that gap; these pin it.
+// hub ↔ far end). attachDialupInstanceState closes that gap; these pin it.
 
 // seedProvisionedTunnel records a deployed tunnel whose intent carries the two
 // ends' protected subnets — what GetProvisionedTunnelPairs reads.
@@ -37,7 +37,7 @@ func saveVPN(t *testing.T, d *Database, rows ...models.VPNStatus) {
 	}
 }
 
-// haDialupConfig / haDialupInstance are the live HA-01 rows, scrubbed.
+// haDialupConfig / haDialupInstance are the live hub-side rows, scrubbed.
 func haDialupConfig(ts time.Time) models.VPNStatus {
 	return models.VPNStatus{
 		DeviceID: 10, TunnelName: "fwm-t15", Phase1Name: "fwm-t15", TunnelType: "ipsec",
@@ -126,7 +126,7 @@ func TestDialupState_ProvisionedConfigRowTakesInstanceUp_AllReaders(t *testing.T
 		t.Fatal(err)
 	}
 	if up != 2 || total != 2 {
-		t.Errorf("GetVPNTunnelCounts(HA-01) = %d/%d, want 2/2 — the badge must agree with the page", up, total)
+		t.Errorf("GetVPNTunnelCounts(hub) = %d/%d, want 2/2 — the badge must agree with the page", up, total)
 	}
 }
 
@@ -265,7 +265,7 @@ func TestProvisionedTunnelFor_NameArmWinsOverSelectors(t *testing.T) {
 // boundaries the fix must not cross. ----
 
 // A genuine road-warrior stays a road-warrior: an UNPROVISIONED dial-up row
-// (the prod NUDAY-FW shape — not an endpoint of any provisioned tunnel) and an
+// (a production shape — not an endpoint of any provisioned tunnel) and an
 // unrelated config row on its device are left exactly as reported.
 func TestDialupState_Guard_UnprovisionedDialupUntouched(t *testing.T) {
 	d := NewDatabaseForTesting(t)
@@ -329,11 +329,11 @@ func TestDialupState_Guard_LookupErrorLeavesRowsUnchanged(t *testing.T) {
 	}
 }
 
-// THE LIVE DROP, 2026-11-30 23:18 UTC: HA-01's peer disconnected, so its
-// dial-up instance stopped arriving while HA-01 kept polling (an empty SNMP
-// listing every minute) and HA-02 reported the tunnel down. The instance's last
+// THE LIVE DROP, 2026-11-30 23:18 UTC: the hub's peer disconnected, so its
+// dial-up instance stopped arriving while the hub kept polling (an empty SNMP
+// listing every minute) and the far end reported the tunnel down. The instance's last
 // row must stop being served as "up" once two SNMP polls have passed without
-// it — otherwise HA-01's config row inherits a stale "up" and the map keeps a
+// it — otherwise the hub's config row inherits a stale "up" and the map keeps a
 // dropped tunnel green. The fresh window alone (30 min) would not catch this.
 func TestDialupState_DisconnectedPeerEndsWithinTwoPolls(t *testing.T) {
 	d := NewDatabaseForTesting(t)

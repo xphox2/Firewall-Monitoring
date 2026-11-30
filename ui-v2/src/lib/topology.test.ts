@@ -190,7 +190,7 @@ describe('normalizePositions', () => {
   });
 });
 
-// Owner report, 2026-11-30: one provisioned dial-up tunnel (fwm-t15, HA-01 is
+// Owner report, 2026-11-30: one provisioned dial-up tunnel (fwm-t15, the hub is
 // the dial-up server) was drawn as two same-named tunnels — one gray, one
 // green — plus a phantom external node. These pin one line per LOGICAL tunnel
 // per endpoint pair, and that genuine dial-up users still draw as dial-up.
@@ -202,7 +202,7 @@ describe('buildTunnelEdges', () => {
   ]);
 
   // The live rows after the server fix: the dial-up instance is attributed to
-  // HA-02, and HA-01's config row carries the instance's (inferred) "up".
+  // the far end, and the hub's config row carries the instance's (inferred) "up".
   const haMap: VpnMapData = {
     '9': {
       tunnels: [

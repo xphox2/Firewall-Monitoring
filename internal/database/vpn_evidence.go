@@ -583,6 +583,14 @@ func (e *vpnEvidence) inventoryDrops(r models.VPNStatus) bool {
 // the inventory is still sent — one such poll must not end a live session.
 // Without an SNMP listing (a non-FortiGate, a pre-v7 collector) nothing is
 // known and the row keeps the horizon.
+//
+// "After" means after by more than dialupSamePollSlack. The rows and the
+// listing share one collector timestamp, but a collector whose clock runs AHEAD
+// of the server has both clamped to their own server arrival times
+// (clampIngestTimestamp) — and the listing is posted after the rows, so the
+// SAME poll's listing would read as strictly later than its own rows. Without
+// the slack that poll would count as a miss, and one silent dial-up walk
+// failure would end a live session instead of two.
 func (e *vpnEvidence) dialupSessionEnded(r models.VPNStatus) bool {
 	if r.TunnelType != vpnTypeDialup || r.Source != VPNSourceSNMP {
 		return false
@@ -591,8 +599,15 @@ func (e *vpnEvidence) dialupSessionEnded(r models.VPNStatus) bool {
 	if in == nil || in.prevAt == nil {
 		return false
 	}
-	return in.takenAt.After(r.Timestamp) && in.prevAt.After(r.Timestamp)
+	after := r.Timestamp.Add(dialupSamePollSlack)
+	return in.takenAt.After(after) && in.prevAt.After(after)
 }
+
+// dialupSamePollSlack is how far apart one poll's rows and listing may land on
+// the server when both were clamped to arrival time: the gap between two POSTs
+// of the same poll — seconds — and well under the SNMP poll interval (60 s by
+// default), so a genuinely later poll still counts.
+const dialupSamePollSlack = 15 * time.Second
 
 // sshListsAfter reports whether an SSH listing taken after t lists the tunnel.
 func (e *vpnEvidence) sshListsAfter(device uint, tunnel string, t time.Time) bool {
