@@ -814,13 +814,11 @@
                 child_lifetime_secs: life, mss_clamp: 1350
             };
         }
-        // Offset the two child-SA lifetimes so the ends never rekey simultaneously
-        // (duplicate-SA avoidance). The dynamic/behind-NAT end must initiate, so it
-        // owns rekey with the shorter lifetime; the peer gets the longer one.
-        var aDyn = $('ipsec-a-dyn').checked, bDyn = $('ipsec-b-dyn').checked;
+        // Both ends get the SAME child-SA lifetime. An earlier stagger (one end
+        // doubled, to avoid a simultaneous rekey) dropped a tunnel every hour
+        // when the short lifetime landed on the end that cannot initiate. The
+        // server equalises them too (ipsec.NormalizeLifetimes).
         var lifeA = childLife, lifeB = childLife;
-        if (bDyn && !aDyn) { lifeA = childLife * 2; }
-        else { lifeB = childLife * 2; } // A initiates, both static, or both dynamic → B longer
         return {
             id: parseInt($('ipsec-edit-id').value, 10) || 0,
             enabled: true, ike_version: ikever, mode: ($('ipsec-mode') && $('ipsec-mode').value) || 'route-based',

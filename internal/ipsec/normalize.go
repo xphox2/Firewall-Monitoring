@@ -53,3 +53,34 @@ func intersectIDTypes(a, b []IDType) []IDType {
 	}
 	return out
 }
+
+// NormalizeLifetimes gives both ends the SAME child (phase 2) lifetime.
+//
+// The wizards used to stagger them (one end 3600 s, the other 7200 s) so the
+// two ends would never rekey at the same instant. IKEv2 already resolves a
+// simultaneous rekey, and the stagger cost far more than it saved: when the
+// short lifetime landed on the end that cannot initiate (a dial-up server), its
+// SA expired and was deleted before the initiator tried to renew, and the
+// tunnel dropped every hour (seen live 2026-11-30). Equal timers on both ends
+// are what every IPsec deployment expects.
+//
+// Both ends take the SMALLER positive value; an unset (0) end takes the other
+// end's. A negative value is left alone so validation still blocks it. Pure —
+// it runs on every request-bound intent and inside the stored-intent decoder
+// (database.IPSecModelToIntent), so a tunnel saved with a stagger renders equal
+// lifetimes on its next preview and deploy without being edited.
+func NormalizeLifetimes(intent *TunnelIntent) {
+	if intent == nil {
+		return
+	}
+	a, b := intent.Ends[0].ChildLifetimeSecs, intent.Ends[1].ChildLifetimeSecs
+	if a < 0 || b < 0 || a == b {
+		return
+	}
+	life := a
+	if a == 0 || (b > 0 && b < a) {
+		life = b
+	}
+	intent.Ends[0].ChildLifetimeSecs = life
+	intent.Ends[1].ChildLifetimeSecs = life
+}

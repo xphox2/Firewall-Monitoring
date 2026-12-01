@@ -166,6 +166,17 @@ func (d driver) Render(v ipsec.RenderView) (ipsec.Artifact, error) {
 		if pfsGrp != "" {
 			body["dhgrp"] = pfsGrp
 		}
+		// Keep the phase 2 up without traffic. FortiOS neither renews an idle
+		// phase-2 SA nor brings one back until traffic asks for it, so an idle
+		// tunnel dropped at its first lifetime expiry and stayed down (seen live
+		// 2026-11-30: phase 1 up, DPD fine, no SA for hours). auto-negotiate
+		// negotiates the SA unprompted and renews it before expiry (it implies
+		// keepalive). Only an end with a static remote gateway can initiate; a
+		// dial-up SERVER end (remote.Dynamic ⇒ phase1 type dynamic) cannot, so
+		// the key is left off there and the peer's renewal keeps its SA alive.
+		if !remote.Dynamic {
+			body["auto-negotiate"] = "enable"
+		}
 		return fgAPI("phase2-interface ("+src+" ↔ "+dst+")", "POST", cmdbPhase2, jsonBody(body))
 	}
 

@@ -345,7 +345,8 @@ func Validate(intent *TunnelIntent, caps [2]CapabilityDescriptor) []Finding {
 				fmt.Sprintf("%s WAN gateway %q is not a valid IP", endLabel(intent, i), e.Gateway))
 		}
 		// AUDIT IP5: child (phase2) lifetime sanity. Negative is nonsensical;
-		// it should also rekey before the IKE SA so the initiator owns rekey.
+		// it should also be shorter than the IKE lifetime so the child rekeys
+		// inside a live IKE SA.
 		if e.ChildLifetimeSecs < 0 {
 			add(endRef(i), SeverityBlock, "child_lifetime_invalid",
 				fmt.Sprintf("%s child lifetime must not be negative", endLabel(intent, i)))

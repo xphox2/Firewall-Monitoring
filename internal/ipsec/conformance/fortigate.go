@@ -85,6 +85,7 @@ func init() {
 				"pfs":            {kind: enableDisable},
 				"dhgrp":          {kind: enumRule, enum: keys(fgDHGroup)},
 				"keylifeseconds": {kind: intRange, min: 120, max: 172800},
+				"auto-negotiate": {kind: enableDisable},
 			},
 			"system/interface": {
 				// allowaccess is a space-separated list of management protocols.
