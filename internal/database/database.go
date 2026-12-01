@@ -91,6 +91,13 @@ type Database struct {
 	// archiveGateCache: the stream switches resolved with the admin settings
 	// (archiveGateConfig), shared by every WithContext copy.
 	archiveGateCache *archiveGateCacheState
+
+	// provisionedPairsLoader overrides GetProvisionedTunnelPairs for the VPN
+	// readers' dial-up step (attachDialupInstanceState), so a test can count
+	// or fail the lookup. Nil in production: the call then goes to the
+	// receiver's own GetProvisionedTunnelPairs, resolved at CALL time so a
+	// WithContext copy queries on its request context, never a pre-bound one.
+	provisionedPairsLoader func() (map[string]ProvisionedTunnelPair, error)
 }
 
 func (d *Database) Gorm() *gorm.DB {

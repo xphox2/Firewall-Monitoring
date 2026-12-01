@@ -84,8 +84,12 @@
     // engine applies the same rule through its ever-up gate.
     function offnetConnected(vpnInfo) {
         if (!vpnInfo || !vpnInfo.tunnels) return 0;
+        // A status_inferred row is a provisioned dial-up phase1's CONFIG row
+        // whose "up" was borrowed from its connected instance: it is not a
+        // connected user. Counting it would add a phantom off-net user whenever
+        // its provisioned peer is retired (and so unmatched).
         return vpnInfo.tunnels.filter(function(t) {
-            return !(t.matched_device_id > 0) && t.status === 'up';
+            return !(t.matched_device_id > 0) && t.status === 'up' && !t.status_inferred;
         }).length;
     }
 
@@ -98,6 +102,30 @@
             edgeType: 'offnet', status: 'up', deviceId: deviceId, connType: 'offnet',
             label: count + ' connected'
         };
+    }
+
+    // phase2Count counts a tunnel connection's phase2s for the "(N P2)" label.
+    //
+    // tunnel_names lists every row name the poller attributed to the pair, which
+    // for a FortiGate dial-up tunnel includes the synthesized per-PEER instance
+    // name ("dialup-<peer-ip>"). That is a connected peer, not a phase2, and
+    // counting it labelled a one-phase2 tunnel "(2 P2)". The instance is told
+    // apart by its tunnel_type in either endpoint's VPN map rows — never by the
+    // name prefix, which is a collector fallback, not a contract. tunnel_names
+    // itself must keep the name: the connection detail resolves rows from it.
+    function phase2Count(conn, vpnMap) {
+        if (!conn.tunnel_names) return 0;
+        var dialup = {};
+        [conn.source_device_id, conn.dest_device_id].forEach(function(id) {
+            var info = vpnMap && vpnMap[String(id)];
+            ((info && info.tunnels) || []).forEach(function(t) {
+                if (t.tunnel_type === 'ipsec-dialup') dialup[t.tunnel_name] = true;
+            });
+        });
+        return conn.tunnel_names.split(',').filter(function(n) {
+            var name = n.trim();
+            return name && !dialup[name];
+        }).length;
     }
 
     function buildElements(devices, connections, siteMap, vpnMap, siteNames) {
@@ -218,7 +246,7 @@
                 var childConns = (!overlaysAssigned && p.overlays.length > 0) ? p.overlays.slice() : [];
                 if (childConns.length > 0) overlaysAssigned = true;
                 var isDialUp = tunnel.match_method === 'tunnel_indirect' || tunnel.match_method === 'wan_inferred';
-                var p2Count = tunnel.tunnel_names ? tunnel.tunnel_names.split(',').filter(function(n) { return n.trim(); }).length : 0;
+                var p2Count = phase2Count(tunnel, vpnMap);
                 var labelParts = [getTypeLabel(tunnel.connection_type)];
                 if (p2Count > 1) labelParts.push('(' + p2Count + ' P2)');
                 if (childConns.length > 0) labelParts.push('+' + childConns.length);

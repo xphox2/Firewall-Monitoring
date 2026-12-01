@@ -1,6 +1,72 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.473] - 2026-11-30
+
+### Fixed — a provisioned dial-up tunnel was drawn twice (gray and green) plus a phantom node
+
+- **What happened:** a wizard-built tunnel whose one end is a FortiGate dial-up
+  server appeared on the map as two same-named tunnels between the two
+  firewalls, one gray and one green, plus a third line to an external node
+  named after the peer's NAT address. A FortiGate reports such a tunnel
+  through unrelated rows: the SSH config row (the provisioned name, no
+  liveness) and one SNMP `dialup-<peer-ip>` row per connected peer. Three
+  things went wrong:
+  1. **Unattributed dial-up instance.** The map's peer lookup matched by name
+     only, while the connection detector also matches a dial-up row to its
+     provisioned tunnel by selectors. The instance came out unattributed:
+     the V2 map edged it to a phantom external node and the classic map
+     counted it as an off-net user. Both now use one shared rule
+     (`database.ProvisionedTunnelFor`).
+  2. **Gray config row.** The writer merge pairs SSH and SNMP rows by name, so
+     the dial-up server's config row never got a state. It now takes the "up"
+     of a FRESH connected instance of the same provisioned tunnel on the same
+     device, in every reader (map, device page, connection detail, dashboard,
+     badge). The row is flagged `status_inferred`: its status badge shows up,
+     but its byte cells show a dash, never "0 B" (the traffic is on the
+     instance row). Only "up" is ever inherited, so no new alert can fire from
+     it; it only marks the tunnel as having been up, which a later observed
+     "down" under that name would then report — correctly. The poller's
+     fallback pairings and overlay link check ignore an inferred "up".
+  3. **One V2 map line per row per end.** The V2 map drew a line for every row
+     from each device, so any tunnel between two monitored devices appeared at
+     least twice. It now draws one line per logical tunnel per endpoint pair:
+     up if any fresh member is up, else down if any is down. Edge ids are
+     stable across polls. The classic map's "(N P2)" label no longer counts a
+     dial-up instance as a phase2.
+- **Real dial-up users are unchanged:** a dial-up row is attributed only when
+  both of its selectors fall inside ONE provisioned tunnel that has that
+  device as an endpoint (ties refused). Any other dial-up user keeps its
+  `dialup-<ip>` name, its own line and its external node.
+- **A disconnected dial-up peer now leaves within two SNMP polls.** The
+  collector reports a dial-up instance as "up" and simply stops reporting it
+  when the peer disconnects, so its last row used to be served as "up" for the
+  whole 3-hour evidence horizon: a dropped provisioned dial-up tunnel stayed
+  green on the map and its connection link, and a departed road-warrior kept
+  counting as "connected" (seen live: the tunnel dropped at 23:18 UTC and would
+  have stayed green). Every SNMP poll also sends the device's tunnel listing,
+  stamped with the poll time, so a session row older than the last two
+  listings was absent from both polls and is no longer served. It is not a
+  deleted tunnel: it never resolves alerts. Devices without SNMP listings
+  (non-FortiGate, older collectors) keep the horizon, and there the merged
+  line and the config row still trust a dial-up "up" for the 30-minute fresh
+  window.
+- **Known limits:** a second client of a PROVISIONED dial-up phase1 whose
+  selectors fall inside that tunnel's subnets is attributed to the tunnel
+  (the connection detector already did this). With a collector older than 1.3.56, a
+  dial-up session can end early when the collector's dial-up walk silently
+  fails, or its VPN rows fail to post, on two polls in a row (it comes back on
+  the next good poll); collector 1.3.56 skips the SNMP inventory for such a
+  poll, which closes both cases. An unprovisioned dial-up server's config
+  rows stay as they were. Two dial-up entries from one peer address share the collector's
+  synthesized name (pre-existing).
+- **Tests:** the live rows through all three readers (multi-path, fresh vs
+  stale, precheck query count, ties, unprovisioned control); the map payload
+  (attribution, `status_inferred`, `fresh`); an alerting guard; the V2 edge
+  builder (one line, merged ends, separate dial-up users, status reduction,
+  stable comma-free ids, dead-peer de-duplication); source pins for the classic
+  counter cells, off-net count and phase2 label.
+
 ## [0.11.472] - 2026-11-30
 
 ### Fixed — a deleted tunnel came back while the device's tunnel list was empty

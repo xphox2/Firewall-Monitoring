@@ -32,7 +32,7 @@ import {
   ConnectionTunnels,
   type ConnectionDetail,
 } from '@/components/topology/connection-detail-panels';
-import { activeTopologyDevices, linkState } from '@/lib/topology';
+import { activeTopologyDevices, buildTunnelEdges, linkState, type VpnMapData } from '@/lib/topology';
 import { IpsecWizard, type WizardDevice } from '@/components/topology/ipsec-wizard';
 import { IpsecOperationPanel } from '@/components/topology/ipsec-operation-panel';
 import {
@@ -283,23 +283,7 @@ function NetworkMapSubTab({
     const sites = siteList ?? [];
     const connections = connList ?? [];
     // GetVPNMapData is keyed by device ID ("7" -> {total, up, down, tunnels}).
-    const vpnMap = (mapData ?? {}) as Record<
-      string,
-      {
-        tunnels?: Array<{
-          tunnel_name: string;
-          status: string;
-          remote_ip?: string;
-          matched_name?: string;
-          matched_device_id?: number;
-          tunnel_group?: string;
-          // peer_state: "active" | "retired" | "removed" (the far end's
-          // lifecycle). peer_name: the far end's device name.
-          peer_state?: string;
-          peer_name?: string;
-        }>;
-      }
-    >;
+    const vpnMap = (mapData ?? {}) as VpnMapData;
 
     const siteName = new Map(sites.map((site) => [site.id, site.name]));
     const deviceById = new Map(devices.map((device) => [String(device.id), device]));
@@ -317,16 +301,6 @@ function NetworkMapSubTab({
     }));
 
     const links: MapEdge[] = [];
-    const external = new Map<string, MapNode>();
-    // Tunnels whose far end is a decommissioned device. They are NOT drawn as a
-    // phantom branch, but they are listed so the operator can see that a
-    // cleanup is outstanding.
-    const deadPeers: Array<{
-      deviceName: string;
-      tunnelName: string;
-      peerName: string;
-      peerState: string;
-    }> = [];
 
     for (const connection of connections) {
       const source = String(connection.source_device_id);
@@ -346,60 +320,16 @@ function NetworkMapSubTab({
       });
     }
 
-    for (const [deviceId, vpn] of Object.entries(vpnMap)) {
-      if (!deviceById.has(deviceId)) continue;
-      for (const [idx, tunnel] of (vpn.tunnels ?? []).entries()) {
-        // A retired or REMOVED peer is dead: the tunnel can never come up, and
-        // the device it pointed at is decommissioned. Drawing it produced a
-        // PHANTOM external node — the dead peer's IP, status down, edged from
-        // the live firewall. Both the node and the edge are skipped: skipping
-        // only one leaves either an orphan node or a dangling edge. The tunnel
-        // is listed below the map instead, so the information is not lost — it
-        // just stops being a branch on the graph.
-        const peerState = tunnel.peer_state;
-        if (peerState === 'retired' || peerState === 'removed') {
-          deadPeers.push({
-            deviceName: deviceById.get(deviceId)?.name ?? deviceId,
-            tunnelName: tunnel.tunnel_name,
-            peerName: tunnel.peer_name || '(device removed)',
-            peerState,
-          });
-          continue;
-        }
-        // matched_device_id is the backend's authoritative peer resolution
-        // (provisioned peer wins; a dialup remote_ip is a NAT gateway, not the
-        // peer). Re-deriving it from remote_ip picks the wrong device.
-        const remoteDevice = tunnel.matched_device_id
-          ? deviceById.get(String(tunnel.matched_device_id))
-          : undefined;
-        const remote = tunnel.remote_ip ?? '';
-        const matched = tunnel.matched_name ?? '';
-        let targetId = remoteDevice ? String(remoteDevice.id) : '';
-        if (!targetId) {
-          const key = remote || matched || `unknown-${deviceId}-${idx}`;
-          targetId = `ext-${key}`;
-          if (!external.has(targetId)) {
-            external.set(targetId, {
-              id: targetId,
-              label: remote || matched || 'remote peer',
-              kind: 'external',
-              status: tunnel.status,
-            });
-          }
-        }
-        links.push({
-          id: `tunnel-${deviceId}-${idx}`,
-          source: deviceId,
-          target: targetId,
-          kind: 'tunnel',
-          label: tunnel.tunnel_name,
-          status: tunnel.status,
-        });
-      }
-    }
+    // One line per LOGICAL tunnel per endpoint pair — not one per row per end.
+    // Tunnels whose far end is a decommissioned device are NOT drawn as a
+    // phantom branch; they are listed so the operator can see that a cleanup is
+    // outstanding. See buildTunnelEdges.
+    const tunnels = buildTunnelEdges(vpnMap, deviceById);
+    links.push(...tunnels.edges);
+    const deadPeers = tunnels.deadPeers;
 
     return {
-      nodes: [...deviceNodes, ...external.values()],
+      nodes: [...deviceNodes, ...tunnels.external],
       edges: links,
       mapSites: siteNodes,
       deadPeers,

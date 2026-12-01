@@ -35,6 +35,18 @@ import (
 //     OPNsense API, IF-MIB) send none — a disconnected peer is not a deleted
 //     tunnel — and keep the horizon.
 //
+// One more fact ends a FortiGate DIAL-UP SESSION row (not a tunnel): the SNMP
+// inventory is sent on every successful poll, stamped with the same poll time
+// as that poll's rows, and the dial-up table is walked in the same poll. A
+// dial-up instance row older than the device's last TWO SNMP listings was
+// absent from both polls — the peer disconnected. Such a row is no longer
+// current state and leaves the readers (dialupSessionEnded). It is NOT a drop:
+// the tunnel was not deleted, so it never reaches the removed set or alert
+// resolution. Before this, the collector's hardcoded "up" for a session row
+// was served for the whole 3 h horizon after the peer left — a dropped
+// provisioned dial-up tunnel stayed green on the map and its connection edge,
+// and a departed road-warrior kept counting as "connected".
+//
 // An inventory only ever drops rows of its OWN writer (vpn_status.source), and
 // only once the tunnel is missing from two consecutive listings. Rows from
 // collectors before v7 carry no source and keep the horizon.
@@ -397,9 +409,14 @@ func vpnEvidenceEnds(rows []models.VPNStatus, ev *vpnEvidence) ([]models.VPNStat
 		name   string
 	}
 	dropped := make([]string, len(rows)) // reason per row, "" = kept
+	ended := make([]bool, len(rows))     // a dial-up session that is over: not kept, not a drop
 	lastSNMPDrop := map[tkey]models.VPNStatus{}
 	for i := range rows {
 		r := rows[i]
+		if ev.dialupSessionEnded(r) {
+			ended[i] = true
+			continue
+		}
 		if ev.tombstoned(r) {
 			dropped[i] = VPNDropTombstone
 			continue
@@ -431,6 +448,9 @@ func vpnEvidenceEnds(rows []models.VPNStatus, ev *vpnEvidence) ([]models.VPNStat
 	kept := rows[:0:0]
 	var drops []VPNDrop
 	for i := range rows {
+		if ended[i] {
+			continue
+		}
 		if dropped[i] == "" {
 			kept = append(kept, rows[i])
 			continue
@@ -553,6 +573,41 @@ func (e *vpnEvidence) inventoryDrops(r models.VPNStatus) bool {
 	}
 	return true
 }
+
+// dialupSessionEnded reports whether a FortiGate dial-up SESSION row is over:
+// its device's last two SNMP listings were both taken after it, so the peer was
+// absent from both polls. The collector stamps a poll's rows and its inventory
+// with the same time, so a connected peer's row always carries the latest
+// listing's taken_at and is never ended. Two listings, not one, because the
+// dial-up walk can fail on its own (silently) while the base walk succeeds and
+// the inventory is still sent — one such poll must not end a live session.
+// Without an SNMP listing (a non-FortiGate, a pre-v7 collector) nothing is
+// known and the row keeps the horizon.
+//
+// "After" means after by more than dialupSamePollSlack. The rows and the
+// listing share one collector timestamp, but a collector whose clock runs AHEAD
+// of the server has both clamped to their own server arrival times
+// (clampIngestTimestamp) — and the listing is posted after the rows, so the
+// SAME poll's listing would read as strictly later than its own rows. Without
+// the slack that poll would count as a miss, and one silent dial-up walk
+// failure would end a live session instead of two.
+func (e *vpnEvidence) dialupSessionEnded(r models.VPNStatus) bool {
+	if r.TunnelType != vpnTypeDialup || r.Source != VPNSourceSNMP {
+		return false
+	}
+	in := e.inv[vpnInvKey{r.DeviceID, VPNSourceSNMP}]
+	if in == nil || in.prevAt == nil {
+		return false
+	}
+	after := r.Timestamp.Add(dialupSamePollSlack)
+	return in.takenAt.After(after) && in.prevAt.After(after)
+}
+
+// dialupSamePollSlack is how far apart one poll's rows and listing may land on
+// the server when both were clamped to arrival time: the gap between two POSTs
+// of the same poll — seconds — and well under the SNMP poll interval (60 s by
+// default), so a genuinely later poll still counts.
+const dialupSamePollSlack = 15 * time.Second
 
 // sshListsAfter reports whether an SSH listing taken after t lists the tunnel.
 func (e *vpnEvidence) sshListsAfter(device uint, tunnel string, t time.Time) bool {

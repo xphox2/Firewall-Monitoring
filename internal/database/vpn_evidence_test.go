@@ -128,8 +128,11 @@ func TestVPNEvidenceEnds_Rule2Inventory(t *testing.T) {
 			snmp([]string{"other"}, t0.Add(2*time.Minute), []string{"other"}, tptr(t0.Add(time.Minute)), nil), false},
 		{"untagged row (old collector) kept", row(1, "TEST", "TEST", "ipsec", "", "down", t0),
 			snmp([]string{"other"}, t0.Add(2*time.Minute), []string{"other"}, tptr(t0.Add(time.Minute)), nil), false},
-		{"non-ipsec (session listing) kept", row(1, "dialup-203.0.113.9", "", "ipsec-dialup", "snmp", "up", t0),
-			snmp([]string{"other"}, t0.Add(2*time.Minute), []string{"other"}, tptr(t0.Add(time.Minute)), nil), false},
+		// A dial-up SESSION row absent from the last two SNMP polls has ended
+		// (TestVPNEvidenceEnds_DialupSessionEnded): it leaves the readers, but
+		// never as an inventory drop — see that test.
+		{"dial-up session absent from two polls: ended, not kept", row(1, "dialup-203.0.113.9", "", "ipsec-dialup", "snmp", "up", t0),
+			snmp([]string{"other"}, t0.Add(2*time.Minute), []string{"other"}, tptr(t0.Add(time.Minute)), nil), true},
 		{"two empty listings under 10 min: kept", row(1, "TEST", "TEST", "ipsec", "snmp", "down", t0),
 			snmp(nil, t0.Add(2*time.Minute), nil, tptr(t0.Add(time.Minute)), tptr(now.Add(-5*time.Minute))), false},
 		{"two empty listings over 10 min: dropped", row(1, "TEST", "TEST", "ipsec", "snmp", "down", t0),
@@ -758,5 +761,64 @@ func TestGetLatestVPNStatuses_PeerCrossFillSeesSubnetlessSNMPSibling(t *testing.
 		if got := rows[0].SubnetsInferred; got == gone {
 			t.Fatalf("gone=%v: SubnetsInferred = %v — the removed tunnel's config row must not enrich, a live one must", gone, got)
 		}
+	}
+}
+
+// A FortiGate dial-up row is a SESSION: the collector stamps every poll's rows
+// and its SNMP inventory with the same time, so a connected peer's row always
+// carries the latest listing's taken_at. A row older than the last TWO listings
+// was absent from both polls — the peer left — and must stop being served as
+// "up" (it used to stay for the whole 3 h horizon: a dropped provisioned
+// dial-up tunnel stayed green, owner report 2026-11-30). It is not a deleted
+// tunnel, so it never enters the drops (the removed set / alert resolution).
+func TestVPNEvidenceEnds_DialupSessionEnded(t *testing.T) {
+	now := time.Now()
+	t0 := now.Add(-10 * time.Minute)
+	inv := func(curAt time.Time, prevAt *time.Time) *vpnInvSnap {
+		return &vpnInvSnap{takenAt: curAt, names: names(), prevAt: prevAt, prevNames: names()}
+	}
+	session := row(1, "dialup-203.0.113.9", "", "ipsec-dialup", "snmp", "up", t0)
+	cases := []struct {
+		name  string
+		r     models.VPNStatus
+		inv   *vpnInvSnap
+		ended bool
+	}{
+		{"absent from the last two polls: ended", session, inv(t0.Add(2*time.Minute), tptr(t0.Add(time.Minute))), true},
+		{"in the previous poll (one dial-up walk missed): kept", session, inv(t0.Add(time.Minute), tptr(t0)), false},
+		{"in the current poll: kept", session, inv(t0, tptr(t0.Add(-time.Minute))), false},
+		{"first-ever listing (no previous): kept", session, inv(t0.Add(2*time.Minute), nil), false},
+		// A collector clock AHEAD of the server: the rows and the listing of one
+		// poll are clamped to their own arrival times, the listing a couple of
+		// seconds later. That same-poll listing must not count as a miss, so one
+		// silent dial-up walk failure (the next poll) still keeps the session.
+		{"clock ahead, same-poll listing 2s later + one missed walk: kept", session,
+			inv(t0.Add(62*time.Second), tptr(t0.Add(2*time.Second))), false},
+		{"clock ahead, two missed walks: ended", session,
+			inv(t0.Add(122*time.Second), tptr(t0.Add(62*time.Second))), true},
+		{"untagged session row (old collector): kept", row(1, "dialup-203.0.113.9", "", "ipsec-dialup", "", "up", t0),
+			inv(t0.Add(2*time.Minute), tptr(t0.Add(time.Minute))), false},
+		{"another device's listing proves nothing", row(2, "dialup-203.0.113.9", "", "ipsec-dialup", "snmp", "up", t0),
+			inv(t0.Add(2*time.Minute), tptr(t0.Add(time.Minute))), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := evWith(now)
+			ev.inv[vpnInvKey{1, VPNSourceSNMP}] = tc.inv
+			kept, drops := vpnEvidenceEnds([]models.VPNStatus{tc.r}, ev)
+			if got := len(kept) == 0; got != tc.ended {
+				t.Fatalf("ended = %v, want %v", got, tc.ended)
+			}
+			if len(drops) != 0 {
+				t.Fatalf("an ended dial-up session must never be a drop (it is not a deleted tunnel); drops = %v", droppedNames(drops))
+			}
+		})
+	}
+
+	// Without any SNMP listing for the device, nothing is known: kept.
+	ev := evWith(now)
+	ev.inv[vpnInvKey{1, VPNSourceSSHConfig}] = inv(t0.Add(2*time.Minute), tptr(t0.Add(time.Minute)))
+	if kept, _ := vpnEvidenceEnds([]models.VPNStatus{session}, ev); len(kept) != 1 {
+		t.Fatal("an SSH listing must not end a dial-up session; only the SNMP poll that walks the dial-up table can")
 	}
 }

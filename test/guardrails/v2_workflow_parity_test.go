@@ -547,6 +547,7 @@ var tsScanPins = map[string]int{
 	"ui-v2/e2e/ipsec-progress.spec.ts":                        11,
 	"cmd/api/static/js/admin-ipsec.js":                        14,
 	"ui-v2/src/lib/flows.ts":                                  20,
+	"ui-v2/src/lib/topology.ts":                               2,
 }
 
 // readV2Code reads a V2 source file with its comments stripped, and fails the

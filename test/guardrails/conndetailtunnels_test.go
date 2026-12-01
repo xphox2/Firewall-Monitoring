@@ -324,7 +324,11 @@ func TestPathTable_TrafficIsWindowedNotCumulative(t *testing.T) {
 	// A selector that is installed but idle is absent from the delta map, because
 	// the query drops rows that never carried a byte. That is not "unknown" — the
 	// device said it is up, so the honest reading is zero.
-	if !strings.Contains(pt, "AC.tunnelClaim(e.row) !== ''") {
+	// The test is the COUNTER claim (tunnelCountersObserved), not the bare state
+	// claim: a config row whose "up" was inferred from a dial-up instance
+	// (status_inferred) states liveness but counts nothing, and must fall
+	// through to a dash rather than a fabricated "0 B".
+	if !strings.Contains(pt, "AC.tunnelCountersObserved(e.row)") {
 		t.Error("pathTraffic renders a dash for an installed-but-idle path instead of " +
 			"0 B, claiming no observation where the device made one")
 	}

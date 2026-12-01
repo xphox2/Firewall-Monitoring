@@ -2166,9 +2166,15 @@
     // telling. An 'up' row genuinely reporting 0/0 IS an observation and keeps
     // its zero — which is what protects a live selector that has carried no
     // traffic yet.
+    //
+    // status_inferred: a provisioned dial-up phase1's CONFIG row whose "up" was
+    // taken from a connected dial-up instance (server attachDialupInstanceState).
+    // The badge shows that up — but the row still counts nothing, so its 0/0
+    // must not read as "zero bytes passed". The traffic lives on the instance.
     function tunnelCountersObserved(row) {
         if (!row) return false;
         if ((row.bytes_in || 0) !== 0 || (row.bytes_out || 0) !== 0) return true;
+        if (row.status_inferred) return false;
         return tunnelClaim(row) !== '';
     }
 
