@@ -27,6 +27,10 @@ All notable changes to this project are documented in this file.
      end cannot initiate and does not get it; the peer's renewal keeps its SA
      alive. OPNsense needs no change — strongSwan rekeys on its timer and
      restarts a closed child.
+- **Known limit:** a FortiGate dial-up SERVER end paired with an OPNsense
+  initiator has little margin between strongSwan's (jittered) rekey and the
+  FortiGate's hard expiry at the same value. A late rekey can cause a brief
+  blip; it heals by itself, because OPNsense restarts a closed child.
 - **Existing tunnels:** nothing changes on a firewall until the tunnel is
   redeployed (roll back, then deploy). Until then the API and the wizard show
   the equalised lifetime while the device keeps the value it was deployed with.
