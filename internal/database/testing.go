@@ -356,8 +356,11 @@ func (d *Database) EnableArchiveGateCacheForTesting() {
 // days ago" is last month — would otherwise lose `format`, unlike a deployment
 // where v74 was applied long before.
 func (d *Database) BackdateSyslogFormatMigrationForTesting(t interface{ Fatalf(string, ...any) }, at time.Time) {
-	if err := d.db.Model(&models.SchemaMigration{}).Where("version = ?", syslogFormatMigration).
-		Update("applied_at", at).Error; err != nil {
-		t.Fatalf("backdate migration %d: %v", syslogFormatMigration, err)
+	res := d.db.Model(&models.SchemaMigration{}).Where("version = ?", syslogFormatMigration).Update("applied_at", at)
+	if res.Error != nil {
+		t.Fatalf("backdate migration %d: %v", syslogFormatMigration, res.Error)
+	}
+	if res.RowsAffected != 1 {
+		t.Fatalf("backdate migration %d: %d rows updated, want 1 — the schema has no v%d record", syslogFormatMigration, res.RowsAffected, syslogFormatMigration)
 	}
 }

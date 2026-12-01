@@ -734,11 +734,13 @@ var cronIndexBackfillDeadline = 90 * time.Second
 // pass backfills whatever it could not (and any other missing leaf index) on
 // later passes, so neither duplicates the other's work.
 func (d *Database) ensurePartitions(createPartition func(sql string, args ...interface{}) error, lockTimeout time.Duration, backfillDeadline time.Duration) error {
-	return d.ensurePartitionsAt(createPartition, lockTimeout, backfillDeadline, time.Now())
+	return d.ensurePartitionsAt(createPartition, lockTimeout, backfillDeadline, time.Time{})
 }
 
 // ensurePartitionsAt is ensurePartitions with the leaf windows anchored at now
-// instead of the wall clock. Production always passes time.Now(). A test that
+// instead of the wall clock. Production passes the zero time, which reads the
+// wall clock at the leaf loop — exactly where ensurePartitions always read it,
+// so a pass straddling midnight anchors as it did before. A test that
 // seeds rows in an earlier month passes that month, so its fresh schema has the
 // month leaves a long-running deployment already has (they were created when
 // those months were current) — otherwise the test's rows land in the DEFAULT
@@ -865,6 +867,9 @@ func (d *Database) ensurePartitionsAt(createPartition func(sql string, args ...i
 	// Create the leaves each table needs: current month + 6 ahead for the
 	// monthly tables, lookback..today+7 days for the daily ones
 	// (partitionWindows).
+	if now.IsZero() {
+		now = time.Now()
+	}
 	backfillStart := time.Now()
 	backfillExhausted := false
 	for _, def := range partitioned {

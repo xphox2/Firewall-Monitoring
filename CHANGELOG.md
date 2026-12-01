@@ -19,10 +19,13 @@ All notable changes to this project are documented in this file.
     (the stored `format`) in the v1 layout, which has no `format`. A fresh
     schema applied v74 "today", so last month's rows were archived without
     `format` and came back different. The test now backdates v74 to before the
-    seeded day (`BackdateSyslogFormatMigrationForTesting`, test builds only),
-    as on any real deployment.
-- **No runtime change.** Not a production data issue: on a deployment both
-  conditions already hold.
+    seeded day (`BackdateSyslogFormatMigrationForTesting`, non-production build
+    tag, never called by production code), as on any real deployment.
+- **No runtime change.** `ensurePartitions` still reads the wall clock at the
+  same point. Known edge, not changed here: the archive picks the v1 layout by
+  the chunk's MONTH, so a row timestamped in the month before v74 was applied
+  but stored after it with a `format` (a spool replay or skewed device clock in
+  that one boundary month) is archived without `format`.
 
 ## [0.11.473] - 2026-11-30
 
