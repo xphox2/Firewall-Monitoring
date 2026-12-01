@@ -29,7 +29,10 @@ func TestPreview_FortiGateChildLifetimeBelowFloorBlocks(t *testing.T) {
 	h, _ := setupTestHandler(t)
 
 	in := validPreviewIntent("")
-	in.Ends[0].ChildLifetimeSecs = 60 // FortiGate keylifeseconds floor is 120
+	// FortiGate keylifeseconds floor is 120. Both ends are equalised to the
+	// smaller value (ipsec.NormalizeLifetimes), so the OPNsense end renders 60
+	// too — it has no floor rule, so the finding is still the FortiGate end's.
+	in.Ends[0].ChildLifetimeSecs = 60
 
 	code, data, body := postPreview(t, h, in)
 	if code != 200 {

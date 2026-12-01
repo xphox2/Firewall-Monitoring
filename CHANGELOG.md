@@ -1,6 +1,45 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.475] - 2026-12-01
+
+### Fixed — a wizard-built IPsec tunnel dropped an hour after coming up and stayed down
+
+- **What happened:** a FortiGate⇄FortiGate tunnel built by the wizard (one end
+  a dial-up server, the other behind NAT and the only end that can initiate)
+  lost its phase 2 exactly 3600 s after coming up and never came back: phase 1
+  stayed up, DPD answered, the peer was reachable, and no SA was negotiated for
+  hours. Two causes:
+  1. **Staggered phase-2 lifetimes.** Both wizards gave the two ends different
+     child lifetimes (3600 s and 7200 s) to avoid a simultaneous rekey — which
+     IKEv2 already handles. The V2 wizard always gave the short one to the
+     first end, even when that end was a dial-up server that cannot initiate.
+     **Both ends now always get the same lifetime.** The server enforces it
+     (`ipsec.NormalizeLifetimes`: the smaller value wins) on every save and
+     stateless preview, and inside the one decoder of a stored tunnel — so the
+     preview, the deploy and the API agree, and a tunnel saved with the stagger
+     deploys equal timers on its next deploy without being edited. Both wizards
+     stopped staggering.
+  2. **No phase-2 keepalive on FortiGate.** FortiOS neither renews an idle
+     phase-2 SA nor brings one back until traffic asks for it. The FortiGate
+     phase 2 is now written with `auto-negotiate enable` (which implies
+     keepalive) on every end that has a static remote gateway. A dial-up server
+     end cannot initiate and does not get it; the peer's renewal keeps its SA
+     alive. OPNsense needs no change — strongSwan rekeys on its timer and
+     restarts a closed child.
+- **Known limit:** a FortiGate dial-up SERVER end paired with an OPNsense
+  initiator has little margin between strongSwan's (jittered) rekey and the
+  FortiGate's hard expiry at the same value. A late rekey can cause a brief
+  blip; it heals by itself, because OPNsense restarts a closed child.
+- **Existing tunnels:** nothing changes on a firewall until the tunnel is
+  redeployed (roll back, then deploy). Until then the API and the wizard show
+  the equalised lifetime while the device keeps the value it was deployed with.
+- **Tests:** the normaliser; the stored-intent decoder; the FortiGate phase 2
+  for a static peer, a dial-up server end and the initiator behind NAT; save
+  (asserting the raw stored intent, create and update), the stateless preview,
+  and a deploy of a tunnel stored with the stagger (the apply payload sent to
+  both firewalls); the V2 intent builder; a source pin on both wizards.
+
 ## [0.11.474] - 2026-12-01
 
 ### Fixed — two PostgreSQL integration tests failed on the first days of every month

@@ -137,6 +137,7 @@ func (h *Handler) CreateIPSecTunnel(c *gin.Context) {
 	if caps, cerr := resolveCaps(&intent); cerr == nil {
 		ipsec.NormalizeIdentities(&intent, caps)
 	}
+	ipsec.NormalizeLifetimes(&intent) // equal child lifetimes on both ends, stored that way
 	m2, err := database.IPSecIntentToModel(&intent)
 	if err != nil {
 		_ = db.DeleteIPSecTunnel(m.ID)
@@ -286,6 +287,7 @@ func (h *Handler) UpdateIPSecTunnel(c *gin.Context) {
 	if caps, cerr := resolveCaps(&intent); cerr == nil {
 		ipsec.NormalizeIdentities(&intent, caps)
 	}
+	ipsec.NormalizeLifetimes(&intent) // equal child lifetimes on both ends, stored that way
 	m, err := database.IPSecIntentToModel(&intent)
 	if err != nil {
 		httputil.InternalError(c, "Failed to encode tunnel", err)
@@ -545,6 +547,7 @@ func (h *Handler) PreviewIPSecIntent(c *gin.Context) {
 		return
 	}
 	ipsec.NormalizeIdentities(&intent, caps) // coerce keyid→fqdn so the stateless preview matches deploy
+	ipsec.NormalizeLifetimes(&intent)        // …and equal child lifetimes, as save and deploy render them
 	pskAutogen := intent.PSK == "" || intent.PSK == ipsecPSKMask
 	if pskAutogen {
 		intent.PSK = ipsecPreviewPlaceholderPSK // validate/render only; never returned

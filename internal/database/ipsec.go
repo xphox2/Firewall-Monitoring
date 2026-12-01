@@ -72,6 +72,11 @@ func IPSecModelToIntent(m *models.IPSecTunnel) (*ipsec.TunnelIntent, error) {
 	t.Name = m.Name
 	t.Enabled = m.Enabled
 	t.PSK = m.PSK
+	// Both ends always get the same child lifetime — here, in the ONE decoder
+	// of a stored intent, so deploy, preview, GET and list cannot disagree and
+	// a tunnel saved with the old 3600/7200 stagger deploys equal timers
+	// without being edited.
+	ipsec.NormalizeLifetimes(&t)
 	return &t, nil
 }
 

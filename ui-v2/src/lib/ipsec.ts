@@ -368,20 +368,6 @@ export function findingScope(finding: Finding): 'A' | 'B' | 'tunnel' {
   return finding.end === 0 ? 'A' : 'B';
 }
 
-/**
- * The child lifetime for one end.
- *
- * The NON-INITIATOR end gets a longer child lifetime, so the two do not
- * rekey at the same moment. The server warns when they are equal or when the
- * child lifetime is not shorter than the IKE lifetime.
- */
-export function childLifetimeFor(
-  base: number,
-  isInitiator: boolean,
-): number {
-  return isInitiator ? base : base * 2;
-}
-
 /** What the operator has filled in for one end. */
 export interface EndForm {
   deviceId: number;
@@ -533,6 +519,10 @@ export function buildIntent(form: IntentForm): TunnelIntent {
         child_lifetime_secs: 3600,
       };
 
+  // Both ends get the SAME child lifetime. An earlier stagger (the second end
+  // doubled) put the short lifetime on whichever end was listed first — a
+  // dial-up server, which cannot initiate, then expired the SA every hour. The
+  // server equalises them too (NormalizeLifetimes).
   const baseChild = crypto.child_lifetime_secs;
   const ends: [EndpointSpec, EndpointSpec] = [
     {
@@ -545,7 +535,7 @@ export function buildIntent(form: IntentForm): TunnelIntent {
       local_id: { ...form.ends[0].localId },
       dynamic: form.ends[0].dynamic,
       protected_subnets: form.ends[0].protectedSubnets,
-      child_lifetime_secs: childLifetimeFor(baseChild, true),
+      child_lifetime_secs: baseChild,
       mss_clamp: MSS_CLAMP_DEFAULT,
     },
     {
@@ -558,7 +548,7 @@ export function buildIntent(form: IntentForm): TunnelIntent {
       local_id: { ...form.ends[1].localId },
       dynamic: form.ends[1].dynamic,
       protected_subnets: form.ends[1].protectedSubnets,
-      child_lifetime_secs: childLifetimeFor(baseChild, false),
+      child_lifetime_secs: baseChild,
       mss_clamp: MSS_CLAMP_DEFAULT,
     },
   ];

@@ -155,8 +155,9 @@ type EndpointSpec struct {
 	IfID      int `json:"if_id"`
 	TunnelNum int `json:"tunnel_num"`
 
-	// ChildLifetimeSecs is per-end (deliberately offset — the initiator side is
-	// shorter so it owns rekey, avoiding simultaneous-rekey duplicate SAs).
+	// ChildLifetimeSecs is this end's child (phase 2) lifetime. Stored per end,
+	// but both ends always carry the SAME value: NormalizeLifetimes equalises
+	// them on every save and on every read of a stored intent.
 	ChildLifetimeSecs int `json:"child_lifetime_secs"`
 	// MSSClamp is the per-end TCP MSS clamp (0 = none/auto).
 	MSSClamp int `json:"mss_clamp"`
@@ -168,9 +169,10 @@ type EndpointSpec struct {
 //
 // It exists because the resolution has to hold on paths that never normalize.
 // hydrateDerived runs on fresh JSON binds only — every read of a persisted
-// intent (deploy, preflight, status, recheck) unmarshals straight from
-// intent_json — so an intent stored before LANIfaces existed reaches the driver
-// with the slice nil. A driver reading the slice directly would render a policy
+// intent (deploy, preflight, status, recheck) unmarshals from intent_json with
+// no such pass (the decoder equalises the child lifetimes and nothing else) —
+// so an intent stored before LANIfaces existed reaches the driver with the
+// slice nil. A driver reading the slice directly would render a policy
 // with no interface members: rejected by the device, or worse, a tunnel that
 // comes up and drops everything.
 //

@@ -6,7 +6,6 @@ import {
   buildIntent,
   canonNet,
   changeCustomCrypto,
-  childLifetimeFor,
   defaultIdentity,
   disabledPathsFrom,
   findingScope,
@@ -238,13 +237,6 @@ describe('identityError', () => {
   });
 });
 
-describe('childLifetimeFor', () => {
-  it('gives the non-initiator the longer child lifetime', () => {
-    expect(childLifetimeFor(3600, true)).toBe(3600);
-    expect(childLifetimeFor(3600, false)).toBe(7200);
-  });
-});
-
 describe('buildIntent', () => {
   it('always sends enabled, dpd and mss_clamp', () => {
     // `enabled` omitted is FALSE, which would save the tunnel DISABLED, and
@@ -291,10 +283,17 @@ describe('buildIntent', () => {
     expect((intent.ends[0] as unknown as Record<string, unknown>).inner_ip).toBeUndefined();
   });
 
-  it('gives the two ends different child lifetimes', () => {
-    const intent = buildIntent(form());
-    expect(intent.ends[0].child_lifetime_secs).toBe(3600);
-    expect(intent.ends[1].child_lifetime_secs).toBe(7200);
+  it('gives both ends the SAME child lifetime, whichever end is dynamic', () => {
+    // A stagger (the second end doubled) put the short lifetime on whichever
+    // end was listed first. On a dial-up server, which cannot initiate, the SA
+    // then expired every hour and the tunnel dropped (2026-11-30).
+    for (const dynamicEnd of [null, 0, 1] as const) {
+      const f = form();
+      if (dynamicEnd !== null) f.ends[dynamicEnd].dynamic = true;
+      const intent = buildIntent(f);
+      expect(intent.ends[0].child_lifetime_secs).toBe(3600);
+      expect(intent.ends[1].child_lifetime_secs).toBe(3600);
+    }
   });
 
   it('carries the disabled paths as canonical keys', () => {
