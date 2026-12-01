@@ -57,6 +57,11 @@ func TestRestore_PG(t *testing.T) {
 		t.Fatal(err)
 	}
 	dayStart := wall.Truncate(24*time.Hour).AddDate(0, 0, -2)
+	// The rows carry a stored `format`; on the first days of a month dayStart
+	// is in the previous month, which on this fresh schema predates v74 and
+	// would be archived in the v1 layout without `format`. Give the schema the
+	// history a deployment has: v74 applied well before the seeded day.
+	d.BackdateSyslogFormatMigrationForTesting(t, dayStart.AddDate(0, -2, 0))
 	const n = 40
 	for i := 0; i < n; i++ {
 		ts := dayStart.Add(time.Duration(9*60+i) * time.Minute)

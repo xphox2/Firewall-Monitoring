@@ -1,6 +1,32 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.474] - 2026-12-01
+
+### Fixed — two PostgreSQL integration tests failed on the first days of every month
+
+- **What happened:** `TestNormalizeBackfill_PG` and `TestRestore_PG` failed on
+  master on 2026-12-01 and pass mid-month. Both seed rows a few days back, and
+  on the 1st those rows lie in the previous month — which a fresh test schema
+  treats differently from a long-running deployment:
+  - **Backfill:** `EnsurePartitions` creates month leaves from the CURRENT
+    month on, so last month's rows landed in the DEFAULT child and the test's
+    "default child, then the month leaves" assertion failed. The test now also
+    creates the window's earlier month leaves first, through a new
+    `ensurePartitionsAt` (the same code with an explicit anchor month;
+    production still anchors at the wall clock — no behaviour change).
+  - **Restore:** the archive worker writes syslog months before migration v74
+    (the stored `format`) in the v1 layout, which has no `format`. A fresh
+    schema applied v74 "today", so last month's rows were archived without
+    `format` and came back different. The test now backdates v74 to before the
+    seeded day (`BackdateSyslogFormatMigrationForTesting`, non-production build
+    tag, never called by production code), as on any real deployment.
+- **No runtime change.** `ensurePartitions` still reads the wall clock at the
+  same point. Known edge, not changed here: the archive picks the v1 layout by
+  the chunk's MONTH, so a row timestamped in the month before v74 was applied
+  but stored after it with a `format` (a spool replay or skewed device clock in
+  that one boundary month) is archived without `format`.
+
 ## [0.11.473] - 2026-11-30
 
 ### Fixed — a provisioned dial-up tunnel was drawn twice (gray and green) plus a phantom node

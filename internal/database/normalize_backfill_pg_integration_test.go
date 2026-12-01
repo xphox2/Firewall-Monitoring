@@ -36,6 +36,16 @@ func TestNormalizeBackfill_PG(t *testing.T) {
 	if err := d.EnsurePartitions(); err != nil {
 		t.Fatalf("EnsurePartitions: %v", err)
 	}
+	// The backfill window reaches 30 days back, and the clock below is pinned
+	// to just after midnight — so on the first days of a month the seeded rows
+	// and most of the window lie in an EARLIER month (two back on 1–3 March).
+	// A long-running deployment has those leaves (created when the months were
+	// current); a fresh schema only gets the current month onward, so without
+	// this the rows land in the DEFAULT child and the "month leaves" assertion
+	// fails on the 1st. Anchoring 31 days back covers the whole window.
+	if err := d.ensurePartitionsAt(d.execMaintenanceDDL, 0, 0, utcDay(time.Now()).AddDate(0, 0, -31)); err != nil {
+		t.Fatalf("ensurePartitionsAt(31 days back): %v", err)
+	}
 	dev := &models.Device{Name: "fw-example-01", IPAddress: "192.0.2.1", Vendor: "fortigate"}
 	if err := d.db.Create(dev).Error; err != nil {
 		t.Fatal(err)

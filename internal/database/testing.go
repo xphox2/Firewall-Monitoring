@@ -347,3 +347,20 @@ func SetArchiveRestoreBatchForTesting(t interface{ Cleanup(func()) }, size int, 
 func (d *Database) EnableArchiveGateCacheForTesting() {
 	d.archiveGateCache = &archiveGateCacheState{}
 }
+
+// BackdateSyslogFormatMigrationForTesting moves migration v74's applied_at (the
+// stored syslog `format` column) to at. A fresh test schema applies every
+// migration "now", but the archive worker writes syslog months BEFORE v74's
+// month in the v1 layout, which has no `format` (Worker.schemaFor). A test that
+// archives rows from an earlier month — the first days of any month, when "two
+// days ago" is last month — would otherwise lose `format`, unlike a deployment
+// where v74 was applied long before.
+func (d *Database) BackdateSyslogFormatMigrationForTesting(t interface{ Fatalf(string, ...any) }, at time.Time) {
+	res := d.db.Model(&models.SchemaMigration{}).Where("version = ?", syslogFormatMigration).Update("applied_at", at)
+	if res.Error != nil {
+		t.Fatalf("backdate migration %d: %v", syslogFormatMigration, res.Error)
+	}
+	if res.RowsAffected != 1 {
+		t.Fatalf("backdate migration %d: %d rows updated, want 1 — the schema has no v%d record", syslogFormatMigration, res.RowsAffected, syslogFormatMigration)
+	}
+}
