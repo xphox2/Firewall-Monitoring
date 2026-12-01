@@ -53,9 +53,11 @@ All notable changes to this project are documented in this file.
   window.
 - **Known limits:** a second client of a PROVISIONED dial-up phase1 whose
   selectors fall inside that tunnel's subnets is attributed to the tunnel
-  (the connection detector already did this). A dial-up session can end early
-  if the collector's dial-up walk silently fails on two polls in a row (it
-  comes back on the next good poll). An unprovisioned dial-up server's config
+  (the connection detector already did this). With a collector older than 1.3.56, a
+  dial-up session can end early when the collector's dial-up walk silently
+  fails, or its VPN rows fail to post, on two polls in a row (it comes back on
+  the next good poll); collector 1.3.56 skips the SNMP inventory for such a
+  poll, which closes both cases. An unprovisioned dial-up server's config
   rows stay as they were. Two dial-up entries from one peer address share the collector's
   synthesized name (pre-existing).
 - **Tests:** the live rows through all three readers (multi-path, fresh vs
