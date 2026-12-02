@@ -176,6 +176,43 @@ export async function apiFetch<T = unknown>(
 }
 
 /**
+ * `apiFetch` with a client-side deadline.
+ *
+ * A stalled connection otherwise leaves a poll outstanding indefinitely and
+ * the panel sits on its spinner. The deadline aborts the request; the
+ * caller's own signal (a query cancellation) still aborts it too.
+ */
+export async function apiFetchWithDeadline<T = unknown>(
+  path: string,
+  timeoutMs: number,
+  options: ApiFetchOptions = {},
+): Promise<T> {
+  const controller = new AbortController();
+  const outer = options.signal ?? null;
+  const onOuterAbort = () => controller.abort(outer?.reason);
+  if (outer) {
+    if (outer.aborted) controller.abort(outer.reason);
+    else outer.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await apiFetch<T>(path, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(`The server did not answer within ${Math.round(timeoutMs / 1000)} seconds`, 0, 'timeout');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    outer?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+/**
  * Unwrap the `{ success, data, ... }` envelope, KEEPING the sibling keys.
  *
  * Four handlers put metadata BESIDE `data` rather than inside it, and the

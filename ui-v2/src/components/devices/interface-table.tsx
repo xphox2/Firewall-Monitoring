@@ -100,6 +100,8 @@ export function InterfaceTable({
                 <th scope="col" className="px-2 py-1.5 text-right">In</th>
                 <th scope="col" className="px-2 py-1.5 text-right">Out</th>
                 <th scope="col" className="px-2 py-1.5 text-right">Errors</th>
+                <th scope="col" className="px-2 py-1.5 text-right">MTU</th>
+                <th scope="col" className="px-2 py-1.5">MAC</th>
                 <th scope="col" className="px-2 py-1.5">
                   <span className="sr-only">Public dashboard</span>
                 </th>
@@ -131,7 +133,9 @@ export function InterfaceTable({
                       )}
                     </td>
                     <td className="px-2 py-1.5 text-text-dim">{iface.alias || '—'}</td>
-                    <td className="px-2 py-1.5 text-text-dim">{interfaceTypeLabel(iface)}</td>
+                    <td className="px-2 py-1.5">
+                      <InterfaceTypeBadge iface={iface} />
+                    </td>
                     <td className="px-2 py-1.5 font-mono text-text-dim">
                       {formatInterfaceSpeed(iface)}
                     </td>
@@ -154,6 +158,12 @@ export function InterfaceTable({
                       )}
                     >
                       {interfaceErrorCount(iface).toLocaleString()}
+                    </td>
+                    <td className="px-2 py-1.5 text-right font-mono text-text-dim">
+                      {iface.mtu ? iface.mtu : '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-1.5 font-mono text-[11px] text-text-dim">
+                      {iface.mac_address || '—'}
                     </td>
                     <td className="px-2 py-1.5">
                       {iface.name ? (
@@ -241,6 +251,33 @@ function StateBadge({ state, label }: { state: 'up' | 'down' | 'unknown'; label?
       )}
     >
       {label ?? state}
+    </span>
+  );
+}
+
+/**
+ * The interface type, as a badge.
+ *
+ * V1 gave the overlay and aggregate types their own colour so a VXLAN or a
+ * LAG stood out in a long list of Ethernet ports
+ * (cmd/api/static/js/admin-device-detail.js — getTypeBadge). A type with no
+ * name is shown by its raw id, unbadged.
+ */
+function InterfaceTypeBadge({ iface }: { iface: DeviceInterface }) {
+  const label = interfaceTypeLabel(iface);
+  const name = (iface.type_name ?? '').toLowerCase();
+  if (!name) return <span className="text-text-faint">{label}</span>;
+  return (
+    <span
+      className={cn(
+        'whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-semibold',
+        name === 'ethernet' && 'bg-sig-ok/15 text-sig-ok-text',
+        (name === 'vxlan' || name === 'tunnel') && 'bg-accent/15 text-accent-text',
+        name === 'lag' && 'bg-sig-warn/15 text-sig-warn-text',
+        !['ethernet', 'vxlan', 'tunnel', 'lag'].includes(name) && 'bg-bg-card text-text-dim',
+      )}
+    >
+      {label}
     </span>
   );
 }

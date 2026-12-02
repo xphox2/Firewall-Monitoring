@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router';
 import { Command } from 'cmdk';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Search, Server, ArrowRight, Sun, Moon, ExternalLink } from 'lucide-react';
-import { WORKSPACES } from './navigation';
+import { WORKSPACES, navItemPath, visibleNavItems } from './navigation';
+import type { AdminRole } from '@/lib/api';
 import { useTheme } from '@/lib/theme';
 
 export interface QuickDeviceItem {
@@ -16,10 +17,16 @@ export function CommandPalette({
   open,
   onOpenChange,
   devices = [],
+  role,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   devices?: QuickDeviceItem[];
+  /**
+   * The session's role. The palette offers the same destinations the
+   * sidebar does: it used to list pages the role's sidebar hides.
+   */
+  role?: AdminRole;
 }) {
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
@@ -70,19 +77,22 @@ export function CommandPalette({
                 No matching destinations or devices found.
               </Command.Empty>
 
-              {WORKSPACES.map((ws) => (
+              {WORKSPACES.map((ws) => {
+                const items = visibleNavItems(ws, role);
+                if (items.length === 0) return null;
+                return (
                 <Command.Group
                   key={ws.id}
                   heading={ws.title}
                   className="text-[10px] font-semibold uppercase tracking-wider text-text-mute px-2 py-1"
                 >
-                  {ws.items.map((item) => {
+                  {items.map((item) => {
                     const Icon = item.icon;
                     return (
                       <Command.Item
                         key={item.id}
                         value={`${ws.title} ${item.label} ${item.description} ${item.keywords.join(' ')}`}
-                        onSelect={() => runAction(() => navigate(item.path))}
+                        onSelect={() => runAction(() => navigate(navItemPath(item, role)))}
                         className="flex items-center justify-between gap-3 rounded-md px-2.5 py-2 text-xs text-text cursor-pointer data-[selected=true]:bg-accent/15 data-[selected=true]:text-accent-text"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -99,7 +109,8 @@ export function CommandPalette({
                     );
                   })}
                 </Command.Group>
-              ))}
+                );
+              })}
 
               {devices.length > 0 && (
                 <Command.Group

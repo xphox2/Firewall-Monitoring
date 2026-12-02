@@ -188,8 +188,129 @@ export function secDayCountSeries(rows: SecDayCount[] | undefined): {
   for (const row of rows ?? []) {
     const ts = Date.parse(`${row.day}T00:00:00Z`);
     if (!Number.isFinite(ts)) continue;
-    points.push({ ts: ts / 1000, count: Number(row.count) || 0 });
+    // Epoch MILLISECONDS, like every other series the chart is handed: it
+    // divides by 1000 itself, so seconds here drew the whole trend in 1970.
+    points.push({ ts, count: Number(row.count) || 0 });
   }
   points.sort((a, b) => a.ts - b.ts);
   return { timestamps: points.map((p) => p.ts), values: points.map((p) => p.count) };
+}
+
+/**
+ * {hour|day, bytes_in, bytes_out} → one series per direction, in BYTES.
+ *
+ * The figure is bytes counted at session close (a firewall's "accept"
+ * records repeat cumulative session counters, so ingest stores bytes only on
+ * the record that ends a session). Averaging it into a bit rate misreads it,
+ * and summing the two directions hides which way the traffic went.
+ */
+export function eventBytesInOutSeries(rows: EventBucket[] | undefined): {
+  timestamps: number[];
+  bytesIn: number[];
+  bytesOut: number[];
+} {
+  const points: Array<{ ts: number; bytesIn: number; bytesOut: number }> = [];
+  for (const row of rows ?? []) {
+    const ts = bucketTime(row);
+    if (ts == null) continue;
+    points.push({ ts, bytesIn: Number(row.bytes_in) || 0, bytesOut: Number(row.bytes_out) || 0 });
+  }
+  points.sort((a, b) => a.ts - b.ts);
+  return {
+    timestamps: points.map((p) => p.ts),
+    bytesIn: points.map((p) => p.bytesIn),
+    bytesOut: points.map((p) => p.bytesOut),
+  };
+}
+
+export type ActionTone = 'allow' | 'deny' | 'reject' | 'timeout' | 'neutral';
+
+/**
+ * The tone of a firewall verdict.
+ *
+ * Only `allow` is green. A timeout, an "other" or an unknown verdict is not
+ * an allow, and painting it green would make a non-allow read as one.
+ */
+export function actionTone(value: number | null | undefined): ActionTone {
+  switch (Number(value)) {
+    case 1:
+      return 'allow';
+    case 2:
+      return 'deny';
+    case 3:
+      return 'reject';
+    case 4:
+      return 'timeout';
+    default:
+      return 'neutral';
+  }
+}
+
+/** A column of the security-event table that depends on the event class. */
+export type SecColumnKey =
+  | 'sig_name'
+  | 'threat_cat'
+  | 'file_hash'
+  | 'admin_user'
+  | 'admin_src_ip'
+  | 'admin_method'
+  | 'config_path'
+  | 'config_obj'
+  | 'tunnel_name'
+  | 'tunnel_peer'
+  | 'wan_name'
+  | 'metric_name'
+  | 'metric_value'
+  | 'activity'
+  | 'action'
+  | 'message';
+
+const SEC_CLASS_COLUMNS: Record<string, Array<[SecColumnKey, string]>> = {
+  // finding
+  '2004': [
+    ['sig_name', 'Signature'],
+    ['threat_cat', 'Threat category'],
+    ['file_hash', 'File hash'],
+  ],
+  // authentication
+  '3002': [
+    ['admin_user', 'Admin user'],
+    ['admin_src_ip', 'Admin source IP'],
+    ['admin_method', 'Method'],
+  ],
+  // configuration change
+  '5019': [
+    ['config_path', 'Config path'],
+    ['config_obj', 'Object'],
+  ],
+  // VPN session
+  '4014': [
+    ['tunnel_name', 'Tunnel'],
+    ['tunnel_peer', 'Peer'],
+  ],
+  // device health
+  '5001': [
+    ['wan_name', 'WAN'],
+    ['metric_name', 'Metric'],
+    ['metric_value', 'Value'],
+  ],
+};
+
+const SEC_GENERIC_COLUMNS: Array<[SecColumnKey, string]> = [
+  ['activity', 'Activity'],
+  ['action', 'Action'],
+  ['message', 'Message'],
+];
+
+/**
+ * The class-specific columns of the security-event table.
+ *
+ * With a class filter set, the table shows the fields that class carries
+ * (a finding's signature, a login's admin user, a config change's path …);
+ * with none, or an unknown class, the generic activity/action/message set.
+ */
+export function secColumnsForClass(
+  classFilter: string | number | null | undefined,
+): Array<[SecColumnKey, string]> {
+  return SEC_CLASS_COLUMNS[String(classFilter ?? '').trim()] ?? SEC_GENERIC_COLUMNS;
 }

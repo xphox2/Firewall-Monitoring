@@ -333,6 +333,7 @@ type AlertPolicyStore interface {
 	GetAlertPolicies() ([]models.AlertPolicy, error)
 	GetAlertPolicy(id uint) (*models.AlertPolicy, error)
 	UpdateAlertPolicy(policy *models.AlertPolicy) error
+	UpdateAlertPolicyKeepDefault(policy *models.AlertPolicy) error
 	BatchUpsertAlertRules(policyID uint, rules []models.AlertRule) error
 	GetDeviceAlertConfig(deviceID uint) (*models.DeviceAlertConfig, error)
 	GetAllDeviceAlertConfigs() ([]models.DeviceAlertConfig, error)

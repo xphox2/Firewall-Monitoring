@@ -53,6 +53,14 @@ export interface AlertRuleRow {
   notifyWebhook: TriState;
   cooldown: string;
   stormSources: string;
+  /**
+   * The stored rule of this type is deleted by the next save.
+   *
+   * Blanking every cell is not the same thing: a stored row with nothing set
+   * is still written back, and the alert engine reads a row's mere existence
+   * (see buildAlertRulesPayload).
+   */
+  removed?: boolean;
 }
 
 /**
@@ -229,6 +237,8 @@ export function buildAlertRulesPayload(
     // (internal/alerts/alerts.go, `resolved.RuleMatched`). Writing a blank
     // row for every registry type on a save would opt the whole profile in.
     if (!previous && isBlankAlertRuleRow(row)) continue;
+    // The operator removed the stored rule: the full replace drops it.
+    if (row.removed) continue;
     payload.push(alertRulePayload(row, previous));
   }
   for (const rule of stored ?? []) {
@@ -306,11 +316,11 @@ export function mergeDraftRows(
 }
 
 /**
- * The type list to edit when the registry cannot be read.
+ * The type list to edit when the registry request failed.
  *
- * GET /admin/api/alert-types is admin-only while the policy routes are
- * operator-level, so an operator gets a 403 for the registry. The types that
- * already have a rule are known from the policy itself and stay editable.
+ * The registry is readable by every role, so this is a network or server
+ * error, not a permission. The types that already have a rule are known from
+ * the policy itself and stay editable until a retry succeeds.
  */
 export function typesFromStoredRules(
   stored: StoredAlertRule[] | null | undefined,

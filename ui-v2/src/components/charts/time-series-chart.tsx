@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import { useTheme } from '@/lib/theme';
@@ -11,7 +11,13 @@ import {
   type ChartKind,
   type ChartSeries,
 } from '@/lib/chart';
-import { formatShortDateTime } from '@/lib/utils';
+import {
+  formatShortDateTime,
+  getDisplayTimezone,
+  getDisplayTimezoneVersion,
+  subscribeDisplayTimezone,
+} from '@/lib/utils';
+import { isSupportedTimezone } from '@/lib/display-timezone';
 import { LoadingOverlay } from '@/components/ui/loading-overlay';
 
 export interface TimeSeriesChartProps {
@@ -30,6 +36,29 @@ export interface TimeSeriesChartProps {
   spanGaps?: boolean;
   /** Opt-in cursor readout showing the hovered bucket time and per-series values. */
   showHoverReadout?: boolean;
+  /**
+   * Cancels the load in flight. With it, the loading overlay (and the first
+   * "Loading chart…" placeholder) offers Cancel, and Escape cancels too.
+   */
+  onCancelLoad?: () => void;
+  /**
+   * A notice shown OVER the chart that is kept on screen: the reload failed,
+   * or the new range has no data. The previous chart stays so the operator
+   * does not lose their place.
+   */
+  notice?: { message: string; onRetry?: () => void; onDismiss?: () => void } | null;
+}
+
+/**
+ * The zone the x axis is drawn in, or undefined for the browser's own.
+ *
+ * uPlot draws its time axis in the BROWSER's zone unless it is handed a
+ * `tzDate`. The hover readout already used the console's display timezone,
+ * so the ticks and the readout disagreed by the operator's UTC offset.
+ */
+export function chartAxisTimezone(tz: string | null | undefined): string | undefined {
+  if (!tz || tz === 'local') return undefined;
+  return isSupportedTimezone(tz) ? tz : undefined;
 }
 
 function cssVar(name: string, fallback: string): string {
@@ -76,12 +105,18 @@ export function TimeSeriesChart({
   emptyMessage = 'No data in this range.',
   spanGaps = true,
   showHoverReadout = false,
+  onCancelLoad,
+  notice = null,
 }: TimeSeriesChartProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const loadHostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<uPlot | null>(null);
   const { theme } = useTheme();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  // Redraw when the display timezone changes, so the ticks follow the
+  // setting without a reload.
+  useSyncExternalStore(subscribeDisplayTimezone, getDisplayTimezoneVersion);
+  const axisTimezone = chartAxisTimezone(getDisplayTimezone());
 
   const hasData = timestamps.length > 0 && series.some((s) => s.values.some((v) => v != null));
 
@@ -174,6 +209,11 @@ export function TimeSeriesChart({
           height,
           padding: [8, 8, 0, 0],
           legend: { show: false },
+          // The x axis in the console's display timezone (ticks AND the day
+          // boundaries uPlot picks), not the browser's.
+          ...(axisTimezone
+            ? { tzDate: (ts: number) => uPlot.tzDate(new Date(ts * 1e3), axisTimezone) }
+            : {}),
           cursor: {
             // No drag-zoom yet: a local zoom with no refetch would look like a
             // date-range change and silently stop following the pills.
@@ -265,7 +305,7 @@ export function TimeSeriesChart({
       chartRef.current?.destroy();
       chartRef.current = null;
     };
-  }, [timestamps, series, kind, height, hasData, theme, spanGaps, showHoverReadout]);
+  }, [timestamps, series, kind, height, hasData, theme, spanGaps, showHoverReadout, axisTimezone]);
 
   const activeIdx =
     showHoverReadout && hoverIdx != null && hoverIdx >= 0 && hoverIdx < timestamps.length
@@ -324,7 +364,16 @@ export function TimeSeriesChart({
       <div className="fwmon-load-host" ref={loadHostRef}>
         {isLoading && !hasData ? (
           <div className="chart-loading" style={{ height }}>
-            Loading chart…
+            <span>Loading chart…</span>
+            {onCancelLoad ? (
+              <button
+                type="button"
+                onClick={onCancelLoad}
+                className="ml-2 rounded-md border border-border bg-bg-card px-2.5 py-1 text-xs font-medium text-text-dim hover:text-text"
+              >
+                Cancel
+              </button>
+            ) : null}
           </div>
         ) : !hasData ? (
           <div className="chart-loading" style={{ height }}>
@@ -342,8 +391,35 @@ export function TimeSeriesChart({
           active={isLoading && hasData}
           label="Refreshing chart…"
           hostRef={loadHostRef}
+          onCancel={onCancelLoad}
         />
       </div>
+      {notice ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-1.5 text-[11px] text-sig-warn-text"
+        >
+          <span className="min-w-0 flex-1">{notice.message}</span>
+          {notice.onRetry ? (
+            <button
+              type="button"
+              onClick={notice.onRetry}
+              className="rounded border border-sig-warn/40 bg-bg-panel px-2 py-0.5 font-semibold"
+            >
+              Retry
+            </button>
+          ) : null}
+          {notice.onDismiss ? (
+            <button
+              type="button"
+              onClick={notice.onDismiss}
+              className="rounded border border-sig-warn/40 bg-bg-panel px-2 py-0.5 font-semibold"
+            >
+              Dismiss
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

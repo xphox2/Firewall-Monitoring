@@ -42,6 +42,15 @@ export interface ProbeDeployDrawerProps {
    * the key with it, and the collector is locked out.
    */
   onPendingChange?: (pending: boolean) => void;
+  /**
+   * Whether a fresh (one-time) key is on screen in this drawer.
+   *
+   * A key issued from the drawer's own button lives only in the drawer's
+   * state: the caller never sees it in `probe`. Without this the caller
+   * could not tell that unmounting the drawer (a tab switch) or reloading
+   * the page would throw the only copy away.
+   */
+  onFreshKeyChange?: (fresh: boolean) => void;
 }
 
 /**
@@ -68,6 +77,7 @@ export function ProbeDeployDrawer({
   serverUrl,
   canIssueKey = true,
   onPendingChange,
+  onFreshKeyChange,
 }: ProbeDeployDrawerProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -131,6 +141,9 @@ export function ProbeDeployDrawer({
       // The confirmation has done its job: the key is shown in the drawer.
       setConfirmOpen(false);
       const key = res?.registration_key;
+      // Whatever the drawer said while the request ran ("wait for it") is
+      // no longer true.
+      setCloseHint(null);
       if (!key) {
         toast({
           title: 'Registration key issued',
@@ -155,6 +168,11 @@ export function ProbeDeployDrawer({
     onError: (err: Error) => {
       // The confirmation stays open: the operator has to read the failure
       // and dismiss it, and the drawer is still there to retry from.
+      //
+      // The close hint is dropped: "the key is being issued — wait for it"
+      // is false once the request has failed, and it would sit in the
+      // footer of a drawer that can now be closed.
+      setCloseHint(null);
       toast({
         title: 'Could not issue a registration key',
         description: err.message,
@@ -173,6 +191,14 @@ export function ProbeDeployDrawer({
     onPendingChange?.(regenerateMutation.isPending);
     return () => onPendingChange?.(false);
   }, [regenerateMutation.isPending, onPendingChange]);
+
+  // The same for a fresh key: while the only copy is on screen the caller
+  // must keep the drawer mounted and guard the page.
+  const hasFreshKey = Boolean(freshKey);
+  useEffect(() => {
+    onFreshKeyChange?.(hasFreshKey);
+    return () => onFreshKeyChange?.(false);
+  }, [hasFreshKey, onFreshKeyChange]);
 
   const copy = async (text: string, which: 'env' | 'key') => {
     try {

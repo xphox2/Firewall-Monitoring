@@ -29,6 +29,7 @@ func TestAdvisoryLockKeysDistinct(t *testing.T) {
 		"normalizeBackfillLockKey": normalizeBackfillLockKey,
 		"archiveLockKey":           archiveLockKey,
 		"archiveRestoreLockKey":    archiveRestoreLockKey,
+		"alertPolicyLockKey":       alertPolicyLockKey,
 	}
 	seen := make(map[int64]string, len(keys))
 	for name, k := range keys {

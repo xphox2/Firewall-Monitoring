@@ -30,7 +30,7 @@ export interface FlowChip {
 
 export interface FlowEntityLookups {
   sites?: Array<{ id: number; name: string }>;
-  devices?: Array<{ id: number; name: string }>;
+  devices?: Array<{ id: number; name: string; retired_at?: string | null }>;
   probes?: Array<{ id: number; name: string }>;
 }
 

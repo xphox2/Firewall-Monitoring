@@ -16,7 +16,6 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
-  Trash2,
   X,
 } from 'lucide-react';
 import { apiFetch, ApiError, type MeResponse } from '@/lib/api';
@@ -26,6 +25,7 @@ import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import type { ColumnDef } from '@tanstack/react-table';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { StepUpAuthDialog, type StepUpCredentials } from '@/components/ui/step-up-auth-dialog';
+import { ArchiveRestores } from '@/components/storage/archive-restores';
 import { useToast } from '@/components/ui/toast';
 import { Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/input';
@@ -35,9 +35,12 @@ import { ArchiveStreamTable } from '@/components/storage/archive-stream-table';
 import { ArchiveDetails } from '@/components/storage/archive-details';
 import { ArchiveTestResultView } from '@/components/storage/archive-test-result';
 import { FolderPicker } from '@/components/storage/folder-picker';
-import { LiveRelativeTime } from '@/components/storage/archive-details';
+import { LiveAge, LiveRelativeTime } from '@/components/storage/archive-details';
 import {
+  archiveBehindFact,
+  archiveIssueCounts,
   archiveStreamRows,
+  archiveTargetFact,
   formatUtc,
   type ArchiveParkedChunk,
   type ArchiveStatusResponse,
@@ -116,22 +119,6 @@ interface SyslogRetentionResponse {
   projected_syslog_bytes?: number;
   projected_forever?: boolean;
   severities: SyslogSeverityRow[];
-}
-
-interface ArchiveRestoreJob {
-  id: number;
-  stream: string;
-  // models.ArchiveRestoreJob wire names. The previous start_time/state/
-  // chunks_*/rows_restored keys rendered every row as "undefined".
-  from_day: string;
-  to_day: string;
-  status: string;
-  objects_total: number;
-  objects_done: number;
-  rows_loaded: number;
-  error?: string;
-  created_at: string;
-  expires_at?: string;
 }
 
 type StorageTab = 'retention' | 'archive-status' | 'archive-config';
@@ -305,7 +292,13 @@ export function StorageWorkspace() {
     queryFn: () => apiFetch<{ fields: RetentionField[] }>('/admin/api/settings/retention'),
   });
 
-  const { data: syslogRetention, isLoading: loadingSyslogRet } = useQuery({
+  const {
+    data: syslogRetention,
+    isLoading: loadingSyslogRet,
+    isError: syslogRetError,
+    error: syslogRetErrorDetail,
+    refetch: refetchSyslogRet,
+  } = useQuery({
     queryKey: ['settings-syslog-retention'],
     queryFn: () => apiFetch<SyslogRetentionResponse>('/admin/api/settings/syslog-retention'),
   });
@@ -320,13 +313,6 @@ export function StorageWorkspace() {
   } = useQuery({
     queryKey: ['archive-status'],
     queryFn: () => apiFetch<ArchiveStatusResponse>('/admin/api/archive/status'),
-    refetchInterval: activeTab === 'archive-status' ? 15_000 : false,
-  });
-
-  const { data: restoresData, refetch: refetchRestores } = useQuery({
-    queryKey: ['archive-restores'],
-    queryFn: () => apiFetch<{ restores?: ArchiveRestoreJob[] } | ArchiveRestoreJob[]>('/admin/api/archive/restores'),
-    enabled: activeTab === 'archive-status',
     refetchInterval: activeTab === 'archive-status' ? 15_000 : false,
   });
 
@@ -595,90 +581,6 @@ export function StorageWorkspace() {
   );
 
 
-  /*
-   * The archive restore jobs.
-   *
-   * The columns close over the step-up re-auth, so they live inside the
-   * component. The table used to be a raw `<table>` in a horizontal
-   * scroller, so a phone got a sideways scroll for six columns.
-   */
-  const dropRestore = (job: any) => {
-    setStepUpContext({
-      title: `Drop Staged Restore #${job.id}`,
-      description: 'Dropping a staged restore deletes its restored rows from staging.',
-      confirmLabel: 'Drop Restore',
-      danger: true,
-      action: async (creds: any) => {
-        await apiFetch(`/admin/api/archive/restores/${job.id}`, {
-          method: 'DELETE',
-          body: creds,
-        });
-        toast.success(`Dropped restore #${job.id}`);
-        refetchRestores();
-      },
-    });
-    setStepUpOpen(true);
-  };
-
-  const restoreJobColumns: ColumnDef<any, any>[] = useMemo(
-    () => [
-      {
-        accessorKey: 'id',
-        header: 'ID',
-        cell: ({ row }) => <span className="font-mono">#{row.original.id}</span>,
-      },
-      {
-        accessorKey: 'stream',
-        header: 'Stream',
-        cell: ({ row }) => <span className="font-medium capitalize">{row.original.stream}</span>,
-      },
-      {
-        id: 'window',
-        header: 'Window',
-        cell: ({ row }) => (
-          <span className="font-mono text-text-dim">
-            {row.original.from_day} → {row.original.to_day}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'status',
-        header: 'State',
-        cell: ({ row }) => (
-          <span className="font-mono uppercase" title={row.original.error || undefined}>
-            {row.original.status}
-          </span>
-        ),
-      },
-      {
-        id: 'progress',
-        header: 'Progress',
-        cell: ({ row }) => (
-          <span className="font-mono">
-            {row.original.objects_done}/{row.original.objects_total} objects (
-            {formatNumber(row.original.rows_loaded)} rows)
-          </span>
-        ),
-      },
-      {
-        id: 'actions',
-        header: '',
-        cell: ({ row }) => (
-          <button
-            type="button"
-            onClick={() => dropRestore(row.original)}
-            className="inline-flex items-center gap-1 rounded border border-sig-crit/40 bg-sig-crit/10 px-2 py-1 text-[11px] text-sig-crit-text hover:bg-sig-crit/20"
-          >
-            <Trash2 className="h-3 w-3" />
-            Drop
-          </button>
-        ),
-      },
-    ],
-    [],
-  );
-
-
   const handleSaveRetention = async () => {
     if (dirtyRetentionKeys.length === 0) return;
     setSavingRetention(true);
@@ -849,6 +751,11 @@ export function StorageWorkspace() {
    * verified-through, the backlog and the stored figures — joined with the
    * tables' backlog views for the progress, the rate and the ETA.
    */
+  // The banner's facts: how far behind, where to, and the issue counts.
+  const behindFact = archiveBehindFact(archiveStatus?.health);
+  const targetFact = archiveTargetFact(archiveStatus?.config);
+  const issueCounts = archiveIssueCounts(archiveStatus?.health);
+
   const streamRows = useMemo(
     () => archiveStreamRows(archiveStatus?.health, archiveStatus?.tables),
     [archiveStatus?.health, archiveStatus?.tables],
@@ -1066,10 +973,6 @@ export function StorageWorkspace() {
       fits,
     };
   }, [syslogRetention]);
-
-  const restoreList: ArchiveRestoreJob[] = Array.isArray(restoresData)
-    ? restoresData
-    : restoresData?.restores || [];
 
   return (
     <div className="space-y-5 pb-20">
@@ -1416,6 +1319,9 @@ export function StorageWorkspace() {
                 data={syslogRetention?.severities ?? []}
                 columns={syslogSeverityColumns}
                 getRowId={(row) => String(row.severity)}
+                isError={syslogRetError}
+                error={syslogRetErrorDetail}
+                onRetry={() => void refetchSyslogRet()}
                 renderMobileCard={(sev) => (
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2">
@@ -1449,6 +1355,59 @@ export function StorageWorkspace() {
                 )}
               />
             )}
+
+            {/*
+              What the figures are based on, and what the two free-standing
+              fields mean. A summary window shorter than a severity's raw
+              window deletes the summaries as they are written — the page
+              has to say so, since nothing stops the value being saved.
+            */}
+            {syslogRetention ? (
+              <div className="space-y-1.5 border-t border-border px-4 py-3 text-[11px] text-text-faint">
+                {!syslogRetention.stats_available ? (
+                  <p>
+                    Volume statistics are not yet collected for this table; the figures appear
+                    after the database next analyses it.
+                  </p>
+                ) : null}
+                {syslogRetention.rate_hours ? (
+                  <p>
+                    Ingest figures are measured as rows arrive, over the last{' '}
+                    {Math.max(1, Math.round(syslogRetention.rate_hours))} h
+                    {syslogRetention.disk_width_measured
+                      ? ''
+                      : '; the on-disk cost per row is not yet measured, so projections use the received size'}
+                    .
+                  </p>
+                ) : null}
+                {syslogRetention.volume_total_derived ? (
+                  <p>The volume size is derived, not measured directly.</p>
+                ) : null}
+                {syslogRetention.projected_forever ? (
+                  <p>
+                    Severities kept forever grow without bound and are not included in the
+                    projection.
+                  </p>
+                ) : null}
+                <p>
+                  <span className="font-medium text-text-dim">Default:</span> applies to every
+                  severity left blank. 0 keeps everything forever.
+                  {syslogRetention.default_set
+                    ? ''
+                    : ' With no default set, each severity falls back to the server’s configured retention — see Effective.'}
+                </p>
+                <p>
+                  <span className="font-medium text-text-dim">Summaries:</span> aggregated hourly
+                  and daily counts outlive the raw messages they came from, so the long-range
+                  Syslog view keeps working after the raw rows age out. Blank uses 365 days; 0
+                  keeps them forever.{' '}
+                  <span className="text-sig-warn-text">
+                    Setting this shorter than a severity’s window above deletes summaries as fast
+                    as they are written.
+                  </span>
+                </p>
+              </div>
+            ) : null}
           </section>
 
           <StickySaveBar
@@ -1533,6 +1492,11 @@ export function StorageWorkspace() {
                         Raw Archive Verdict:{' '}
                         {(archiveStatus?.health?.verdict || 'unknown').replace('_', ' ')}
                       </h2>
+                      {issueCounts ? (
+                        <span className="rounded bg-bg-panel px-2 py-0.5 font-mono text-[11px] text-text-dim">
+                          {issueCounts}
+                        </span>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => refetchArchiveStatus()}
@@ -1554,25 +1518,23 @@ export function StorageWorkspace() {
                       </div>
                       <div>
                         <span className="text-text-mute">Behind: </span>
-                        <span className="font-mono text-text">
-                          {(archiveStatus?.health?.backlog_chunks ?? 0) > 0
-                            ? `${archiveStatus?.health?.backlog_chunks} chunks to catch up`
-                            : archiveStatus?.health?.verified_through
-                              ? `Up to date through ${archiveStatus.health.verified_through
-                                  .slice(0, 16)
-                                  .replace('T', ' ')} UTC`
-                              : 'nothing verified yet'}
-                        </span>
+                        <span className="font-mono text-text">{behindFact.text}</span>
+                        {behindFact.detail ? (
+                          <span className="font-mono text-text-faint"> · {behindFact.detail}</span>
+                        ) : null}
                       </div>
                       <div>
                         <span className="text-text-mute">Target: </span>
-                        <code className="font-mono text-text">
-                          {archiveStatus?.config?.target === 'local'
-                            ? archiveStatus?.config?.local_dir || 'local'
-                            : archiveStatus?.config?.bucket || 'none'}
-                        </code>
+                        <code className="font-mono text-text">{targetFact.text}</code>
+                        {targetFact.detail ? (
+                          <span className="font-mono text-text-faint"> · {targetFact.detail}</span>
+                        ) : null}
                       </div>
                     </div>
+                    <p className="mt-2 text-[11px] text-text-faint">
+                      Updated <LiveAge since={archiveStatus?.generated_at} /> ago · refreshed every
+                      15 s while this page is open
+                    </p>
                   </div>
                 </div>
 
@@ -1620,62 +1582,15 @@ export function StorageWorkspace() {
           {/* The details: current activity, retries, months, the stage failures. */}
           {archiveStatus && <ArchiveDetails status={archiveStatus} />}
 
-          {/* Staging Restores Card */}
-          <section className="rounded-lg border border-border bg-bg-card overflow-hidden">
-            <div className="border-b border-border bg-bg-panel/50 px-4 py-3 flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-sm font-bold text-text">
-                  Restores to Staging Database
-                </h3>
-                <p className="text-xs text-text-faint mt-0.5">
-                  Download archived chunks back into staging tables for historical forensics.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => refetchRestores()}
-                className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1 text-xs text-text-dim hover:text-text"
-              >
-                <RefreshCw className="h-3 w-3" />
-                Refresh
-              </button>
-            </div>
-            {restoreList.length === 0 ? (
-              <div className="p-6 text-center text-xs text-text-faint">
-                No active or staged archive restore jobs.
-              </div>
-            ) : (
-              <ResponsiveDataView
-                data={restoreList}
-                columns={restoreJobColumns}
-                getRowId={(row) => String(row.id)}
-                renderMobileCard={(job) => (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium capitalize text-text">{job.stream}</span>
-                      <span className="font-mono text-[11px] text-text-dim">#{job.id}</span>
-                    </div>
-                    <div className="font-mono text-[11px] text-text-dim">
-                      {job.from_day} → {job.to_day}
-                    </div>
-                    <div className="font-mono text-[11px] uppercase text-text">{job.status}</div>
-                    <div className="font-mono text-[11px] text-text">
-                      {job.objects_done}/{job.objects_total} objects (
-                      {formatNumber(job.rows_loaded)} rows)
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => dropRestore(job)}
-                      className="inline-flex items-center gap-1 rounded border border-sig-crit/40 bg-sig-crit/10 px-2 py-1 text-[11px] text-sig-crit-text hover:bg-sig-crit/20"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      Drop
-                    </button>
-                  </div>
-                )}
-              />
-            )}
-          </section>
+          {/*
+            Restores to staging: the list, and the start, cancel, resume and
+            drop of a restore. Every restore route is admin-only.
+          */}
+          <ArchiveRestores
+            isAdmin={me?.role === 'admin'}
+            adminTitle={me ? 'Admin role required' : 'Checking your role…'}
+            totpEnabled={me?.totp_enabled}
+          />
         </div>
       )}
 
@@ -1692,6 +1607,33 @@ export function StorageWorkspace() {
               <p className="text-xs text-text-faint mt-0.5">
                 Configure S3/Backblaze B2 object storage or a local/NFS directory. Test connection runs a full non-destructive preflight.
               </p>
+              {/* The archive's verdict, with the way to its details. */}
+              {archiveStatus?.health?.verdict ? (
+                <p className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-text-dim">
+                  <span
+                    className={cn(
+                      'rounded px-1.5 py-0.5 font-semibold uppercase',
+                      archiveStatus.health.verdict === 'healthy' && 'bg-sig-ok/15 text-sig-ok-text',
+                      archiveStatus.health.verdict === 'warning' &&
+                        'bg-sig-warn/15 text-sig-warn-text',
+                      archiveStatus.health.verdict === 'error' && 'bg-sig-crit/15 text-sig-crit-text',
+                      (archiveStatus.health.verdict === 'disabled' ||
+                        archiveStatus.health.verdict === 'not_configured') &&
+                        'bg-bg-panel text-text-faint',
+                    )}
+                  >
+                    {archiveStatus.health.verdict.replace('_', ' ')}
+                  </span>
+                  <span>{archiveStatus.health.summary}</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('archive-status')}
+                    className="rounded border border-border bg-bg-panel px-2 py-0.5 text-[11px] text-text-dim hover:text-text"
+                  >
+                    View status
+                  </button>
+                </p>
+              ) : null}
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -1887,22 +1829,59 @@ export function StorageWorkspace() {
                                 <code className="font-mono text-[10px] text-text-mute">
                                   {f.key}
                                 </code>
-                                {f.source === 'ui' && (
+                                {/*
+                                  Where the value in effect comes from: set
+                                  on this page, the environment, or the
+                                  built-in default.
+                                */}
+                                <span
+                                  className={cn(
+                                    'rounded px-1.5 py-0.5 font-mono text-[10px]',
+                                    archReverts[f.key]
+                                      ? 'bg-sig-warn/20 text-sig-warn-text'
+                                      : f.source === 'ui'
+                                        ? 'bg-accent/15 text-accent-text'
+                                        : f.source === 'env'
+                                          ? 'bg-sig-ok/15 text-sig-ok-text'
+                                          : 'bg-bg-panel text-text-mute',
+                                  )}
+                                >
+                                  {archReverts[f.key]
+                                    ? 'reverts on save'
+                                    : f.source === 'ui'
+                                      ? 'set here'
+                                      : f.source === 'env'
+                                        ? 'environment'
+                                        : 'default'}
+                                </span>
+                                {f.source === 'ui' && !locked && (
                                   <button
                                     type="button"
                                     onClick={() => toggleArchiveRevert(f.key)}
-                                    className={cn(
-                                      'rounded px-1.5 py-0.2 font-mono text-[10px]',
-                                      archReverts[f.key]
-                                        ? 'bg-sig-warn/20 text-sig-warn-text'
-                                        : 'bg-accent/15 text-accent-text',
-                                    )}
+                                    aria-pressed={Boolean(archReverts[f.key])}
+                                    className="rounded border border-border bg-bg-panel px-1.5 py-0.5 text-[10px] text-text-dim hover:text-text"
                                   >
-                                    {archReverts[f.key] ? 'Will Revert' : 'Custom (Revert)'}
+                                    {archReverts[f.key]
+                                      ? 'Keep the value set here'
+                                      : f.kind === 'secret'
+                                        ? "Clear (use the environment's)"
+                                        : 'Revert to env default'}
                                   </button>
                                 )}
                               </div>
                             </div>
+                            {f.source === 'ui' && !locked ? (
+                              <div className="text-right text-[10px] text-text-faint">
+                                environment / default:{' '}
+                                <span className="font-mono">
+                                  {f.kind === 'secret'
+                                    ? "the environment's key, if it sets one"
+                                    : (f.env_value ?? '') === ''
+                                      ? 'blank'
+                                      : f.env_value}
+                                </span>
+                              </div>
+                            ) : null}
 
                             {f.kind === 'bool' ? (
                               <label className="inline-flex items-center gap-2 text-xs text-text-dim cursor-pointer pt-0.5">
@@ -1929,6 +1908,20 @@ export function StorageWorkspace() {
                                 <option value="local">
                                   local — Local Partition or Mounted Network Share
                                 </option>
+                              </Select>
+                            ) : f.key === 'ARCHIVE_SEAL_REVERIFY' ? (
+                              <Select
+                                className="px-2.5 py-1.5"
+                                id={`arch-${f.key}`}
+                                value={val}
+                                onChange={(e) => editArchiveField(f.key, e.target.value)}
+                              >
+                                {/* A stored value the list does not hold stays selectable. */}
+                                {val !== 'head' && val !== 'full' ? (
+                                  <option value={val}>{val || '(not set)'}</option>
+                                ) : null}
+                                <option value="head">head — check size and ETag</option>
+                                <option value="full">full — read every object back</option>
                               </Select>
                             ) : f.key === 'ARCHIVE_OBJECT_LOCK_MODE' ? (
                               <Select  className="px-2.5 py-1.5"

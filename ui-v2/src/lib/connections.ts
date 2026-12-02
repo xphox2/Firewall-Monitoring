@@ -39,6 +39,16 @@ export interface ConnectionListRow {
   connection_type?: string;
   status?: string;
   notes?: string;
+  /** Created and removed by connection detection, not by an operator. */
+  auto_detected?: boolean;
+  /** How detection found the link ("ip_match", "provisioned", "lldp_neighbor", …). */
+  match_method?: string;
+  /** Comma-separated tunnel (or, for a direct link, interface) names. */
+  tunnel_names?: string;
+  source_if_name?: string;
+  dest_if_name?: string;
+  /** Comma-separated VLAN ids seen on an L2-inferred link. */
+  vlan_ids?: string;
 }
 
 /**
@@ -253,6 +263,13 @@ export interface TunnelPathGroup {
   traffic: TunnelTraffic;
   /** Each end's remote address, source first. */
   remoteIps: string[];
+  /**
+   * The name each end's tunnel chart is asked for: the two ends of an
+   * unprovisioned tunnel name it differently. '' when that end reported
+   * nothing.
+   */
+  sourceChartGroup: string;
+  destChartGroup: string;
 }
 
 interface RowGroup {
@@ -293,6 +310,13 @@ function pathRows(rows: TunnelRowLike[]): TunnelRowLike[] {
   const withSelectors = rows.filter((row) => row.local_subnet || row.remote_subnet);
   const named = withSelectors.filter((row) => row.tunnel_type !== 'ipsec-dialup');
   return named.length ? named : withSelectors;
+}
+
+/** The group name the chart endpoint knows one end's rows by. */
+function chartGroupOf(rows: TunnelRowLike[]): string {
+  const row = rows[0];
+  if (!row) return '';
+  return row.tunnel_group?.trim() || row.phase1_name?.trim() || row.tunnel_name?.trim() || '';
 }
 
 /** Each row's local side is the other's remote side. */
@@ -548,6 +572,461 @@ export function buildTunnelPathModel(detail: TunnelPathInput | null | undefined)
       })),
       traffic: groupTraffic(sourceSeen, destSeen, ends, drafts.length),
       remoteIps,
+      sourceChartGroup: chartGroupOf(sourceSeen),
+      destChartGroup: chartGroupOf(destSeen),
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// How a connection was discovered
+// ---------------------------------------------------------------------------
+
+/** The methods that pair two devices WITHOUT a direct address match. */
+const INDIRECT_METHODS = new Set(['tunnel_indirect', 'wan_inferred', 'name_match', 'overlay_name']);
+
+/** The Discovery column of the connections list. */
+export type DiscoveryKind = 'manual' | 'direct' | 'indirect';
+
+/**
+ * Manual, Direct or Indirect - the legacy list's Discovery column.
+ *
+ * A link an operator declared is Manual whatever its stored method says (the
+ * column default is "ip_match", which would read "Direct" for a link nobody
+ * detected).
+ */
+export function discoveryKind(
+  row: Pick<ConnectionListRow, 'auto_detected' | 'match_method'>,
+): DiscoveryKind {
+  if (!row.auto_detected) return 'manual';
+  return INDIRECT_METHODS.has(String(row.match_method ?? '')) ? 'indirect' : 'direct';
+}
+
+export const DISCOVERY_LABEL: Record<DiscoveryKind, string> = {
+  manual: 'Manual',
+  direct: 'Direct',
+  indirect: 'Indirect',
+};
+
+const METHOD_LABELS: Record<string, string> = {
+  ip_match: 'Direct',
+  interface_ip: 'Direct',
+  bidirectional: 'Direct',
+  provisioned: 'Provisioned',
+  tunnel_overlay: 'Tunnel subnet',
+  tunnel_indirect: 'Indirect',
+  wan_inferred: 'Indirect',
+  name_match: 'Indirect',
+  overlay_name: 'Indirect',
+  lldp_neighbor: 'LLDP confirmed',
+  fdb_match: 'MAC-table matched',
+  arp_match: 'ARP inferred',
+};
+
+/** The three methods that infer a port-to-port link from L2 evidence. */
+const L2_METHODS = new Set(['lldp_neighbor', 'fdb_match', 'arp_match']);
+
+/**
+ * The discovery-method badge of the detail header: HOW the link was found.
+ * An unknown method is shown as the server sent it rather than hidden; a
+ * manual link has no method to show.
+ */
+export function discoveryMethodLabel(
+  row: Pick<ConnectionListRow, 'auto_detected' | 'match_method'> | null | undefined,
+): string {
+  if (!row) return '';
+  if (row.auto_detected === false) return 'Manual';
+  const method = String(row.match_method ?? '').trim();
+  if (!method) return '';
+  return METHOD_LABELS[method] ?? method;
+}
+
+/** Whether a link was inferred from ARP alone - the map draws it dashed. */
+export function isArpInferred(row: Pick<ConnectionListRow, 'match_method'>): boolean {
+  return row.match_method === 'arp_match';
+}
+
+/** The line under the bridge graphic of a port-to-port (L2-inferred) link. */
+export interface BridgeSubtitle {
+  /** Device-qualified ports, or null when neither end's port is known. */
+  ports: { source: string; dest: string } | null;
+  /** "LLDP confirmed" / "MAC-table matched" / "ARP inferred", or ''. */
+  method: string;
+  /** The VLAN ids seen on the link, as the server lists them. */
+  vlans: string;
+  /** The evidence that produced the link has stopped arriving. */
+  stale: boolean;
+}
+
+/**
+ * What to say under the bridge, or null when there is nothing to say (a VPN
+ * link has no ports and no L2 method).
+ *
+ * The ports are qualified with their device so ownership is unambiguous
+ * ("fw-a:dmz ↔ fw-b:port3", never a bare "dmz"); an end whose port is
+ * unknown (one-sided evidence) reads "?".
+ */
+export function bridgeSubtitle(
+  conn:
+    | (Pick<ConnectionListRow, 'source_if_name' | 'dest_if_name' | 'match_method' | 'vlan_ids' | 'status'>)
+    | null
+    | undefined,
+): BridgeSubtitle | null {
+  if (!conn) return null;
+  const method = L2_METHODS.has(String(conn.match_method ?? ''))
+    ? METHOD_LABELS[String(conn.match_method)]
+    : '';
+  const hasPorts = Boolean(conn.source_if_name || conn.dest_if_name);
+  if (!hasPorts && !method) return null;
+  return {
+    ports: hasPorts
+      ? { source: conn.source_if_name || '?', dest: conn.dest_if_name || '?' }
+      : null,
+    method,
+    vlans: String(conn.vlan_ids ?? '').trim(),
+    stale: String(conn.status ?? '').trim().toLowerCase() === 'stale',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The detail drawer's tabs
+// ---------------------------------------------------------------------------
+
+export type ConnectionDetailTab =
+  | 'overview'
+  | 'families'
+  | 'source'
+  | 'dest'
+  | 'interfaces'
+  | 'overlay'
+  | 'evidence'
+  | 'traffic'
+  | 'events';
+
+/**
+ * The tabs a connection of one family has.
+ *
+ * The four families keep their telemetry in different places (the server's
+ * connectionFamily), so a fixed tab strip showed a direct link two tunnel
+ * tabs that can only ever be empty:
+ *
+ *   tunnel  - the paired path table, then each end's own rows;
+ *   overlay - the overlay interfaces, then the carrier tunnel on each end;
+ *   direct  - the member interfaces and the L2 evidence, no tunnels at all;
+ *   offnet  - the peers: only the source device reports, so no pairing.
+ *
+ * Until the detail has loaded the family is unknown and only the tabs every
+ * family has are offered.
+ */
+export function connectionDetailTabs(
+  family: string | null | undefined,
+): Array<{ id: ConnectionDetailTab; label: string }> {
+  const tail: Array<{ id: ConnectionDetailTab; label: string }> = [
+    { id: 'traffic', label: 'Traffic & Flows' },
+    { id: 'events', label: 'Events' },
+  ];
+  const head: Array<{ id: ConnectionDetailTab; label: string }> = [
+    { id: 'overview', label: 'Overview' },
+  ];
+  switch (family) {
+    case 'direct':
+      return [
+        ...head,
+        { id: 'interfaces', label: 'Interfaces' },
+        { id: 'evidence', label: 'Link Evidence' },
+        ...tail,
+      ];
+    case 'overlay':
+      return [
+        ...head,
+        { id: 'overlay', label: 'Overlay' },
+        { id: 'source', label: 'Source carrier' },
+        { id: 'dest', label: 'Dest carrier' },
+        ...tail,
+      ];
+    case 'offnet':
+      return [...head, { id: 'source', label: 'Peers' }, ...tail];
+    case 'tunnel':
+      return [
+        ...head,
+        { id: 'families', label: 'Tunnels' },
+        { id: 'source', label: 'Source Tunnels' },
+        { id: 'dest', label: 'Dest Tunnels' },
+        { id: 'evidence', label: 'Phase-2 Evidence' },
+        ...tail,
+      ];
+    default:
+      return [...head, ...tail];
+  }
+}
+
+/** The tab a tab id falls back to when the family does not have it. */
+export function resolveDetailTab(
+  wanted: ConnectionDetailTab,
+  family: string | null | undefined,
+): ConnectionDetailTab {
+  return connectionDetailTabs(family).some((tab) => tab.id === wanted) ? wanted : 'overview';
+}
+
+// ---------------------------------------------------------------------------
+// One end's tunnels, grouped by logical tunnel
+// ---------------------------------------------------------------------------
+
+/** One logical tunnel as ONE device reports it. */
+export interface SideTunnelGroup<T extends TunnelRowLike = TunnelRowLike> {
+  key: string;
+  label: string;
+  rows: T[];
+  claim: TunnelClaim;
+  /** The first row that carries a remote address (a config row carries none). */
+  remoteIp: string;
+  /** The most recent time any member was seen up, or ''. */
+  lastUpAt: string;
+  /** The group the tunnel chart endpoint is asked for. */
+  chartGroup: string;
+}
+
+/**
+ * Group one end's rows by logical tunnel, in the order the server sent them.
+ *
+ * A flat list shows one tunnel as several unrelated-looking rows (a config
+ * row, a state row, one row per selector or per connected peer).
+ */
+export function groupSideTunnels<T extends TunnelRowLike & { last_up_at?: string | null }>(
+  rows: T[] | null | undefined,
+): Array<SideTunnelGroup<T>> {
+  const groups = new Map<string, SideTunnelGroup<T>>();
+  for (const row of rows ?? []) {
+    const key = tunnelLogicalKey(row);
+    if (!key) continue;
+    let group = groups.get(key);
+    if (!group) {
+      const label =
+        row.tunnel_group?.trim() || row.phase1_name?.trim() || row.tunnel_name?.trim() || key;
+      group = { key, label, rows: [], claim: '', remoteIp: '', lastUpAt: '', chartGroup: label };
+      groups.set(key, group);
+    }
+    group.rows.push(row);
+    if (!group.remoteIp && row.remote_ip) group.remoteIp = row.remote_ip;
+    const lastUp = row.last_up_at ?? '';
+    if (lastUp && lastUp > group.lastUpAt) group.lastUpAt = lastUp;
+  }
+  const out = [...groups.values()];
+  for (const group of out) group.claim = tunnelGroupClaim(group.rows);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// A direct link's interfaces, paired into segments
+// ---------------------------------------------------------------------------
+
+/** The part of an interface row the pairing reads. */
+export interface SegmentInterface {
+  device_id?: number;
+  if_name?: string;
+  subnet?: string;
+  kind?: string;
+  vlan_id?: number;
+  parent?: string;
+}
+
+/** Strip the separators vendors disagree on ("port 1" / "port-1" / "port1"). */
+export function normalizeIfName(name: string | null | undefined): string {
+  let out = '';
+  for (const ch of String(name ?? '').toLowerCase().trim()) {
+    if (ch === ' ' || ch === '.' || ch === '_' || ch === '-') continue;
+    out += ch;
+  }
+  return out;
+}
+
+export interface InterfaceSegment<T extends SegmentInterface> {
+  /** What the segment is: a bridge, a VLAN, a network, or just a name. */
+  label: string;
+  /** "bridge" / "vlan" / "network" / "parent interface" / "interface". */
+  kind: string;
+  source: T[];
+  dest: T[];
+}
+
+export interface InterfacePairing<T extends SegmentInterface> {
+  /**
+   * The link is port-to-port: the server resolved exactly its two endpoint
+   * interfaces, so nothing is paired by heuristic.
+   */
+  portLevel: boolean;
+  /** Segments present on BOTH devices. */
+  segments: Array<InterfaceSegment<T>>;
+  /** Interfaces that could not be paired with the other end. */
+  leftover: { source: T[]; dest: T[] };
+  /** The distinct IP networks of a port-level link (more than one = L3 mismatch). */
+  subnets: string[];
+}
+
+function segmentIdentity(members: SegmentInterface[]): { label: string; kind: string } {
+  const bridge = members.find((m) => m.kind === 'bridge' || m.kind === 'propVirtual');
+  const vlans = [...new Set(members.filter((m) => (m.vlan_id ?? 0) > 0).map((m) => m.vlan_id))];
+  if (bridge) {
+    return {
+      label: bridge.if_name || 'bridge',
+      kind: vlans.length === 1 ? `VLAN ${vlans[0]}` : 'bridge',
+    };
+  }
+  if (vlans.length === 1) return { label: `VLAN ${vlans[0]}`, kind: 'vlan' };
+  const subnet = members.find((m) => m.subnet)?.subnet;
+  if (subnet) return { label: subnet, kind: 'network' };
+  const parent = members.find((m) => m.parent)?.parent;
+  if (parent) return { label: parent, kind: 'parent interface' };
+  return { label: members[0]?.if_name || 'segment', kind: 'interface' };
+}
+
+/**
+ * Pair a direct link's interfaces into the segments the two devices share.
+ *
+ * A port-level (L2-inferred) link is the easy case: the server already
+ * resolved its two endpoint interfaces, and they may truthfully sit in
+ * different subnets - which is worth a warning, not a re-pairing.
+ *
+ * Otherwise the interfaces are merged (union-find) when they are the same
+ * logical segment: the same normalised name, a sub-interface with its parent
+ * (only when the parent itself is listed - two VLANs on one trunk are not one
+ * segment), the same VLAN id, or the same IP network. A segment present on
+ * both devices is a pair; the rest is "could not be paired".
+ */
+export function pairLinkInterfaces<T extends SegmentInterface>(
+  interfaces: T[] | null | undefined,
+  conn: { source_device_id?: number; dest_device_id?: number; source_if_name?: string; dest_if_name?: string },
+): InterfacePairing<T> {
+  const list = interfaces ?? [];
+  const onSource = (row: T) => row.device_id === conn.source_device_id;
+  const onDest = (row: T) => row.device_id === conn.dest_device_id;
+
+  if (conn.source_if_name || conn.dest_if_name) {
+    return {
+      portLevel: true,
+      segments: [],
+      leftover: { source: list.filter(onSource), dest: list.filter(onDest) },
+      subnets: [...new Set(list.map((row) => row.subnet).filter((s): s is string => Boolean(s)))],
+    };
+  }
+
+  const root = list.map((_, index) => index);
+  const find = (x: number): number => {
+    let at = x;
+    while (root[at] !== at) {
+      root[at] = root[root[at]];
+      at = root[at];
+    }
+    return at;
+  };
+  const union = (a: number, b: number) => {
+    root[find(a)] = find(b);
+  };
+
+  const byName = new Map<string, number>();
+  list.forEach((row, index) => {
+    const name = normalizeIfName(row.if_name);
+    if (name && !byName.has(name)) byName.set(name, index);
+  });
+  const byVlan = new Map<number, number>();
+  const bySubnet = new Map<string, number>();
+  list.forEach((row, index) => {
+    const name = normalizeIfName(row.if_name);
+    const sameName = name ? byName.get(name) : undefined;
+    if (sameName !== undefined) union(index, sameName);
+    if (row.parent) {
+      const parent = byName.get(normalizeIfName(row.parent));
+      if (parent !== undefined) union(index, parent);
+    }
+    const vlan = row.vlan_id ?? 0;
+    if (vlan > 0) {
+      const seen = byVlan.get(vlan);
+      if (seen !== undefined) union(index, seen);
+      else byVlan.set(vlan, index);
+    }
+    if (row.subnet) {
+      const seen = bySubnet.get(row.subnet);
+      if (seen !== undefined) union(index, seen);
+      else bySubnet.set(row.subnet, index);
+    }
+  });
+
+  const groups = new Map<number, T[]>();
+  list.forEach((row, index) => {
+    const key = find(index);
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  });
+
+  const segments: Array<InterfaceSegment<T>> = [];
+  const leftover: { source: T[]; dest: T[] } = { source: [], dest: [] };
+  for (const members of groups.values()) {
+    const source = members.filter(onSource);
+    const dest = members.filter(onDest);
+    if (source.length > 0 && dest.length > 0) {
+      segments.push({ ...segmentIdentity(members), source, dest });
+    } else {
+      leftover.source.push(...source);
+      leftover.dest.push(...dest);
+    }
+  }
+  return { portLevel: false, segments, leftover, subnets: [] };
+}
+
+// ---------------------------------------------------------------------------
+// The traffic chart's two readings
+// ---------------------------------------------------------------------------
+
+/** Rate (bits per second) or transfer (bytes moved in each bucket). */
+export type TrafficChartMode = 'rate' | 'transfer';
+
+/** The headline byte figures of a connection, and what they are. */
+export interface HeadlineBytes {
+  inBytes: number;
+  outBytes: number;
+  /** "In (24h)" for a windowed figure, "Cumulative in" for a lifetime one. */
+  inLabel: string;
+  outLabel: string;
+  /** What the figure is, for the tile's title. */
+  note: string;
+}
+
+/**
+ * The two byte tiles at the top of a connection.
+ *
+ * For a TUNNEL they are the reset-safe window totals of the source side: the
+ * lifetime counters of the two ends reset at different moments (an OPNsense
+ * child SA restarts its counter on every rekey), so their sum goes backwards
+ * while traffic is still flowing. Every other family has no window figure and
+ * keeps the lifetime counters, labelled as such.
+ */
+export function headlineBytes(detail: {
+  family?: string;
+  window_hours?: number;
+  source_window?: TunnelWindowTotal | null;
+  dest_window?: TunnelWindowTotal | null;
+  total_bytes_in?: number;
+  total_bytes_out?: number;
+}): HeadlineBytes {
+  const hours = detail.window_hours ?? 0;
+  if (detail.family === 'tunnel' && hours > 0 && detail.source_window) {
+    const peer = detail.dest_window;
+    return {
+      inBytes: detail.source_window.in_bytes ?? 0,
+      outBytes: detail.source_window.out_bytes ?? 0,
+      inLabel: `In (${hours}h)`,
+      outLabel: `Out (${hours}h)`,
+      note: peer
+        ? `As the source device counted it over the last ${hours}h. The destination counted ${peer.in_bytes ?? 0} bytes in and ${peer.out_bytes ?? 0} out; the two ends count differently and are not expected to agree.`
+        : `As the source device counted it over the last ${hours}h.`,
+    };
+  }
+  return {
+    inBytes: detail.total_bytes_in ?? 0,
+    outBytes: detail.total_bytes_out ?? 0,
+    inLabel: 'Cumulative in',
+    outLabel: 'Cumulative out',
+    note: 'The latest lifetime counters. They restart when a device or a tunnel does.',
+  };
 }

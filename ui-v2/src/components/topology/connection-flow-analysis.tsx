@@ -57,6 +57,8 @@ export function ConnectionFlowAnalysis({
     // drawer opens before the detail answers, and a connection without sFlow
     // would be asked for an analysis that is then hidden.
     enabled: hasFlowData === true,
+    // Re-read with the rest of the open detail (30 s, paused while hidden).
+    refetchInterval: 30_000,
   });
 
   const stats = useMemo<ConnectionFlowStats>(

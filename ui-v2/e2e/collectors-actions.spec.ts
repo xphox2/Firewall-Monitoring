@@ -475,3 +475,178 @@ test('a viewer is offered no probe mutation the server would refuse', async ({ p
     'Admin role required',
   );
 });
+
+// A key issued by the drawer's OWN button lives only in the drawer.
+//
+// The page cannot see it in the probe it handed to the drawer, so the drawer
+// reports it: without that the Sites tab stayed clickable, the switch
+// unmounted the drawer and the only copy of the key went with it.
+test('a key issued inside the deploy drawer keeps the tab switch refused until Done', async ({
+  page,
+}) => {
+  await installApiMocks(
+    page,
+    probeMocks([
+      {
+        match: (url: URL) => url.pathname === '/admin/api/probes/5/regenerate-key',
+        method: 'POST',
+        body: { registration_key: 'the-new-registration-key' },
+      },
+    ]),
+  );
+
+  await page.goto('/admin/v2/collectors');
+  // The drawer is a modal dialog: while it is open everything behind it is
+  // aria-hidden, so the tab is found only with `includeHidden`.
+  const sitesTab = page.getByRole('button', { name: 'Sites Hierarchy', includeHidden: true });
+  await expect(sitesTab).toBeEnabled();
+
+  await dataRow(page, 'edge-probe').getByRole('button', { name: 'Deploy Info' }).click();
+  await page.getByRole('button', { name: 'Regenerate Key' }).click();
+  await page.getByRole('button', { name: 'Regenerate key', exact: true }).click();
+  await expect(page.getByText('New registration key — this is the only copy')).toBeVisible();
+
+  // The key is on screen: leaving the tab is refused.
+  await expect(sitesTab).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(sitesTab).toBeEnabled();
+});
+
+// "The key is being issued — wait for it" is only true while it is.
+test('a failed key request clears the wait hint', async ({ page }) => {
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await installApiMocks(
+    page,
+    probeMocks([
+      {
+        match: (url: URL) => url.pathname === '/admin/api/probes/5/regenerate-key',
+        method: 'POST',
+        raw: async () => {
+          await gate;
+          return {
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: false, error: 'key store unavailable' }),
+          };
+        },
+      },
+    ]),
+  );
+
+  await page.goto('/admin/v2/collectors');
+  await dataRow(page, 'edge-probe').getByRole('button', { name: 'Deploy Info' }).click();
+  await page.getByRole('button', { name: 'Regenerate Key' }).click();
+  await page.getByRole('button', { name: 'Regenerate key', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Working…' })).toBeVisible();
+
+  // An attempt to leave while it runs is refused, with the hint.
+  //
+  // Escape and an outside click only reach the topmost layer, the pending
+  // confirmation, which ignores them: neither ever reaches the drawer. The
+  // drawer's own close button is what calls its close guard, but the modal
+  // confirmation covers it and makes it aria-hidden, so the click is
+  // dispatched on the button itself rather than at its screen position.
+  const closeDrawer = page.getByRole('button', { name: 'Close drawer', includeHidden: true });
+  const waitHint = page.getByText('The registration key is being issued — wait for it.');
+  await closeDrawer.dispatchEvent('click');
+  await expect(waitHint).toBeVisible();
+  await expect(page.getByTestId('slide-over-drawer')).toBeVisible();
+
+  release?.();
+  await expect(page.getByText('key store unavailable').first()).toBeVisible();
+
+  // The request failed: nothing is being issued any more, so the hint is gone
+  // and the drawer can be closed once the confirmation is dismissed.
+  await expect(waitHint).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Close drawer' }).click();
+  await expect(page.getByTestId('slide-over-drawer')).toHaveCount(0);
+});
+
+// The command queue: what was queued for a collector, and the cancel of a
+// command that is still live.
+test('the command queue lists the commands and cancels a live one after a confirmation', async ({
+  page,
+}) => {
+  const cancelled: string[] = [];
+  await installApiMocks(
+    page,
+    probeMocks([
+      {
+        match: (url: URL) => url.pathname === '/admin/api/probes/5/commands',
+        method: 'GET',
+        body: [
+          {
+            id: 2,
+            command_id: 'cmd-live',
+            probe_id: 5,
+            device_id: 0,
+            type: 'noop',
+            status: 'pending',
+            attempts: 0,
+            created_at: '2026-10-04T07:00:00Z',
+            expires_at: '2026-10-04T07:10:00Z',
+          },
+          {
+            id: 1,
+            command_id: 'cmd-old',
+            probe_id: 5,
+            device_id: 0,
+            type: 'noop',
+            status: 'succeeded',
+            result: 'ok',
+            attempts: 1,
+            created_at: '2026-10-04T06:00:00Z',
+            expires_at: '2026-10-04T06:10:00Z',
+          },
+        ],
+      },
+      {
+        match: (url: URL) => url.pathname.startsWith('/admin/api/probes/5/commands/'),
+        method: 'DELETE',
+        onRequest: (request: Request) => {
+          cancelled.push(new URL(request.url()).pathname);
+          return { cancelled: true };
+        },
+      },
+    ]),
+  );
+
+  await page.goto('/admin/v2/collectors');
+  await dataRow(page, 'edge-probe').getByRole('button', { name: 'Queue' }).click();
+
+  const list = page.getByRole('list', { name: 'Queued commands' });
+  await expect(list.getByRole('listitem')).toHaveCount(2);
+  // Only the live command can be cancelled.
+  await expect(list.getByRole('button', { name: /^Cancel command/ })).toHaveCount(1);
+
+  await list.getByRole('button', { name: /^Cancel command/ }).click();
+  // Nothing is sent before the confirmation.
+  expect(cancelled).toEqual([]);
+  await page.getByRole('button', { name: 'Cancel command', exact: true }).click();
+  await expect.poll(() => cancelled).toEqual(['/admin/api/probes/5/commands/cmd-live']);
+});
+
+// A failed sites request is an error with a retry, not "No sites configured."
+test('a failed sites load is shown as an error, not as an empty list', async ({ page }) => {
+  await installApiMocks(page, [
+    {
+      match: (url: URL) => url.pathname === '/admin/api/sites',
+      method: 'GET',
+      raw: {
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: false, error: 'database unavailable' }),
+      },
+    },
+  ]);
+
+  await page.goto('/admin/v2/collectors?tab=sites');
+  await expect(page.getByText('Could not load this data')).toBeVisible();
+  await expect(page.getByText('database unavailable')).toBeVisible();
+  await expect(page.getByText('No sites configured.')).toHaveCount(0);
+});

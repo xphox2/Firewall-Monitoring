@@ -7,16 +7,19 @@ import cytoscape, {
   type StylesheetJson,
 } from 'cytoscape';
 import fcose from 'cytoscape-fcose';
-import { Maximize2, Minus, Plus, RotateCcw, Save } from 'lucide-react';
+import { Maximize2, Minus, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useTheme } from '@/lib/theme';
 import {
   MAP_TYPE_FILTERS,
+  OFFNET_CLOUD_ID,
   bundleEdges,
+  hideDownEdges,
+  isStaleLink,
   linkColour,
-  linkState,
   mapTypeFilterFor,
   normalizePositions,
+  type MapFocus,
   type MapPosition,
 } from '@/lib/topology';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -34,6 +37,9 @@ export interface MapNode {
   siteName?: string;
   status?: string;
   ip?: string;
+  /** Logical VPN tunnels up / in total, drawn under the name. */
+  vpnUp?: number;
+  vpnTotal?: number;
 }
 
 export interface MapEdge {
@@ -50,6 +56,8 @@ export interface MapEdge {
    * "ethernet", "offnet", …). The server's allowlist is the vocabulary.
    */
   type?: string;
+  /** Inferred from ARP alone - the lowest confidence, drawn dashed. */
+  inferred?: boolean;
 }
 
 export interface MapSite {
@@ -251,6 +259,54 @@ function placeNearNeighbours(node: NodeSingular): void {
   node.position({ x: 240 + Math.random() * 120, y: 180 + Math.random() * 120 });
 }
 
+/** The longest device name drawn in full under a node. */
+const NODE_NAME_MAX = 22;
+
+/**
+ * The text under a device node: the name, the address and the VPN health.
+ * An external node (a peer, the Internet cloud) keeps its bare label.
+ */
+export function nodeLabel(node: MapNode): string {
+  if (node.kind !== 'device') return node.label;
+  const name =
+    node.label.length > NODE_NAME_MAX ? `${node.label.slice(0, NODE_NAME_MAX - 1)}…` : node.label;
+  const lines = [name];
+  if (node.ip) lines.push(node.ip);
+  if ((node.vpnTotal ?? 0) > 0) lines.push(`VPN ${node.vpnUp ?? 0}/${node.vpnTotal}`);
+  return lines.join('\n');
+}
+
+/**
+ * Apply (or clear) the map focus: everything but the target, its links and
+ * its site is dimmed and the target is ringed.
+ *
+ * Returns the target, EMPTY when it is not on the map (yet): the caller
+ * retries after the next reconcile, so a deep link that arrives before the
+ * devices have loaded still lands. The viewport is not touched here - the
+ * caller fits ONCE per focus, never on a poll.
+ */
+export function applyMapFocus(cy: Core, focus: MapFocus | null) {
+  cy.elements().removeClass('dimmed').removeClass('focused');
+  if (!focus) return cy.collection();
+  let target = cy.collection();
+  if (focus.kind === 'device') {
+    target = cy.getElementById(`dev-${focus.id}`);
+  } else {
+    const unassigned = focus.id === 'unassigned';
+    target = cy.nodes().filter((node) => {
+      if (node.data('kind') !== 'device') return false;
+      const siteId = node.data('siteId');
+      return unassigned ? siteId == null || siteId === 0 : String(siteId ?? '') === focus.id;
+    });
+    if (!unassigned) target = target.union(cy.getElementById(`site-${focus.id}`));
+  }
+  if (target.empty()) return target;
+  const keep = target.union(target.connectedEdges()).union(target.nodes().parent());
+  cy.elements().not(keep).addClass('dimmed');
+  target.addClass('focused');
+  return target;
+}
+
 export interface SyncState {
   saved: Record<string, MapPosition>;
   session: Record<string, MapPosition>;
@@ -415,6 +471,8 @@ function mapStyle(colours: MapColours): StylesheetJson {
           'border-width': 'data(ringWidth)',
           'border-color': 'data(ring)',
           label: 'data(label)',
+          // The label is three short lines: name, address, VPN health.
+          'text-wrap': 'wrap',
           'text-valign': 'bottom',
           'text-margin-y': 4,
           'font-size': 9,
@@ -471,6 +529,12 @@ function mapStyle(colours: MapColours): StylesheetJson {
         },
       },
       {
+        // Line style as confidence: a link inferred from ARP alone, or one
+        // whose evidence has gone stale, is dashed.
+        selector: 'edge[kind="connection"][?dashed]',
+        style: { 'line-style': 'dashed' },
+      },
+      {
         selector: 'edge.bundle',
         style: {
           width: 3.5,
@@ -495,6 +559,19 @@ function mapStyle(colours: MapColours): StylesheetJson {
         style: { display: 'element', 'font-size': 7 },
       },
       {
+        // Focus: everything outside the target and its links steps back.
+        selector: '.dimmed',
+        style: { opacity: 0.18 },
+      },
+      {
+        selector: 'node.focused',
+        style: {
+          'overlay-color': colours.selected,
+          'overlay-opacity': 0.3,
+          'overlay-padding': 5,
+        },
+      },
+      {
         selector: 'node:selected',
         style: {
           // A halo, not a border override: the alert ring must stay visible
@@ -516,6 +593,9 @@ export function TopologyMap({
   severitySignature,
   onSelectDevice,
   onSelectConnection,
+  onSelectOffnet,
+  focus,
+  onClearFocus,
 }: {
   sites: MapSite[];
   nodes: MapNode[];
@@ -525,6 +605,11 @@ export function TopologyMap({
   severitySignature?: string;
   onSelectDevice?: (deviceId: number) => void;
   onSelectConnection?: (connectionId: number) => void;
+  /** The "N connected" line (or its cloud) of one device was clicked. */
+  onSelectOffnet?: (deviceId: number) => void;
+  /** The site or device the map is focused on (`?focus=`), if any. */
+  focus?: MapFocus | null;
+  onClearFocus?: () => void;
 }) {
   const { theme } = useTheme();
   // The graph's colours, resolved from the theme's CSS variables. They are
@@ -546,6 +631,8 @@ export function TopologyMap({
   // snap a node back before the operator has pressed Save.
   const sessionPositionsRef = useRef<Record<string, MapPosition>>({});
   const laidOutRef = useRef(false);
+  // The focus token the viewport was already fitted to.
+  const fittedFocusRef = useRef('');
   // Survives element reconciles so an expanded bundle stays open.
   const expandedRef = useRef<Set<string>>(new Set());
   const [showSites, setShowSites] = useState(true);
@@ -579,20 +666,20 @@ export function TopologyMap({
   }, []);
 
   /**
-   * Whether an edge survives the type filters and the "Hide DOWN" toggle.
+   * Whether an edge survives the type filters.
    *
    * An edge with a type no button covers is always drawn: a link that could
    * not be switched off would be a link the operator could never reason
-   * about.
+   * about. "Hide DOWN" is applied later, to the edges as drawn, because a
+   * bundle is judged by its aggregate (hideDownEdges).
    */
   const edgeIsVisible = useCallback(
     (edge: MapEdge) => {
       const filterId = mapTypeFilterFor(edge.type);
       if (filterId && hiddenTypes.has(filterId)) return false;
-      if (hideDown && linkState(edge.status) === 'down') return false;
       return true;
     },
-    [hiddenTypes, hideDown],
+    [hiddenTypes],
   );
 
   const elements = useMemo<ElementDefinition[]>(() => {
@@ -605,7 +692,7 @@ export function TopologyMap({
     const visibleEdges = kindVisible.filter(edgeIsVisible);
     // Collapse parallel tunnels AND parallel direct links between the same
     // device pair into one click-to-expand bundle, like the classic map.
-    const drawnEdges = bundleEdges(visibleEdges, groupTunnels);
+    const drawnEdges = hideDownEdges(bundleEdges(visibleEdges, groupTunnels), hideDown);
     const linked = new Set<string>();
     for (const edge of drawnEdges) {
       linked.add(edge.source);
@@ -631,8 +718,9 @@ export function TopologyMap({
       els.push({
         data: {
           id: `dev-${node.id}`,
-          label: node.label,
+          label: nodeLabel(node),
           kind: node.kind,
+          siteId: node.siteId ?? null,
           status: node.status,
           colour: linkColour(node.status, palette),
           ring: ring.colour,
@@ -655,7 +743,9 @@ export function TopologyMap({
           // traffic dots. Without it on the element the animation never ran.
           status: edge.status,
           type: edge.type,
-          colour: linkColour(edge.status, palette),
+          // Stale is amber, not grey: aging evidence is not "never known".
+          colour: isStaleLink(edge.status) ? colours.warn : linkColour(edge.status, palette),
+          dashed: edge.inferred || isStaleLink(edge.status) ? true : undefined,
           connectionId: edge.connectionId,
           bundleKey: edge.bundle ? edge.id : undefined,
           members: edge.members?.join(','),
@@ -664,19 +754,30 @@ export function TopologyMap({
       });
     }
     return els;
-  }, [sites, nodes, edges, showSites, linkFilter, groupTunnels, palette, edgeIsVisible]);
+  }, [
+    sites,
+    nodes,
+    edges,
+    showSites,
+    linkFilter,
+    groupTunnels,
+    palette,
+    colours.warn,
+    edgeIsVisible,
+    hideDown,
+  ]);
 
   const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   // The graph lives for the component's lifetime, so its event handlers read
   // current props through refs instead of being torn down on every change.
   const nodeByIdRef = useRef(nodeById);
-  const handlersRef = useRef({ onSelectDevice, onSelectConnection });
+  const handlersRef = useRef({ onSelectDevice, onSelectConnection, onSelectOffnet });
   useEffect(() => {
     nodeByIdRef.current = nodeById;
   }, [nodeById]);
   useEffect(() => {
-    handlersRef.current = { onSelectDevice, onSelectConnection };
-  }, [onSelectDevice, onSelectConnection]);
+    handlersRef.current = { onSelectDevice, onSelectConnection, onSelectOffnet };
+  }, [onSelectDevice, onSelectConnection, onSelectOffnet]);
 
   // Create the graph exactly once. Elements are reconciled by the next effect.
   useEffect(() => {
@@ -697,12 +798,24 @@ export function TopologyMap({
     // Collapsing hides the carrier, so the bundle itself can no longer be
     // hit-tested: collapse on background tap / Escape like the classic map.
     const collapseBundles = () => {
-      cy.edges('.bundle.expanded').forEach((bundle) => {
+      const open = cy.edges('.bundle.expanded');
+      open.forEach((bundle) => {
         bundle.removeClass('expanded');
         for (const id of bundleMemberIds(bundle)) cy.getElementById(id).removeClass('shown');
       });
       expandedRef.current.clear();
       if (container) container.style.cursor = 'default';
+      // The operator spread a bundle out to read it; closing it brings the
+      // whole map back into view, as the classic map does. Only when
+      // something really closed - a plain background tap must not move the
+      // viewport.
+      if (open.nonempty()) cy.fit(undefined, 40);
+    };
+
+    // The device an off-net line belongs to (its source node).
+    const offnetDeviceId = (edge: EdgeSingular): number => {
+      const node = nodeByIdRef.current.get(edge.source().id().slice('dev-'.length));
+      return node?.deviceId ?? 0;
     };
 
     cy.on('tap', 'node', (event) => {
@@ -714,6 +827,19 @@ export function TopologyMap({
         if (node.deviceId && handlersRef.current.onSelectDevice) {
           leaveFullscreenRef.current();
           handlersRef.current.onSelectDevice(node.deviceId);
+          return;
+        }
+        // The Internet cloud: with a single "N connected" line there is only
+        // one list it can mean, so the cloud opens it too.
+        if (node.id === OFFNET_CLOUD_ID && handlersRef.current.onSelectOffnet) {
+          const lines = (event.target as NodeSingular).connectedEdges('[type = "offnet"]');
+          if (lines.length === 1) {
+            const deviceId = offnetDeviceId(lines.first() as EdgeSingular);
+            if (deviceId) {
+              leaveFullscreenRef.current();
+              handlersRef.current.onSelectOffnet(deviceId);
+            }
+          }
         }
       }
     });
@@ -736,6 +862,25 @@ export function TopologyMap({
       if (Number.isFinite(connectionId) && connectionId > 0 && handlersRef.current.onSelectConnection) {
         leaveFullscreenRef.current();
         handlersRef.current.onSelectConnection(connectionId);
+        return;
+      }
+      // The "N connected" line: the peers it stands for are one click away.
+      if (data.type === 'offnet' && handlersRef.current.onSelectOffnet) {
+        const deviceId = offnetDeviceId(event.target as EdgeSingular);
+        if (deviceId) {
+          leaveFullscreenRef.current();
+          handlersRef.current.onSelectOffnet(deviceId);
+        }
+        return;
+      }
+      // A tunnel line has no connection row of its own: open the tunnel
+      // inventory of the device it leaves from.
+      if (data.kind === 'tunnel' && handlersRef.current.onSelectDevice) {
+        const deviceId = offnetDeviceId(event.target as EdgeSingular);
+        if (deviceId) {
+          leaveFullscreenRef.current();
+          handlersRef.current.onSelectDevice(deviceId);
+        }
       }
     });
     cy.on('tap', (event) => {
@@ -748,7 +893,7 @@ export function TopologyMap({
     // Bundles and connection links are controls, so signal them with a pointer.
     const interactiveEdge = (target: { data: () => Record<string, unknown> }) => {
       const data = target.data();
-      return Boolean(data.bundleKey) || Number(data.connectionId) > 0;
+      return Boolean(data.bundleKey) || Number(data.connectionId) > 0 || data.kind === 'tunnel';
     };
     cy.on('mouseover', 'edge', (event) => {
       if (container && interactiveEdge(event.target)) container.style.cursor = 'pointer';
@@ -778,6 +923,9 @@ export function TopologyMap({
       ) {
         return;
       }
+      // A dialog or drawer on top owns Escape: closing it must not also
+      // rearrange the map behind it.
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       collapseBundles();
     };
     document.addEventListener('keydown', onKeyDown);
@@ -802,7 +950,19 @@ export function TopologyMap({
       expandedKeys: expandedRef.current,
       laidOut: laidOutRef.current,
     });
-  }, [elements]);
+    // Re-apply the focus to whatever the reconcile added, and fit to it ONCE:
+    // the first time its target is on a laid-out map. A deep link can arrive
+    // before the devices have, so the fit waits here rather than being lost;
+    // a later poll finds the token already fitted and leaves the viewport be.
+    const target = applyMapFocus(cy, focus ?? null);
+    const token = focus ? `${focus.kind}:${focus.id}` : '';
+    if (!token) {
+      fittedFocusRef.current = '';
+    } else if (target.nonempty() && laidOutRef.current && fittedFocusRef.current !== token) {
+      fittedFocusRef.current = token;
+      cy.fit(target.union(target.nodes().parent()), 90);
+    }
+  }, [elements, focus]);
 
   // Alert rings are data updates, not elements: changing severity must not
   // rebuild the graph (that would reset pan/zoom every poll).
@@ -1030,7 +1190,7 @@ export function TopologyMap({
           </label>
           <label
             className="inline-flex items-center gap-1.5 text-[11px] text-text-dim"
-            title="Do not draw the links that are down"
+            title="Do not draw the links that are down. A bundle is judged as a whole: it is hidden when it is down and none of its links is up."
           >
             <input
               type="checkbox"
@@ -1039,6 +1199,17 @@ export function TopologyMap({
             />
             Hide DOWN
           </label>
+          {focus && (
+            <button
+              type="button"
+              onClick={onClearFocus}
+              title="Show the whole map again"
+              className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/10 px-2 py-1 text-[10px] font-semibold uppercase text-accent-text transition-colors hover:bg-accent/20"
+            >
+              <X className="h-3 w-3" />
+              Clear focus
+            </button>
+          )}
           <span className="mx-1 hidden h-4 w-px bg-border sm:inline-block" />
           <button
             type="button"
@@ -1140,7 +1311,11 @@ export function TopologyMap({
           ))}
           <span className="flex items-center gap-1 text-[10px] text-text-dim">
             <span className="inline-block h-0 w-4 border-t border-dashed border-text-faint" />
-            tunnel
+            tunnel / ARP-inferred
+          </span>
+          <span className="flex items-center gap-1 text-[10px] text-text-dim">
+            <span className="inline-block h-0 w-4 border-t border-dashed border-sig-warn" />
+            stale evidence
           </span>
           <span className="flex items-center gap-1 text-[10px] text-text-dim">
             <span className="inline-block h-2 w-2 rounded-full border-2 border-sig-crit" />
@@ -1151,7 +1326,7 @@ export function TopologyMap({
             warning alert
           </span>
           <span className="text-[10px] italic text-text-faint">
-            drag nodes to arrange · click a bundle to expand
+            drag nodes to arrange · click a bundle to expand · click a device or an “N connected” line for its tunnels
           </span>
         </div>
       </div>

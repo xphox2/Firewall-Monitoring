@@ -162,17 +162,32 @@ V2:
 - **v0.11.476** — Re-audit against the classic console: closes the gaps that lost an ability or
   data or showed false information across alerts, alerting, devices, topology, collectors,
   storage, profile and system. The table above predates the re-audit.
+- **v0.11.477** — Second re-audit batch: workflow gaps (URL-kept filters, NOC links, chart
+  timezone, confirmations, role gating, restores, backfill resume/cancel) and most cosmetic ones.
 
 ## Remaining gaps
 
 A unit-by-unit re-audit of the classic console at v0.11.475 found that the
-"at parity" entries in the current-state table above were wrong: V2 lacked
-abilities and data in every area except Flows. v0.11.476 closes the gaps that
-cost an operator an ability, lost data or showed false information (see the
-CHANGELOG). Lower-severity differences remain and are being worked through:
-filters that are not kept in the URL on Syslog, Events, Traps and Audit; NOC rows and cards that are not links; chart axes that ignore the
-display timezone; confirmations and role gating on some actions. The classic
-console stays the default until they are closed.
+"at parity" entries in the current-state table above were wrong. v0.11.476
+closed the gaps that cost an operator an ability, lost data or showed false
+information; v0.11.477 closed the workflow gaps and most cosmetic ones (see the
+CHANGELOG). What remains is cosmetic:
+
+- Map: edges are coloured by status, not by connection type; tunnel labels do
+  not carry phase-2 counts or a dial-up tag; overlay links are not drawn inside
+  their carrier; no flash on a status change.
+- Alerts and events: no per-filter chips; no "acknowledged = all" view;
+  analytics cards are not hidden by device capability; a list load cannot be
+  cancelled.
+- Event rules: no one-time migration banner; no deep links to a profile's
+  drawers; rules are sortable by source rather than grouped.
+- Shell: timestamps are always 24-hour; no debug-logging switch.
+- Threat intel: indicators carry no flag or ASN chip.
+- A one-time secret on screen (a collector key, 2FA recovery codes) is
+  protected against reload, the command palette and the console's own links,
+  but not against the browser's Back button.
+
+The classic console stays the default until the cut-over.
 
 ### Flows — declared differences from v1 (`/admin/flows`)
 
@@ -210,5 +225,5 @@ remain available only behind collapsed disclosures for debugging.
 
 No `ClassicFallback` notices and no inline classic-only sub-gap notes remain.
 The shell still carries a `PREVIEW` pill and a dismissible notice, and the
-classic sidebar links to `/admin/v2` with a `Preview` badge. V2 is not yet at
-feature parity with the classic console; see "Remaining gaps" above.
+classic sidebar links to `/admin/v2` with a `Preview` badge. The remaining
+differences are listed under "Remaining gaps" above.

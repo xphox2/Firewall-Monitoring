@@ -639,3 +639,68 @@ export function humanizeReason(reason: string | undefined): string {
   if (!reason) return '';
   return reason.split('_').join(' ');
 }
+
+/** One fact of the status banner: the headline and the fainter line under it. */
+export interface ArchiveBannerFact {
+  text: string;
+  detail?: string;
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+/**
+ * "Behind": how much the archive still has to catch up.
+ *
+ * A backlog shows the chunk count and, when the server could estimate it,
+ * the work left; otherwise the instant the archive is verified through. A
+ * disabled or unconfigured archive is not "behind" anything.
+ */
+export function archiveBehindFact(health: ArchiveHealth | undefined | null): ArchiveBannerFact {
+  if (!health || health.verdict === 'disabled' || health.verdict === 'not_configured') {
+    return { text: '—' };
+  }
+  const backlog = health.backlog_chunks ?? 0;
+  if (backlog > 0) {
+    return {
+      text: `${plural(backlog, 'chunk')} to catch up`,
+      detail:
+        health.eta_seconds !== null && health.eta_seconds !== undefined
+          ? `about ${formatDuration(health.eta_seconds)} of work`
+          : undefined,
+    };
+  }
+  if (!health.verified_through) return { text: 'nothing verified yet' };
+  return { text: 'Up to date', detail: `through ${formatUtc(health.verified_through)}` };
+}
+
+/**
+ * "Target": where the archive is written.
+ *
+ * A directory target has no Object Lock; a bucket says which mode and how
+ * many days protect its objects — or that nothing does.
+ */
+export function archiveTargetFact(config: ArchiveConfigView | undefined | null): ArchiveBannerFact {
+  const c = config ?? {};
+  const prefix = c.prefix ? ` / ${c.prefix}` : '';
+  if (c.target === 'local') return { text: `Directory ${c.local_dir || ''}${prefix}`.trim() };
+  if (!c.bucket) return { text: 'none' };
+  return {
+    text: `Bucket ${c.bucket}${prefix}`,
+    detail: c.object_lock_days
+      ? `Object Lock ${c.object_lock_mode || ''} ${plural(c.object_lock_days, 'day')}`.replace(
+          /\s+/g,
+          ' ',
+        )
+      : 'no Object Lock',
+  };
+}
+
+/** "2 errors, 1 warning" — the counts next to the verdict; '' when clean. */
+export function archiveIssueCounts(health: ArchiveHealth | undefined | null): string {
+  const parts: string[] = [];
+  if (health?.errors) parts.push(plural(health.errors, 'error'));
+  if (health?.warnings) parts.push(plural(health.warnings, 'warning'));
+  return parts.join(', ');
+}

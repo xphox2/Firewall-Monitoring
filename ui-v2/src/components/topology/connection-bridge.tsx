@@ -23,8 +23,34 @@ export interface ConnectionBridgeProps {
   sourceName?: string;
   destName?: string;
   status?: string;
-  /** The connection type, shown nowhere but kept for the caller's future use. */
+  /** The connection type: it decides how the link itself is drawn. */
   connectionType?: string;
+}
+
+/**
+ * How the link is drawn for a connection type: an encapsulated link (a VPN
+ * tunnel, an overlay) is dashed, a physical one is solid, and an aggregate is
+ * drawn heavier. The colour stays the theme's - it already carries status.
+ */
+export function bridgeLineStyle(connectionType?: string): { width: number; dash?: string } {
+  switch (String(connectionType ?? '').trim().toLowerCase()) {
+    case 'ipsec':
+    case 'ssl':
+    case 'gre':
+    case 'tunnel':
+      return { width: 2, dash: '8 5' };
+    case 'vxlan':
+    case 'l3ipvlan':
+      return { width: 2, dash: '3 4' };
+    case 'lag':
+      return { width: 4 };
+    case 'ethernet':
+    case 'bridge':
+    case 'l2vlan':
+      return { width: 3 };
+    default:
+      return { width: 2 };
+  }
 }
 
 function statusColour(status?: string): string {
@@ -39,7 +65,13 @@ function truncate(value: string, max: number): string {
   return `${value.slice(0, Math.max(0, max - 1))}…`;
 }
 
-export function ConnectionBridge({ sourceName, destName, status }: ConnectionBridgeProps) {
+export function ConnectionBridge({
+  sourceName,
+  destName,
+  status,
+  connectionType,
+}: ConnectionBridgeProps) {
+  const line = bridgeLineStyle(connectionType);
   const reduced = usePrefersReducedMotion();
   // The path id has to be unique: two bridges on one page would both answer
   // to "#bridge-path" and the particles would travel the wrong one.
@@ -121,7 +153,8 @@ export function ConnectionBridge({ sourceName, destName, status }: ConnectionBri
         d="M160,50 Q350,10 540,50"
         fill="none"
         stroke="var(--fwmon-accent)"
-        strokeWidth={2}
+        strokeWidth={line.width}
+        strokeDasharray={line.dash}
         filter={up ? `url(#${glowId})` : undefined}
       >
         {down ? (

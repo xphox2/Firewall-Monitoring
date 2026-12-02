@@ -26,15 +26,17 @@ test('adds a custom threat indicator', async ({ page }) => {
   await page.goto('/admin/v2/threat-intel?tab=feeds');
   await expect(page.getByText('Add custom operator indicator')).toBeVisible();
 
-  await page.getByPlaceholder('IP or CIDR').fill('203.0.113.0/24');
-  await page.getByPlaceholder('Category / ticket').fill('CHG-1234');
+  await page.getByLabel('Indicator: IP, CIDR or AS number').fill('203.0.113.0/24');
+  // The category is one of a fixed list (malware by default), and the
+  // source tag is editable.
+  await page.getByLabel('Indicator category').selectOption('scanner');
   await page.getByRole('button', { name: 'Add indicator' }).click();
 
   await expect(page.getByText('Custom indicator added')).toBeVisible();
   expect(created).toEqual([
     {
       cidr: '203.0.113.0/24',
-      category: 'CHG-1234',
+      category: 'scanner',
       source: 'manual',
       severity: 'warning',
       expires_at: null,

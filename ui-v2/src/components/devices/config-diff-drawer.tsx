@@ -14,11 +14,17 @@ import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import {
   DIFF_SEVERITIES,
   attributionLabel,
+  changeOpenByDefault,
   diffVerdict,
   filterLineRows,
   filterObjectChanges,
   filterSplitPairs,
+  lineDiffWithheld,
   pairSplitRows,
+  severityCounts,
+  sortObjectChanges,
+  volatileLegend,
+  withheldReason,
   type ConfigDiffData,
   type DiffSeverity,
   type RevisionMeta,
@@ -69,7 +75,17 @@ export function ConfigDiffDrawer({
   from,
   to,
 }: ConfigDiffDrawerProps) {
-  const [tab, setTab] = useState<'objects' | 'lines'>('objects');
+  // null = not chosen yet: the drawer opens on the object list when there
+  // are object changes and on the line diff when there are none, as V1 did
+  // (an empty "Objects" tab in front of a real raw difference hides it).
+  const [chosenTab, setTab] = useState<'objects' | 'lines' | null>(null);
+  // Which changes are expanded. `mode` is the bulk choice (the density rule,
+  // or Expand all / Collapse all); `overrides` are the rows the operator
+  // toggled since.
+  const [expansion, setExpansion] = useState<{
+    mode: 'default' | 'all' | 'none';
+    overrides: Record<string, boolean>;
+  }>({ mode: 'default', overrides: {} });
   const [query, setQuery] = useState('');
   const [severities, setSeverities] = useState<Set<DiffSeverity> | null>(null);
   const [hideEqual, setHideEqual] = useState(true);
@@ -88,8 +104,17 @@ export function ConfigDiffDrawer({
     retry: false,
   });
 
-  const changes = data?.object_changes ?? [];
-  const rows = data?.line_diff.rows ?? [];
+  // Sorted by severity, then kind, then name: the change that matters is
+  // first, not wherever the parser emitted it.
+  const changes = useMemo(() => sortObjectChanges(data?.object_changes), [data]);
+  const rows = data?.line_diff?.rows ?? [];
+  const tab: 'objects' | 'lines' = chosenTab ?? (data && changes.length === 0 ? 'lines' : 'objects');
+  const counts = useMemo(() => severityCounts(changes), [changes]);
+  const presentSeverities = DIFF_SEVERITIES.filter((severity) => counts[severity] > 0);
+  // The server WITHHELD the line diff (it fails closed when it cannot verify
+  // the secret masking). Zero rows is then not "no differences".
+  const withheld = lineDiffWithheld(data);
+  const legend = useMemo(() => volatileLegend(data), [data]);
   const filteredChanges = useMemo(
     () => filterObjectChanges(changes, query, severities),
     [changes, query, severities],
@@ -108,13 +133,23 @@ export function ConfigDiffDrawer({
 
   const toggleSeverity = (severity: DiffSeverity) => {
     setSeverities((current) => {
-      const next = new Set(current ?? DIFF_SEVERITIES);
+      const next = new Set(current ?? presentSeverities);
       if (next.has(severity)) next.delete(severity);
       else next.add(severity);
       // Empty selection means "all" (the buttons are filters, not a whitelist),
       // so the operator can never land in an unrecoverable empty state.
-      return next.size === DIFF_SEVERITIES.length || next.size === 0 ? null : next;
+      return next.size >= presentSeverities.length || next.size === 0 ? null : next;
     });
+  };
+
+  const changeKey = (change: { path: string; op: string; name: string }) =>
+    `${change.path}|${change.op}|${change.name}`;
+  const isOpen = (change: (typeof changes)[number]) => {
+    const override = expansion.overrides[changeKey(change)];
+    if (override !== undefined) return override;
+    if (expansion.mode === 'all') return true;
+    if (expansion.mode === 'none') return false;
+    return changeOpenByDefault(change, changes.length);
   };
 
   const sameRevision = !!from && !!to && from.id === to.id;
@@ -137,7 +172,9 @@ export function ConfigDiffDrawer({
         {
           id: 'lines',
           label: 'Line diff',
-          badge: data ? data.line_diff.added + data.line_diff.removed : undefined,
+          // A withheld diff reports zero counts; a "0" badge would read as
+          // "nothing changed".
+          badge: data && !withheld ? data.line_diff.added + data.line_diff.removed : undefined,
         },
       ]}
       activeTab={tab}
@@ -233,10 +270,19 @@ export function ConfigDiffDrawer({
               <p className="mt-1 text-xs text-text-dim">{verdict.detail}</p>
               <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-text-faint">
                 <span>Vendor: {data.vendor || 'unknown'}</span>
-                <span>From: {attributionLabel(data.from)}</span>
-                <span>To: {attributionLabel(data.to)}</span>
-                {data.from.trigger_source && <span>Trigger: {data.from.trigger_source}</span>}
-                {data.from.backup_quality && <span>Quality: {data.from.backup_quality}</span>}
+                {/*
+                  BOTH revisions, each with its own trigger and quality: a
+                  masked or suspect backup on either side changes how far the
+                  diff can be trusted.
+                */}
+                <span>
+                  From #{data.from?.id}: {attributionLabel(data.from)} (
+                  {data.from?.trigger_source || 'poll'}, {data.from?.backup_quality || 'full'})
+                </span>
+                <span>
+                  To #{data.to?.id}: {attributionLabel(data.to)} (
+                  {data.to?.trigger_source || 'poll'}, {data.to?.backup_quality || 'full'})
+                </span>
               </div>
             </div>
           )}
@@ -259,23 +305,46 @@ export function ConfigDiffDrawer({
               />
             </div>
             {tab === 'objects' ? (
-              <div className="flex items-center gap-1">
-                {DIFF_SEVERITIES.map((severity) => {
+              <div className="flex flex-wrap items-center gap-1">
+                {/* Only the severities this diff has, each with its count. */}
+                {presentSeverities.map((severity) => {
                   const active = !severities || severities.has(severity);
                   return (
                     <button
                       key={severity}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => toggleSeverity(severity)}
                       className={cn(
                         'rounded border px-2 py-1 text-[10px] font-semibold uppercase',
                         active ? SEV_STYLE[severity] : 'border-border bg-bg-panel text-text-faint',
                       )}
                     >
-                      {severity}
+                      {severity} <span className="font-mono">{counts[severity]}</span>
                     </button>
                   );
                 })}
+                {changes.length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setExpansion({ mode: 'all', overrides: {} })}
+                      className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold text-text-dim hover:text-text"
+                    >
+                      Expand all
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExpansion({ mode: 'none', overrides: {} })}
+                      className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold text-text-dim hover:text-text"
+                    >
+                      Collapse all
+                    </button>
+                    <span className="text-[11px] text-text-faint" aria-live="polite">
+                      {filteredChanges.length} of {changes.length} shown
+                    </span>
+                  </>
+                ) : null}
               </div>
             ) : (
               <div className="flex items-center gap-2">
@@ -307,9 +376,24 @@ export function ConfigDiffDrawer({
             )}
           </div>
 
-          {data.line_diff.note && (
+          {data.line_diff.note && !(withheld && tab === 'lines') && (
             <div className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text">
               {data.line_diff.note}
+            </div>
+          )}
+
+          {legend.length > 0 && (
+            <div className="rounded-lg border border-border bg-bg-panel/40 px-3 py-2 text-[11px] text-text-dim">
+              Suppressed as noise — content this vendor rewrites on every backup:{' '}
+              {legend.map((pattern) => (
+                <code
+                  key={pattern.name}
+                  title={pattern.description || undefined}
+                  className="mr-1.5 rounded bg-bg-panel px-1 font-mono text-[10px] text-text"
+                >
+                  {pattern.name}
+                </code>
+              ))}
             </div>
           )}
 
@@ -318,13 +402,26 @@ export function ConfigDiffDrawer({
               {filteredChanges.length === 0 ? (
                 <p className="p-4 text-center text-xs text-text-faint">
                   {changes.length === 0
-                    ? 'No object-level changes. Use the line diff for raw differences.'
+                    ? withheld
+                      ? // Without the line diff, "volatile-only" is a guess: a
+                        // vendor with no object parser reports nothing here either.
+                        'No object-level changes detected, and the line diff was withheld — this does not show that the two revisions are identical.'
+                      : 'No object-level changes detected — the difference is volatile-only, or this vendor has no object parser yet. See the line diff.'
                     : 'No objects match the current filter.'}
                 </p>
               ) : (
                 filteredChanges.map((change, idx) => (
                   <details
                     key={`${change.path}-${change.op}-${idx}`}
+                    open={isOpen(change)}
+                    onToggle={(event) => {
+                      const open = event.currentTarget.open;
+                      if (open === isOpen(change)) return;
+                      setExpansion((current) => ({
+                        ...current,
+                        overrides: { ...current.overrides, [changeKey(change)]: open },
+                      }));
+                    }}
                     className="rounded-lg border border-border bg-bg-panel/40"
                   >
                     <summary className="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 text-xs">
@@ -389,7 +486,22 @@ export function ConfigDiffDrawer({
 
           {tab === 'lines' && (
             <div className="overflow-hidden rounded-lg border border-border bg-bg-panel">
-              {lineCount === 0 ? (
+              {withheld ? (
+                // The diff was WITHHELD, which is not "no differences": the
+                // affirmative sentence here could hide a real configuration
+                // change during an incident review.
+                <div
+                  role="alert"
+                  className="space-y-1 border-sig-warn/40 bg-sig-warn/10 p-4 text-xs text-sig-warn-text"
+                >
+                  <p className="font-semibold">The line diff was withheld by the server.</p>
+                  <p>{withheldReason(data)}</p>
+                  <p className="text-text-dim">
+                    This does not mean the two revisions are identical. Download both revisions
+                    to compare them offline.
+                  </p>
+                </div>
+              ) : lineCount === 0 ? (
                 <p className="p-4 text-center text-xs text-text-faint">
                   {rows.length === 0 ? 'No line-level differences.' : 'No lines match the filter.'}
                 </p>

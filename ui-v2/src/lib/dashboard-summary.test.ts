@@ -109,3 +109,57 @@ describe('the dashboard summary', () => {
     expect(summaryRefetchInterval(undefined)).toBe(30_000);
   });
 });
+
+describe('the fleet verdict', () => {
+  const vitals = {
+    online: 4,
+    total: 4,
+    offline: 0,
+    probesActive: 2,
+    probesPending: 0,
+    probesStale: 0,
+    syslog24h: 0,
+    traps24h: 0,
+  };
+
+  it('has no verdict without a snapshot', async () => {
+    const { fleetVerdict, collectorCaption } = await import('./dashboard-summary');
+    expect(fleetVerdict(null)).toBeNull();
+    expect(collectorCaption(null)).toBeNull();
+  });
+
+  it('ranks offline firewalls, then stale collectors, then pending ones', async () => {
+    const { fleetVerdict } = await import('./dashboard-summary');
+    expect(fleetVerdict(vitals)).toMatchObject({ severity: 'ok', label: 'NOMINAL' });
+    expect(fleetVerdict({ ...vitals, probesPending: 3 })).toMatchObject({
+      severity: 'warn',
+      label: '3 PENDING',
+    });
+    expect(fleetVerdict({ ...vitals, probesStale: 1, probesPending: 3 })).toMatchObject({
+      severity: 'crit',
+      label: '1 PROBE DOWN',
+    });
+    expect(fleetVerdict({ ...vitals, probesStale: 2 })!.label).toBe('2 PROBES DOWN');
+    expect(fleetVerdict({ ...vitals, offline: 2, probesStale: 1 })).toMatchObject({
+      severity: 'crit',
+      label: '2 DOWN',
+    });
+  });
+
+  it('never calls a partial snapshot nominal, but lets a real outage win', async () => {
+    const { fleetVerdict } = await import('./dashboard-summary');
+    expect(fleetVerdict(vitals, true)).toMatchObject({ severity: 'warn', label: 'PARTIAL DATA' });
+    expect(fleetVerdict({ ...vitals, offline: 1 }, true)!.label).toBe('1 DOWN');
+  });
+
+  it('does not call the collectors healthy while one is offline', async () => {
+    const { collectorCaption } = await import('./dashboard-summary');
+    expect(collectorCaption(vitals)).toEqual({ text: 'Every collector is reporting', severity: 'ok' });
+    expect(collectorCaption({ ...vitals, probesStale: 1, probesPending: 2 })).toEqual({
+      text: '1 offline · 2 awaiting approval',
+      severity: 'crit',
+    });
+    expect(collectorCaption({ ...vitals, probesPending: 2 })!.severity).toBe('warn');
+    expect(collectorCaption({ ...vitals, probesActive: 0 })!.text).toBe('No collectors registered');
+  });
+});

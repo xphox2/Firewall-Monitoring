@@ -4,6 +4,7 @@ import { App } from './App';
 import { ErrorBoundary } from './components/ui/error-boundary';
 import { reloadForStaleChunk } from './lib/stale-chunk';
 import { rewriteLegacyAlertHash } from './lib/alert-link';
+import { installClientErrorReporter } from './lib/client-error';
 import './styles/globals.css';
 
 // A deploy replaces the JS bundles while a tab can still be open. Vite fires
@@ -17,6 +18,15 @@ window.addEventListener('vite:preloadError', (event) => {
 window.addEventListener('unhandledrejection', (event) => {
   reloadForStaleChunk(event.reason);
 });
+
+/*
+ * Browser errors reach the server log.
+ *
+ * An uncaught error or an unhandled rejection is otherwise visible only in
+ * the operator's own devtools. `POST /api/client-error` writes one log line
+ * per report; the reporter is capped per page load and never throws.
+ */
+installClientErrorReporter();
 
 /*
  * The legacy alert deep link.

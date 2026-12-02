@@ -17,6 +17,10 @@
  *
  *   device_id, site_id, alert_type, severity, acknowledged
  *
+ * `hours` (the statistics window) is a legacy key too; it has its own
+ * reader and writer below because it is the page's window, not a list
+ * filter - the list has no time window.
+ *
  * `tab` and `alert` belong to the PAGE, not to the filters: they are never
  * touched here, so writing a filter can neither close the open drawer nor
  * move the operator off the tab they are on.
@@ -173,6 +177,36 @@ export function writeAlertUrlFilters(
   for (const [key, value] of values) {
     if (value === '') params.delete(key);
     else params.set(key, value);
+  }
+  return params;
+}
+
+/** The statistics windows the page offers, in hours. */
+export const ALERT_HOURS_VALUES = [1, 6, 12, 24, 168, 720] as const;
+
+/** The window the page opens with. */
+export const ALERT_DEFAULT_HOURS = 24;
+
+/**
+ * The statistics window the URL names.
+ *
+ * Only a window the page offers is accepted: any other number would leave
+ * every range pill unselected while the tiles show some window.
+ */
+export function parseAlertHours(input: URLSearchParams | string): number {
+  const raw = String(toParams(input).get('hours') ?? '').trim();
+  if (!/^\d{1,4}$/.test(raw)) return ALERT_DEFAULT_HOURS;
+  const hours = Number(raw);
+  return (ALERT_HOURS_VALUES as readonly number[]).includes(hours) ? hours : ALERT_DEFAULT_HOURS;
+}
+
+/** The URL with the window set; the default window is left out. */
+export function writeAlertHours(current: URLSearchParams | string, hours: number): URLSearchParams {
+  const params = toParams(current);
+  if (hours === ALERT_DEFAULT_HOURS || !(ALERT_HOURS_VALUES as readonly number[]).includes(hours)) {
+    params.delete('hours');
+  } else {
+    params.set('hours', String(hours));
   }
   return params;
 }

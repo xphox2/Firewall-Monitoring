@@ -16,7 +16,7 @@ import {
   UsersRound,
   type LucideIcon,
 } from 'lucide-react';
-import { type AdminRole } from '@/lib/api';
+import { hasMinRole, type AdminRole } from '@/lib/api';
 
 export interface NavItem {
   id: string;
@@ -25,7 +25,17 @@ export interface NavItem {
   v1Path: string;
   icon: LucideIcon;
   description: string;
+  /**
+   * The lowest role the item is shown to. It mirrors what the SERVER lets
+   * that role do on the page (see the role maps in cmd/api/main.go) - it
+   * hides a dead end, it grants nothing.
+   */
   minRole?: AdminRole;
+  /**
+   * Where the item lands for a role whose default tab would only be an
+   * error (the tab reads an admin-only endpoint).
+   */
+  roleLanding?: Partial<Record<AdminRole, string>>;
   keywords: string[];
 }
 
@@ -183,7 +193,9 @@ export const WORKSPACES: NavWorkspace[] = [
         icon: Sliders,
         description:
           'Unified global thresholds, sFlow anomaly detection, event rule profiles, and notification policies',
-        minRole: 'admin',
+        // Every role: the threshold overview is readable by a viewer, and an
+        // operator creates and edits notification profiles. The admin-only
+        // parts (event rules, detection settings) are gated inside the page.
         keywords: [
           'alerting',
           'thresholds',
@@ -203,7 +215,14 @@ export const WORKSPACES: NavWorkspace[] = [
         v1Path: '/admin/settings#notifications',
         icon: Plug,
         description: 'SMTP email, Slack/Teams/Discord webhooks, PagerDuty, and IRC bots',
-        minRole: 'admin',
+        // An operator manages the IRC bot commands (the command routes are
+        // operator-level). The SMTP and webhook tabs read the admin-only
+        // settings, and the IRC server and channel lists are admin-only
+        // too, so an operator lands on the IRC tab, where the page shows
+        // only what the role may read. A viewer could only read the command
+        // list, so the item is not offered below operator.
+        minRole: 'operator',
+        roleLanding: { operator: '/configuration/integrations?tab=irc' },
         keywords: ['smtp', 'email', 'webhooks', 'slack', 'pagerduty', 'irc', 'bot'],
       },
       {
@@ -230,6 +249,21 @@ export const WORKSPACES: NavWorkspace[] = [
 ];
 
 export const ALL_NAV_ITEMS: NavItem[] = WORKSPACES.flatMap((w) => w.items);
+
+/** True when the item is shown to the role. An unknown role sees only the open items. */
+export function navItemVisible(item: NavItem, role: AdminRole | undefined): boolean {
+  return !item.minRole || hasMinRole(role, item.minRole);
+}
+
+/** The items of a workspace the role may see. */
+export function visibleNavItems(workspace: NavWorkspace, role: AdminRole | undefined): NavItem[] {
+  return workspace.items.filter((item) => navItemVisible(item, role));
+}
+
+/** Where the item leads for the role. */
+export function navItemPath(item: NavItem, role: AdminRole | undefined): string {
+  return (role && item.roleLanding?.[role]) || item.path;
+}
 
 export function resolveV1PathForV2Location(pathname: string, search = ''): string {
   // Check the detail paths BEFORE the generic nav-item prefix scan: '/devices'

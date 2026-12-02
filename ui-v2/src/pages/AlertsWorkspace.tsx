@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
@@ -12,12 +12,15 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { cn, formatDateTime, formatRelativeTime, formatShortDateTime } from '@/lib/utils';
 import {
   ALERT_RANGES,
+  ALERT_STATE_LABEL,
   EMPTY_ALERT_FILTERS,
+  alertDeviceLabel,
   alertIncidentId,
   alertState,
+  alertStateDetail,
   buildAlertBulkFilterQuery,
   buildAlertQuery,
   isSelectableAlert,
@@ -30,11 +33,15 @@ import {
 } from '@/lib/alerts';
 import { parseAlertParam } from '@/lib/alert-link';
 import {
+  parseAlertHours,
   parseAlertUrlFilters,
   sanitizeAlertType,
+  writeAlertHours,
   writeAlertUrlFilters,
   type AlertUrlFilters,
 } from '@/lib/alerts-url';
+import { useAlertRoles } from '@/components/alerts/use-alert-roles';
+import { EventPager } from '@/components/events/event-pager';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { BarList } from '@/components/ui/bar-list';
@@ -43,13 +50,19 @@ import { AlertDetailDrawer } from '@/components/alerts/alert-detail-drawer';
 import { IncidentDrawer } from '@/components/alerts/incident-drawer';
 import { useToast } from '@/components/ui/toast';
 import { ColumnDef } from '@tanstack/react-table';
-import { Input } from '@/components/ui/input';
+import { Input, Textarea } from '@/components/ui/input';
 import { FilterBar, FilterButton, FilterSelect } from '@/components/ui/filter-bar';
 import { Button } from '@/components/ui/button';
 
 type AlertsTab = 'open' | 'incidents' | 'history';
 
 const PAGE_SIZE = 50;
+
+/** Storm incidents per page. */
+const INCIDENT_PAGE_SIZE = 50;
+
+/** The longest window is 30 days of daily bars; an hourly one is 24 bars. */
+const TREND_MAX_BARS = 62;
 
 interface AlertStats {
   total: number;
@@ -69,7 +82,15 @@ const STATE_STYLE: Record<string, string> = {
   acknowledged: 'bg-sig-ok/15 text-sig-ok-text',
   snoozed: 'bg-accent/15 text-accent-text',
   resolved: 'bg-bg-panel text-text-faint',
+  suppressed: 'bg-bg-panel text-text-dim',
 };
+
+/** A device in the filter and in the retired lookup. */
+interface DeviceOption {
+  id: number;
+  name: string;
+  retired_at?: string | null;
+}
 
 export function AlertsWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -299,7 +320,7 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [range, setRange] = useState('24h');
+  const { canOperate, operatorTitle } = useAlertRoles();
   const [trendType, setTrendType] = useState('');
   // "Include snoozed" is a VIEW toggle, not one of the shared filters: it
   // is not part of the URL contract, so it stays in the component.
@@ -313,17 +334,34 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   const [selectAllMatching, setSelectAllMatching] = useState(false);
   const [bulkHours, setBulkHours] = useState('1');
   const [bulkReason, setBulkReason] = useState('');
+  // The bulk acknowledge asks first: it shows how many alerts it will
+  // acknowledge and takes the optional notes that go with them.
+  const [bulkAckOpen, setBulkAckOpen] = useState(false);
+  const [bulkAckNotes, setBulkAckNotes] = useState('');
 
-  const hours = ALERT_RANGES.find((r) => r.value === range)?.hours ?? 24;
+  // The statistics window lives in the URL too (`hours`, the legacy key),
+  // so a shared link opens the same window.
+  const hours = parseAlertHours(searchParams);
+  const range = ALERT_RANGES.find((r) => r.hours === hours)?.value ?? '24h';
+  const setRange = (value: string) => {
+    const next = ALERT_RANGES.find((r) => r.value === value)?.hours ?? 24;
+    setSearchParams(writeAlertHours(searchParams, next), { replace: true });
+  };
 
-  const { data: devices = [] } = useQuery({
+  const { data: devicesRes } = useQuery({
     queryKey: ['alert-devices'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/devices'),
+    queryFn: () => apiFetch<DeviceOption[] | null>('/admin/api/devices'),
   });
-  const { data: sites = [] } = useQuery({
+  const { data: sitesRes } = useQuery({
     queryKey: ['alert-sites'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/sites'),
+    queryFn: () => apiFetch<Array<{ id: number; name: string }> | null>('/admin/api/sites'),
   });
+  const devices = useMemo(() => devicesRes ?? [], [devicesRes]);
+  const sites = useMemo(() => sitesRes ?? [], [sitesRes]);
+  const retiredDeviceIds = useMemo(
+    () => new Set(devices.filter((d) => d.retired_at).map((d) => d.id)),
+    [devices],
+  );
 
   /*
    * The filters live in the URL.
@@ -531,21 +569,32 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
     queryClient.invalidateQueries({ queryKey: ['alert-stats-type'] });
   };
 
-  // No notes are sent: the server keeps each alert's own notes when the
-  // request carries none, and it skips rows that were acknowledged in the
-  // meantime — so the toast reports the server's count, not the selection's.
+  // The notes are the ones typed in the confirmation, and only those: with
+  // none, the server keeps each alert's own notes. It also skips rows that
+  // were acknowledged in the meantime — so the toast reports the server's
+  // count, not the selection's.
+  const closeBulkAck = () => {
+    setBulkAckOpen(false);
+    setBulkAckNotes('');
+  };
+
   const bulkAck = useMutation({
-    mutationFn: async () =>
-      apiFetch<{ acknowledged?: number }>('/admin/api/alerts/bulk-acknowledge', {
+    mutationFn: async () => {
+      const ids = Array.from(selected);
+      if (ids.length === 0) throw new Error('No alerts are selected');
+      const notes = bulkAckNotes.trim();
+      return apiFetch<{ acknowledged?: number }>('/admin/api/alerts/bulk-acknowledge', {
         method: 'POST',
-        body: { ids: Array.from(selected) },
-      }),
+        body: notes ? { ids, notes } : { ids },
+      });
+    },
     onSuccess: (res) => {
       toast({
         title: `Acknowledged ${res?.acknowledged ?? selected.size} alert(s)`,
         variant: 'success',
       });
       setSelected(new Set());
+      closeBulkAck();
       invalidate();
     },
     onError: (err: Error) =>
@@ -553,15 +602,20 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   });
 
   const bulkSnooze = useMutation({
-    mutationFn: async () =>
-      apiFetch('/admin/api/alerts/bulk-snooze', {
+    mutationFn: async () => {
+      // The selection is pruned as the list polls, so it can empty out while
+      // the form is open: an empty id list is a 400, not a snooze.
+      const ids = Array.from(selected);
+      if (ids.length === 0) throw new Error('No alerts are selected');
+      return apiFetch('/admin/api/alerts/bulk-snooze', {
         method: 'POST',
         body: {
-          ids: Array.from(selected),
+          ids,
           hours: Math.max(1, Number(bulkHours) || 1),
           reason: bulkReason.trim(),
         },
-      }),
+      });
+    },
     onSuccess: () => {
       toast({ title: `Snoozed ${selected.size} alert(s)`, variant: 'info' });
       setSelected(new Set());
@@ -579,14 +633,16 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   // It only ever runs on the OPEN tab, and it always asks the server for
   // acknowledged=false — the set the operator is looking at. (The server
   // refuses to re-acknowledge an acknowledged alert whatever the filter
-  // says; this keeps the request honest about its scope.) No notes are
-  // sent, so every alert keeps the notes it has.
+  // says; this keeps the request honest about its scope.) With no notes
+  // typed, every alert keeps the notes it has.
   const bulkAckFilter = useMutation({
-    mutationFn: async () =>
-      apiFetch<{ acknowledged: number }>(
+    mutationFn: async () => {
+      const notes = bulkAckNotes.trim();
+      return apiFetch<{ acknowledged: number }>(
         `/admin/api/alerts/bulk-acknowledge-filter?${buildBulkFilterQuery(false)}`,
-        { method: 'POST' },
-      ),
+        { method: 'POST', body: notes ? { notes } : undefined },
+      );
+    },
     onSuccess: (res) => {
       toast({
         title: `Acknowledged ${res.acknowledged} matching alert(s)`,
@@ -594,6 +650,7 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
       });
       setSelectAllMatching(false);
       setSelected(new Set());
+      closeBulkAck();
       invalidate();
     },
     onError: (err: Error) =>
@@ -648,6 +705,18 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
       toast({ title: 'Acknowledge failed', description: err.message, variant: 'error' }),
   });
 
+  // A fat-fingered long snooze is a one-click reversal from the list.
+  const unsnoozeOne = useMutation({
+    mutationFn: async (row: AlertRow) =>
+      apiFetch(`/admin/api/alerts/${row.id}/unsnooze`, { method: 'POST' }),
+    onSuccess: () => {
+      toast({ title: 'Snooze cleared', variant: 'info' });
+      invalidate();
+    },
+    onError: (err: Error) =>
+      toast({ title: 'Unsnooze failed', description: err.message, variant: 'error' }),
+  });
+
   const toggleSelected = (id: number) => {
     // Changing the row selection by hand leaves the "all matching" mode: the
     // operator is now choosing rows, and the bar must act on THOSE rows.
@@ -674,7 +743,8 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
             type="checkbox"
             aria-label="Select all alerts on this page"
             checked={allPageSelected}
-            disabled={selectableIds.length === 0}
+            disabled={selectableIds.length === 0 || !canOperate}
+            title={operatorTitle}
             onChange={() => {
               setSelectAllMatching(false);
               setSelected((current) => {
@@ -692,6 +762,8 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
               type="checkbox"
               aria-label={`Select alert ${row.original.id}`}
               checked={selected.has(row.original.id)}
+              disabled={!canOperate}
+              title={operatorTitle}
               onClick={(e) => e.stopPropagation()}
               onChange={() => toggleSelected(row.original.id)}
             />
@@ -701,8 +773,11 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
         accessorKey: 'timestamp',
         header: 'Triggered',
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim">
-            {formatRelativeTime(row.original.timestamp || row.original.created_at)}
+          <span
+            className="whitespace-nowrap font-mono text-xs text-text-dim"
+            title={formatRelativeTime(row.original.timestamp || row.original.created_at)}
+          >
+            {formatShortDateTime(row.original.timestamp || row.original.created_at)}
           </span>
         ),
       },
@@ -754,10 +829,37 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
       {
         id: 'device',
         header: 'Device',
+        cell: ({ row }) => {
+          const device = alertDeviceLabel(row.original);
+          if (device.deviceId === null) {
+            return (
+              <span className="text-[11px] text-text-faint" title={device.title}>
+                {device.text}
+              </span>
+            );
+          }
+          return (
+            <span className="font-mono text-[11px]">
+              <Link
+                to={`/devices/${device.deviceId}`}
+                onClick={(e) => e.stopPropagation()}
+                className="text-accent-text underline"
+              >
+                {device.text}
+              </Link>
+              {retiredDeviceIds.has(device.deviceId) ? (
+                <span className="ml-1 text-text-faint">(retired)</span>
+              ) : null}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'site',
+        header: 'Site',
+        meta: { hideUntil: 'lg' },
         cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-text-dim">
-            {row.original.device_name || (row.original.device_id ? `#${row.original.device_id}` : '—')}
-          </span>
+          <span className="text-[11px] text-text-dim">{row.original.site_name || '—'}</span>
         ),
       },
       {
@@ -766,14 +868,22 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
         cell: ({ row }) => {
           const state = alertState(row.original);
           return (
-            <span
-              className={cn(
-                'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
-                STATE_STYLE[state],
+            <div className="flex flex-col items-start gap-0.5">
+              <span
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
+                  STATE_STYLE[state],
+                )}
+                title={alertStateDetail(row.original, formatDateTime) || undefined}
+              >
+                {ALERT_STATE_LABEL[state]}
+              </span>
+              {state === 'snoozed' && (
+                <span className="whitespace-nowrap font-mono text-[10px] text-text-faint">
+                  until {formatShortDateTime(row.original.snoozed_until)}
+                </span>
               )}
-            >
-              {state}
-            </span>
+            </div>
           );
         },
       },
@@ -781,12 +891,30 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
         id: 'actions',
         header: '',
         cell: ({ row }) => (
-          <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="flex justify-end gap-1.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {alertState(row.original) === 'snoozed' && (
+              <button
+                type="button"
+                onClick={() => unsnoozeOne.mutate(row.original)}
+                disabled={!canOperate || unsnoozeOne.isPending}
+                title={operatorTitle}
+                aria-label={`Unsnooze alert ${row.original.id}`}
+                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <BellOff className="h-3 w-3 text-sig-warn-text" /> Unsnooze
+              </button>
+            )}
             {isSelectableAlert(row.original) && (
               <button
                 type="button"
                 onClick={() => ackOne.mutate(row.original)}
-                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text hover:bg-bg-hover"
+                disabled={!canOperate}
+                title={operatorTitle}
+                aria-label={`Acknowledge alert ${row.original.id}`}
+                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Check className="h-3 w-3 text-sig-ok-text" /> Ack
               </button>
@@ -796,7 +924,18 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selected, allPageSelected, selectableIds, alerts, ackOne, onOpenIncident],
+    [
+      selected,
+      allPageSelected,
+      selectableIds,
+      alerts,
+      ackOne,
+      unsnoozeOne,
+      onOpenIncident,
+      canOperate,
+      operatorTitle,
+      retiredDeviceIds,
+    ],
   );
 
   const severityCounts = useMemo(() => {
@@ -808,7 +947,9 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
     };
   }, [activeStats]);
   const bars = useMemo(
-    () => trendBars(activeStats?.over_time, 12, hours > 48),
+    // Every bucket of the window: twelve bars showed half of a 24 h window
+    // and twelve days of a 30-day one.
+    () => trendBars(activeStats?.over_time, TREND_MAX_BARS, hours > 48),
     [activeStats, hours],
   );
   const maxBar = Math.max(1, ...bars.map((b) => b.count));
@@ -999,6 +1140,7 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
           {devices.map((d) => (
             <option key={d.id} value={d.id}>
               {d.name}
+              {d.retired_at ? ' (retired)' : ''}
             </option>
           ))}
         </FilterSelect>
@@ -1071,9 +1213,11 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
           </span>
           <button
             type="button"
-            onClick={() => (selectAllMatching ? bulkAckFilter.mutate() : bulkAck.mutate())}
-            disabled={bulkAck.isPending || bulkAckFilter.isPending}
-            className="flex items-center gap-1 rounded bg-sig-ok px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+            // Asks first: the dialog names the count and takes the notes.
+            onClick={() => setBulkAckOpen(true)}
+            disabled={bulkAck.isPending || bulkAckFilter.isPending || !canOperate}
+            title={operatorTitle}
+            className="flex items-center gap-1 rounded bg-sig-ok px-2.5 py-1 text-[11px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
             <CheckCheck className="h-3 w-3" />
             {selectAllMatching ? `Acknowledge all ${total.toLocaleString()}` : 'Acknowledge'}
@@ -1081,7 +1225,9 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
           <button
             type="button"
             onClick={() => setBulkSnoozeOpen(true)}
-            className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1 text-[11px] font-semibold text-text"
+            disabled={!canOperate}
+            title={operatorTitle}
+            className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1 text-[11px] font-semibold text-text disabled:cursor-not-allowed disabled:opacity-50"
           >
             <BellOff className="h-3 w-3" /> Snooze
           </button>
@@ -1164,8 +1310,11 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
               )}
               <p className="line-clamp-2 text-[11px] text-text-dim">{a.message}</p>
               <div className="flex items-center justify-between font-mono text-[10px] text-text-faint">
-                <span>{a.device_name || `#${a.device_id ?? '?'}`}</span>
-                <span>{formatRelativeTime(a.timestamp || a.created_at)}</span>
+                <span>
+                  {alertDeviceLabel(a).text}
+                  {a.site_name ? ` · ${a.site_name}` : ''}
+                </span>
+                <span>{formatShortDateTime(a.timestamp || a.created_at)}</span>
               </div>
             </div>
           );
@@ -1211,7 +1360,11 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
       <SlideOverDrawer
         open={bulkSnoozeOpen}
         onOpenChange={setBulkSnoozeOpen}
-        title={`Snooze ${selected.size} alert(s)`}
+        title={
+          selectAllMatching
+            ? `Snooze all ${total.toLocaleString()} matching alerts`
+            : `Snooze ${selected.size} alert(s)`
+        }
         size="md"
         footer={
           <div className="flex items-center justify-end gap-2">
@@ -1225,8 +1378,18 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
             <Button
               type="button"
               onClick={() => (selectAllMatching ? bulkSnoozeFilter.mutate() : bulkSnooze.mutate())}
-              disabled={bulkSnooze.isPending || bulkSnoozeFilter.isPending}
-              
+              // The selection can empty out under the open form (the list
+              // polls and prunes it): there is then nothing to snooze.
+              disabled={
+                bulkSnooze.isPending ||
+                bulkSnoozeFilter.isPending ||
+                !canOperate ||
+                (!selectAllMatching && selected.size === 0)
+              }
+              title={
+                operatorTitle ??
+                (!selectAllMatching && selected.size === 0 ? 'No alerts are selected' : undefined)
+              }
             >
               {selectAllMatching
                 ? `Snooze all ${total.toLocaleString()} matching`
@@ -1258,6 +1421,75 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
           </label>
         </div>
       </SlideOverDrawer>
+
+      {/* Bulk acknowledge: the count, and the notes that go with it. */}
+      <SlideOverDrawer
+        open={bulkAckOpen}
+        onOpenChange={(open) => {
+          if (open) setBulkAckOpen(true);
+          else closeBulkAck();
+        }}
+        title={
+          selectAllMatching
+            ? `Acknowledge all ${total.toLocaleString()} matching alerts`
+            : `Acknowledge ${selected.size} alert(s)`
+        }
+        subtitle="Acknowledged alerts leave the open queue. This cannot be undone."
+        size="md"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={closeBulkAck}
+              className="rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs text-text-dim"
+            >
+              Cancel
+            </button>
+            <Button
+              type="button"
+              onClick={() => (selectAllMatching ? bulkAckFilter.mutate() : bulkAck.mutate())}
+              disabled={
+                bulkAck.isPending ||
+                bulkAckFilter.isPending ||
+                !canOperate ||
+                (!selectAllMatching && selected.size === 0)
+              }
+              title={
+                operatorTitle ??
+                (!selectAllMatching && selected.size === 0 ? 'No alerts are selected' : undefined)
+              }
+            >
+              {selectAllMatching
+                ? `Acknowledge all ${total.toLocaleString()}`
+                : `Acknowledge ${selected.size}`}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-text-dim">
+            {selectAllMatching
+              ? `Every open alert matching the current filter (${total.toLocaleString()}) will be acknowledged, including the ones on other pages.`
+              : `${selected.size} selected alert(s) will be acknowledged.`}
+          </p>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-text-dim">
+              Notes (optional)
+            </span>
+            <Textarea
+              className="p-2.5"
+              rows={3}
+              maxLength={4000}
+              value={bulkAckNotes}
+              onChange={(e) => setBulkAckNotes(e.target.value)}
+              placeholder="Applied to every acknowledged alert"
+            />
+            <span className="mt-1 block text-[11px] text-text-faint">
+              Left empty, each alert keeps the notes it already has.
+            </span>
+          </label>
+        </div>
+      </SlideOverDrawer>
     </div>
   );
 }
@@ -1268,12 +1500,20 @@ interface StormIncidentsSubTabProps {
 }
 
 function StormIncidentsSubTab({ onOpenIncident }: StormIncidentsSubTabProps) {
+  // The endpoint pages (`limit`, `offset`) and reports the total; without
+  // them the list stopped at the server's default of 100 incidents.
+  const [page, setPage] = useState(0);
   const { data: incidentsRes, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['storm-incidents'],
-    queryFn: () => apiFetch<{ incidents?: IncidentRow[] | null }>('/admin/api/incidents'),
+    queryKey: ['storm-incidents', page],
+    queryFn: () =>
+      apiFetch<{ incidents?: IncidentRow[] | null; total?: number }>(
+        `/admin/api/incidents?limit=${INCIDENT_PAGE_SIZE}&offset=${page * INCIDENT_PAGE_SIZE}`,
+      ),
+    placeholderData: (previous) => previous,
   });
 
   const incidents: IncidentRow[] = incidentsRes?.incidents ?? [];
+  const incidentTotal = incidentsRes?.total;
 
   // The incident list does not name the device, only its id — so the
   // operator could not even approximate which alerts an incident groups.
@@ -1335,8 +1575,11 @@ function StormIncidentsSubTab({ onOpenIncident }: StormIncidentsSubTabProps) {
         accessorKey: 'started_at',
         header: 'Started',
         cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-text-dim">
-            {formatRelativeTime(row.original.started_at)}
+          <span
+            className="whitespace-nowrap font-mono text-[11px] text-text-dim"
+            title={formatRelativeTime(row.original.started_at)}
+          >
+            {formatShortDateTime(row.original.started_at)}
           </span>
         ),
       },
@@ -1346,6 +1589,7 @@ function StormIncidentsSubTab({ onOpenIncident }: StormIncidentsSubTabProps) {
   );
 
   return (
+    <div className="space-y-3">
     <ResponsiveDataView
       data={incidents}
       columns={columns}
@@ -1368,5 +1612,12 @@ function StormIncidentsSubTab({ onOpenIncident }: StormIncidentsSubTabProps) {
         </div>
       )}
     />
+    <EventPager
+      page={page}
+      total={incidentTotal}
+      pageSize={INCIDENT_PAGE_SIZE}
+      onChange={setPage}
+    />
+    </div>
   );
 }

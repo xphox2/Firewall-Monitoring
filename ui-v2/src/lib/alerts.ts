@@ -16,8 +16,12 @@ export interface AlertRow {
   acknowledged_at?: string | null;
   resolved_at?: string | null;
   snoozed_until?: string | null;
+  /** Who snoozed the alert, for the audit trail. */
+  snoozed_by?: string;
   snoozed_reason?: string;
   notes?: string;
+  /** The notification profile that routed the alert, when one did. */
+  policy_id?: number | null;
   source_addr?: string;
   /** The incident this alert is grouped under (F12), when it is. */
   incident_id?: number | null;
@@ -159,16 +163,25 @@ export function buildAlertBulkFilterQuery(
   return params.toString();
 }
 
-export type AlertState = 'resolved' | 'acknowledged' | 'snoozed' | 'open';
+export type AlertState = 'suppressed' | 'resolved' | 'acknowledged' | 'snoozed' | 'open';
 
+/**
+ * The state shown for an alert.
+ *
+ * A maintenance-suppressed alert comes first: it was raised inside a
+ * maintenance window, nobody was notified, and it is not actionable - so it
+ * must not read as an open alert waiting for an operator.
+ */
 export function alertState(
   alert: {
     acknowledged?: boolean;
     snoozed_until?: string | null;
     resolved_at?: string | null;
+    suppressed?: boolean;
   },
   now: number = Date.now(),
 ): AlertState {
+  if (alert.suppressed) return 'suppressed';
   if (alert.resolved_at) return 'resolved';
   if (alert.acknowledged) return 'acknowledged';
   if (alert.snoozed_until) {
@@ -176,6 +189,118 @@ export function alertState(
     if (Number.isFinite(until) && until > now) return 'snoozed';
   }
   return 'open';
+}
+
+/** The label each state carries in the list and in the detail drawer. */
+export const ALERT_STATE_LABEL: Record<AlertState, string> = {
+  suppressed: 'maint',
+  resolved: 'resolved',
+  acknowledged: 'acknowledged',
+  snoozed: 'snoozed',
+  open: 'open',
+};
+
+/**
+ * Alert types the server raises about ITSELF (its disks, its archive, its
+ * flow summary). Their rows carry no device.
+ */
+export const SERVER_ALERT_TYPES: readonly string[] = [
+  'SERVER_DISK_HIGH',
+  'FLOW_SUMMARY_STALLED',
+  'ARCHIVE_LAG',
+  'ARCHIVE_NEEDS_ATTENTION',
+  'ARCHIVE_SEAL_OVERDUE',
+  'RETENTION_HELD',
+  'ARCHIVE_UNSETTLED_LONG',
+  'ARCHIVE_GATE_UNREADABLE',
+];
+
+/** What the device cell says for an alert, and why. */
+export interface AlertDeviceLabel {
+  /** The text to show. */
+  text: string;
+  /** The device to link to, when the alert has one. */
+  deviceId: number | null;
+  /** An explanation for a device-less row. */
+  title?: string;
+}
+
+/**
+ * The device an alert belongs to.
+ *
+ * A device-less alert is not "unknown": a storm digest is site-wide and a
+ * server alert is about the Firewall-Mon server itself, and the list says
+ * which instead of showing a dash.
+ */
+export function alertDeviceLabel(alert: {
+  device_id?: number;
+  device_name?: string;
+  alert_type?: string;
+}): AlertDeviceLabel {
+  const deviceId = typeof alert.device_id === 'number' && alert.device_id > 0 ? alert.device_id : null;
+  if (deviceId !== null) {
+    return { text: alert.device_name || `DEV-${deviceId}`, deviceId };
+  }
+  if (alert.device_name) return { text: alert.device_name, deviceId: null };
+  if (alert.alert_type === 'SFLOW_SECURITY_DIGEST') {
+    return {
+      text: 'Site-wide',
+      deviceId: null,
+      title: 'Site-wide storm rollup: many sources, no single device',
+    };
+  }
+  if (alert.alert_type && SERVER_ALERT_TYPES.includes(alert.alert_type)) {
+    return {
+      text: 'Firewall-Mon server',
+      deviceId: null,
+      title: 'The Firewall-Mon server itself, not a monitored device',
+    };
+  }
+  return { text: '—', deviceId: null };
+}
+
+/**
+ * The tooltip behind a state badge: when it happened and the notes.
+ * `formatWhen` is the display-timezone formatter.
+ */
+export function alertStateDetail(
+  alert: {
+    acknowledged?: boolean;
+    acknowledged_at?: string | null;
+    resolved_at?: string | null;
+    snoozed_until?: string | null;
+    suppressed?: boolean;
+    notes?: string;
+  },
+  formatWhen: (iso: string) => string,
+  now: number = Date.now(),
+): string {
+  const notes = alert.notes ? ` — ${alert.notes}` : '';
+  switch (alertState(alert, now)) {
+    case 'suppressed':
+      return 'Raised during a maintenance window: no notification was sent';
+    case 'resolved':
+      return `Auto-cleared ${formatWhen(String(alert.resolved_at))}${notes}`;
+    case 'acknowledged':
+      return `${alert.acknowledged_at ? formatWhen(alert.acknowledged_at) : 'Acknowledged'}${notes}`;
+    case 'snoozed':
+      return `Snoozed until ${formatWhen(String(alert.snoozed_until))}`;
+    default:
+      return '';
+  }
+}
+
+/**
+ * The hours of a single snooze.
+ *
+ * The server clamps to 1..720 silently; the form refuses instead, so the
+ * operator is not told "snoozed" for a duration they did not ask for.
+ */
+export function parseSnoozeHours(raw: string): number | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^\d{1,4}$/.test(trimmed)) return null;
+  const hours = Number(trimmed);
+  return hours >= 1 && hours <= 720 ? hours : null;
 }
 
 /** "1–50 of 123" (or "0 of 0"). */
@@ -195,7 +320,7 @@ export function compactBucket(bucket: string): string {
 }
 
 /**
- * Last N trend buckets for the compact bar list. The stats endpoint always
+ * The trend buckets for the compact bar list (the last `maxBars` of them). The stats endpoint always
  * buckets by hour, so multi-day windows are aggregated per day here — twelve
  * hourly bars would otherwise all read "14:00" and cover only half a day.
  */

@@ -156,3 +156,78 @@ export function fleetCaption(vitals: SummaryVitals | null): string | null {
   if (vitals.total === 0) return 'No firewalls monitored';
   return 'All monitored firewalls reachable';
 }
+
+/** The single fleet verdict the header shows. */
+export interface FleetVerdict {
+  severity: 'ok' | 'warn' | 'crit';
+  /** `NOMINAL`, `2 DOWN`, `1 PROBE DOWN`, `3 PENDING` or `PARTIAL DATA`. */
+  label: string;
+  /** The same verdict as a sentence, for the tooltip and screen readers. */
+  detail: string;
+}
+
+/**
+ * The worst-severity readout of the vitals.
+ *
+ * An offline firewall or a stale collector is critical (a collector that
+ * stopped reporting is DOWN, not a warning); collectors awaiting approval
+ * are a warning. A partial snapshot dropped at least one reading, and a
+ * dropped reading arrives as a zero - so "nominal" must not be concluded
+ * from it. A real outage still outranks that caveat.
+ *
+ * Null when there is no snapshot: no verdict is better than a guessed one.
+ */
+export function fleetVerdict(vitals: SummaryVitals | null, partial = false): FleetVerdict | null {
+  if (!vitals) return null;
+  if (vitals.offline > 0) {
+    return {
+      severity: 'crit',
+      label: `${vitals.offline} DOWN`,
+      detail: `${vitals.offline} firewall${vitals.offline === 1 ? '' : 's'} offline`,
+    };
+  }
+  if (vitals.probesStale > 0) {
+    const plural = vitals.probesStale === 1 ? '' : 'S';
+    return {
+      severity: 'crit',
+      label: `${vitals.probesStale} PROBE${plural} DOWN`,
+      detail: `${vitals.probesStale} collector${vitals.probesStale === 1 ? '' : 's'} stopped reporting`,
+    };
+  }
+  if (vitals.probesPending > 0) {
+    return {
+      severity: 'warn',
+      label: `${vitals.probesPending} PENDING`,
+      detail: `${vitals.probesPending} collector${vitals.probesPending === 1 ? '' : 's'} awaiting approval`,
+    };
+  }
+  if (partial) {
+    return {
+      severity: 'warn',
+      label: 'PARTIAL DATA',
+      detail: 'Some readings could not be computed, so the fleet cannot be called nominal',
+    };
+  }
+  return { severity: 'ok', label: 'NOMINAL', detail: 'Every firewall and collector is reporting' };
+}
+
+/**
+ * The caption under the collector count.
+ *
+ * "Heartbeat nominal" may only be said when no collector is stale: the card
+ * used to say it while collectors were offline.
+ */
+export function collectorCaption(vitals: SummaryVitals | null): {
+  text: string;
+  severity: 'ok' | 'warn' | 'crit';
+} | null {
+  if (!vitals) return null;
+  const parts: string[] = [];
+  if (vitals.probesStale > 0) parts.push(`${vitals.probesStale} offline`);
+  if (vitals.probesPending > 0) parts.push(`${vitals.probesPending} awaiting approval`);
+  if (parts.length > 0) {
+    return { text: parts.join(' · '), severity: vitals.probesStale > 0 ? 'crit' : 'warn' };
+  }
+  if (vitals.probesActive === 0) return { text: 'No collectors registered', severity: 'warn' };
+  return { text: 'Every collector is reporting', severity: 'ok' };
+}

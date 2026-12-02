@@ -48,7 +48,8 @@ test('the site override drawer loads, saves the whole override, and hands a blan
 
   await page.goto('/admin/v2/collectors?tab=sites');
   await dataRow(page, 'HQ')
-    .getByRole('button', { name: 'Alert thresholds & routing for this site' })
+    // The button is named after its site, so each row's control is distinct.
+    .getByRole('button', { name: 'Alert overrides for site HQ' })
     .click();
 
   // A stored 0 is "inherit", so it is shown blank; a set value is shown.

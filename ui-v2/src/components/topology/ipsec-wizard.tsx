@@ -28,6 +28,15 @@ import {
   type PreviewResponseWire,
   type ProfileName,
 } from '@/lib/ipsec';
+import {
+  capabilitySummary,
+  fallbackHints,
+  groupLanes,
+  laneFlagFor,
+  laneFlags,
+  toggleLaneGroup,
+  trafficMatrix,
+} from '@/lib/ipsec-wizard';
 import { IpsecEndForm, type WizardDevice } from './ipsec-end-form';
 import { Input, Select } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -94,6 +103,10 @@ export function IpsecWizard({
   const [phase, setPhase] = useState<Phase>('design');
   const [form, setForm] = useState<IntentForm>(emptyForm);
   const [caps, setCaps] = useState<CapabilitiesResponse | null>(null);
+  // The vendor pair `caps` was answered for. After a device switch the old
+  // answer stays on screen until the new one arrives, and its per-end facts
+  // (does this vendor name an inside interface?) describe the PREVIOUS vendor.
+  const [capsPair, setCapsPair] = useState('');
   const [hints, setHints] = useState<Record<number, IpsecHints>>({});
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   // The exact intent the preview was rendered for. Save is offered only while
@@ -141,7 +154,8 @@ export function IpsecWizard({
           peer_ip: string;
           egress_iface: string;
           gateway: string;
-          lan_ifaces?: string[];
+          lan_iface?: string;
+          lan_ifaces?: string[] | null;
           local_id: { type: string; value: string };
           dynamic: boolean;
           protected_subnets: string[];
@@ -181,7 +195,15 @@ export function IpsecWizard({
               dynamic: e.dynamic,
               egressIface: e.egress_iface,
               gateway: e.gateway,
-              lanIfaces: e.lan_ifaces ?? [],
+              // A tunnel stored before the list existed carries only the
+              // singular field. Reading it as "no inside interface" would
+              // drop the stored port from the next save.
+              lanIfaces:
+                (e.lan_ifaces ?? []).length > 0
+                  ? (e.lan_ifaces ?? [])
+                  : e.lan_iface
+                    ? [e.lan_iface]
+                    : [],
               localId: { type: e.local_id?.type ?? 'fqdn', value: e.local_id?.value ?? '' },
               protectedSubnets: e.protected_subnets ?? [],
             })) as [EndForm, EndForm],
@@ -264,17 +286,29 @@ export function IpsecWizard({
   }, [eligibleDevices, devices, form.ends]);
 
   // --- the devices' hints ------------------------------------------------------
-  const loadHints = useCallback(async (deviceId: number) => {
-    if (!deviceId) return;
-    try {
-      const res = await apiFetch<IpsecHints>(`/admin/api/devices/${deviceId}/ipsec-hints`);
-      setHints((prev) => ({ ...prev, [deviceId]: res }));
-    } catch {
-      // A device that has never been polled returns empty hints, and a
-      // device the server does not know 404s. Either way the fields stay
-      // editable.
-    }
-  }, []);
+  const loadHints = useCallback(
+    async (deviceId: number) => {
+      if (!deviceId) return;
+      try {
+        const res = await apiFetch<IpsecHints | null>(`/admin/api/devices/${deviceId}/ipsec-hints`);
+        setHints((prev) => ({
+          ...prev,
+          [deviceId]: {
+            ...(res ?? {}),
+            interfaces: res?.interfaces ?? [],
+            lan_subnets: res?.lan_subnets ?? [],
+          },
+        }));
+      } catch {
+        // The hints could not be read. Degrade rather than leave the end
+        // blank: the device's management address stays on offer as the peer
+        // IP, and every interface field stays hand-editable.
+        const managementIp = devices.find((d) => d.id === deviceId)?.ip_address;
+        setHints((prev) => ({ ...prev, [deviceId]: fallbackHints(managementIp) }));
+      }
+    },
+    [devices],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -299,6 +333,7 @@ export function IpsecWizard({
       .then((res) => {
         if (cancelled) return;
         setCaps(res);
+        setCapsPair(`${vendorA}|${vendorB}`);
         setForm((prev) => {
           const modes = res.allowed?.modes ?? [];
           const next = { ...prev, profiles: res.profiles ?? prev.profiles };
@@ -355,22 +390,57 @@ export function IpsecWizard({
     });
   };
 
+  // --- the inside interface -----------------------------------------------------
+  //
+  // Only a vendor whose rules NAME an inside interface is asked for one.
+  // While the capabilities are unknown the field stays: a value the operator
+  // may have to supply must not be hidden on a guess.
+  // An answer for another vendor pair counts as unknown: hiding the picker on
+  // it would skip the inside-port defaults of a device that needs them.
+  // The pair is read from the PICKED devices, not from the form: right after
+  // a pick the form still carries the previous device's vendor for one
+  // render, and an end form that saw the old vendor's "no inside interface"
+  // then would skip the new device's inside-port defaults.
+  const pickedVendor = (index: 0 | 1) =>
+    devices.find((d) => d.id === form.ends[index].deviceId)?.vendor ?? form.ends[index].vendor;
+  const capsCurrent =
+    capsPair === `${vendorA}|${vendorB}` &&
+    capsPair === `${pickedVendor(0)}|${pickedVendor(1)}`;
+  const usesLan: [boolean, boolean] = [
+    !capsCurrent || caps?.a?.uses_lan_iface !== false,
+    !capsCurrent || caps?.b?.uses_lan_iface !== false,
+  ];
+  // A hidden field must not keep riding the payload: a leftover name can
+  // raise a blocking finding against a field the operator can no longer see.
+  useEffect(() => {
+    setForm((prev) => {
+      const clearA = !usesLan[0] && prev.ends[0].lanIfaces.length > 0;
+      const clearB = !usesLan[1] && prev.ends[1].lanIfaces.length > 0;
+      if (!clearA && !clearB) return prev;
+      const ends = [...prev.ends] as [EndForm, EndForm];
+      if (clearA) ends[0] = { ...ends[0], lanIfaces: [] };
+      if (clearB) ends[1] = { ...ends[1], lanIfaces: [] };
+      return { ...prev, ends };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usesLan[0], usesLan[1], form.ends[0].lanIfaces.length, form.ends[1].lanIfaces.length]);
+
   // --- the paths phase ----------------------------------------------------------
-  const paths = useMemo(() => {
-    const out: Array<{ key: string; a: string; b: string; disabled: boolean }> = [];
-    for (const aNet of form.ends[0].protectedSubnets) {
-      for (const bNet of form.ends[1].protectedSubnets) {
-        // CANONICAL, or not at all. The server compares the stored key
-        // exactly against its own canonical form, so a raw key would leave
-        // the path ENABLED even though the operator turned it off - a
-        // silent fail-open the server only warns about.
-        const key = pathKey(aNet, bNet);
-        if (!key) continue;
-        out.push({ key, a: aNet, b: bNet, disabled: Boolean(form.disabledPaths[key]) });
-      }
-    }
-    return out;
-  }, [form.ends, form.disabledPaths]);
+  //
+  // What the two devices will hold. The Paths screen and the Verify table
+  // are both drawn from this one model, so they cannot disagree. The keys
+  // are CANONICAL, or absent: the server compares a stored key exactly
+  // against its own canonical form, so a raw key would leave the path
+  // ENABLED even though the operator turned it off - a silent fail-open the
+  // server only warns about.
+  const aNets = form.ends[0].protectedSubnets;
+  const bNets = form.ends[1].protectedSubnets;
+  const matrix = useMemo(
+    () => trafficMatrix(aNets, bNets, form.mode, form.disabledPaths),
+    [aNets, bNets, form.mode, form.disabledPaths],
+  );
+  const laneGroups = useMemo(() => groupLanes(matrix.lanes), [matrix]);
+  const storedDisabled = Object.values(form.disabledPaths).filter(Boolean).length;
 
   // The paths whose key cannot be canonicalised. A path the server cannot
   // match would stay enabled even if it were "disabled", so the toggle is not
@@ -390,6 +460,19 @@ export function IpsecWizard({
       ...prev,
       disabledPaths: { ...prev.disabledPaths, [key]: !prev.disabledPaths[key] },
     }));
+  };
+
+  // One click for a whole site-A network instead of one per path.
+  const toggleGroup = (aNet: string) => {
+    setForm((prev) => {
+      const lanes = trafficMatrix(
+        prev.ends[0].protectedSubnets,
+        prev.ends[1].protectedSubnets,
+        prev.mode,
+        prev.disabledPaths,
+      ).lanes.filter((lane) => lane.a === aNet);
+      return { ...prev, disabledPaths: toggleLaneGroup(prev.disabledPaths, lanes) };
+    });
   };
 
   // --- the preview --------------------------------------------------------------
@@ -415,6 +498,26 @@ export function IpsecWizard({
   const blocking = (preview?.validation ?? []).filter((f) => f.severity === 'block');
   const currentIntent = useMemo(() => JSON.stringify(buildIntent(form)), [form]);
   const previewIsCurrent = preview !== null && previewedIntent === currentIntent;
+
+  // The findings of the CURRENT preview, placed where they apply: on the end
+  // they are about, and on the path whose subnet they name. A preview of an
+  // earlier design says nothing about this one, so it places nothing.
+  const liveFindings = previewIsCurrent ? (preview?.validation ?? []) : [];
+  const endFindings: [Finding[], Finding[]] = [
+    liveFindings.filter((f) => findingScope(f) === 'A'),
+    liveFindings.filter((f) => findingScope(f) === 'B'),
+  ];
+  const flags = useMemo(() => laneFlags(liveFindings), [liveFindings]);
+  // Route-based draws no per-path rows, so a marker on that tab would send
+  // the operator to a screen with nothing on it.
+  const flaggedLanes = matrix.routed
+    ? 0
+    : matrix.lanes.filter((lane) => laneFlagFor(flags, lane) !== null).length;
+
+  const deviceNameOf = (index: 0 | 1) =>
+    devices.find((d) => d.id === form.ends[index].deviceId)?.name ?? `End ${index === 0 ? 'A' : 'B'}`;
+  const bothPicked = form.ends[0].deviceId > 0 && form.ends[1].deviceId > 0;
+  const capabilityNote = capabilitySummary(caps?.allowed);
 
   // --- the Custom crypto --------------------------------------------------------
   const changeCustom = (control: CustomControl, value: string | boolean) =>
@@ -508,8 +611,13 @@ export function IpsecWizard({
       subtitle="The name, the VTI subnet and the inner IPs are assigned by the server."
       size="2xl"
       tabs={[
-        { id: 'design', label: '1 · Design' },
-        { id: 'paths', label: '2 · Paths' },
+        {
+          id: 'design',
+          label: '1 · Design',
+          // How many findings sit on the two ends' fields.
+          badge: endFindings[0].length + endFindings[1].length || undefined,
+        },
+        { id: 'paths', label: '2 · Paths', badge: flaggedLanes || undefined },
         { id: 'verify', label: '3 · Verify' },
       ]}
       activeTab={phase}
@@ -575,8 +683,23 @@ export function IpsecWizard({
         </div>
       ) : null}
 
+      {/* What is being designed, at a glance, on every phase. */}
+      {bothPicked ? (
+        <p className="font-mono text-[11px] text-text-dim">
+          {deviceNameOf(0)} ↔ {deviceNameOf(1)} · {form.mode}
+          {matrix.lanes.length > 0
+            ? matrix.routed
+              ? ` · ${matrix.lanes.length} network pair${matrix.lanes.length === 1 ? '' : 's'} by route · 1 child SA (phase 2)`
+              : ` · ${matrix.childCount} of ${matrix.lanes.length} path${matrix.lanes.length === 1 ? '' : 's'} carried · ${matrix.childCount} child SA${matrix.childCount === 1 ? '' : 's'} (phase 2)`
+            : ''}
+        </p>
+      ) : null}
+
       {phase === 'design' && (
         <div className="space-y-4">
+          {capabilityNote ? (
+            <p className="text-[11px] text-text-faint">Both ends support: {capabilityNote}</p>
+          ) : null}
           {duplicatePartners.length > 0 ? (
             <p className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text">
               These two already have {duplicatePartners.length} tunnel
@@ -596,6 +719,8 @@ export function IpsecWizard({
               hints={hints[form.ends[0].deviceId]}
               idTypes={caps?.allowed?.id_types ?? []}
               otherDeviceId={form.ends[1].deviceId || null}
+              usesLanIface={usesLan[0]}
+              findings={endFindings[0]}
             />
             <IpsecEndForm
               label="B"
@@ -605,6 +730,8 @@ export function IpsecWizard({
               hints={hints[form.ends[1].deviceId]}
               idTypes={caps?.allowed?.id_types ?? []}
               otherDeviceId={form.ends[0].deviceId || null}
+              usesLanIface={usesLan[1]}
+              findings={endFindings[1]}
             />
           </div>
 
@@ -710,57 +837,162 @@ export function IpsecWizard({
 
       {phase === 'paths' && (
         <div className="space-y-3">
-          <p className="text-xs text-text-dim">
-            Every path between a protected subnet on one side and one on the other
-            is enabled unless it is turned off here. A path the server does not
-            recognise is silently left enabled, so the keys are canonicalised.
-          </p>
-          {paths.length === 0 ? (
+          {matrix.lanes.length === 0 ? (
             <p className="text-xs text-text-faint">
-              Add protected subnets to both ends first.
+              Add the networks each site shares (the protected subnets of both ends) to see what
+              this tunnel will carry.
             </p>
-          ) : uncanonicalisable > 0 ? (
-            <p className="text-xs text-sig-warn-text">
-              {uncanonicalisable} path(s) cannot be toggled: their subnet is not
-              IPv4, and a path key the server cannot match would silently stay
-              enabled. Those paths stay enabled.
-            </p>
-          ) : (
-            <div className="overflow-hidden rounded-lg border border-border">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-bg-panel text-[11px] uppercase tracking-wider text-text-faint">
-                    <th className="px-3 py-2 font-semibold">End A subnet</th>
-                    <th className="px-3 py-2 font-semibold">End B subnet</th>
-                    <th className="px-3 py-2 font-semibold">Path</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/70">
-                  {paths.map((p) => (
-                    <tr key={p.key}>
-                      <td className="px-3 py-2 font-mono text-text-dim">{p.a}</td>
-                      <td className="px-3 py-2 font-mono text-text-dim">{p.b}</td>
-                      <td className="px-3 py-2">
-                        <button
-                          type="button"
-                          onClick={() => togglePath(p.key)}
-                          aria-pressed={p.disabled}
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold uppercase',
-                            p.disabled
-                              ? 'bg-sig-crit/15 text-sig-crit-text'
-                              : 'bg-sig-ok/15 text-sig-ok-text',
-                          )}
-                        >
-                          {p.disabled ? <X className="h-3 w-3" /> : <Check className="h-3 w-3" />}
-                          {p.disabled ? 'Disabled' : 'Enabled'}
-                        </button>
-                      </td>
+          ) : matrix.routed ? (
+            <>
+              {/*
+                Route-based negotiates ONE 0.0.0.0/0 child and steers by
+                route, so there is no per-path selector to switch off. The
+                toggles are shown, disabled, with the reason: a control the
+                device cannot honour must not look live.
+              */}
+              <p className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-xs text-text-dim">
+                Route-based: the devices negotiate a single 0.0.0.0/0 selector and steer with static
+                routes, so individual paths cannot be switched off here. {deviceNameOf(0)} installs{' '}
+                {matrix.aRoutes.length} route{matrix.aRoutes.length === 1 ? '' : 's'};{' '}
+                {deviceNameOf(1)} installs {matrix.bRoutes.length}.
+              </p>
+              {storedDisabled > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text">
+                  <span>
+                    {storedDisabled} path{storedDisabled === 1 ? ' is' : 's are'} marked as switched
+                    off from a policy-based design. A route-based tunnel ignores that, and the
+                    server will warn about it.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setForm((prev) => ({ ...prev, disabledPaths: {} }))}
+                    className="rounded border border-sig-warn/40 px-2 py-1 text-[11px] font-semibold hover:bg-sig-warn/10"
+                  >
+                    Clear the selection
+                  </button>
+                </div>
+              ) : null}
+              <div className="overflow-hidden rounded-lg border border-border">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border bg-bg-panel text-[11px] uppercase tracking-wider text-text-faint">
+                      <th scope="col" className="px-3 py-2 font-semibold">{deviceNameOf(0)}</th>
+                      <th scope="col" className="px-3 py-2 font-semibold">{deviceNameOf(1)}</th>
+                      <th scope="col" className="px-3 py-2 font-semibold">Path</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-border/70">
+                    {matrix.lanes.map((lane) => (
+                      <tr key={`${lane.a}|${lane.b}`}>
+                        <td className="px-3 py-2 font-mono text-text-dim">{lane.a}</td>
+                        <td className="px-3 py-2 font-mono text-text-dim">{lane.b}</td>
+                        <td className="px-3 py-2">
+                          <button
+                            type="button"
+                            disabled
+                            aria-pressed="true"
+                            title="Route-based mode has no per-path selector: the device cannot switch a single path off. Use a policy-based tunnel to carry only some paths."
+                            className="inline-flex cursor-not-allowed items-center gap-1 rounded bg-bg-panel px-2 py-0.5 text-[11px] font-semibold uppercase text-text-faint opacity-70"
+                          >
+                            <Check className="h-3 w-3" />
+                            Routed
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-text-dim">
+                Every path between a protected subnet on one side and one on the other is carried
+                unless it is switched off here. Each carried path is one child SA (phase 2) on both
+                devices.
+              </p>
+              {uncanonicalisable > 0 ? (
+                <p className="text-xs text-sig-warn-text">
+                  {uncanonicalisable} path(s) cannot be toggled: their subnet is not IPv4, and a
+                  path key the server cannot match would silently stay enabled. Those paths stay
+                  carried.
+                </p>
+              ) : null}
+              <div className="space-y-2">
+                {laneGroups.map((group) => {
+                  const toggleable = group.lanes.some((lane) => lane.key);
+                  const pressed =
+                    group.on === group.lanes.length ? 'true' : group.on === 0 ? 'false' : 'mixed';
+                  return (
+                    <div key={group.a} className="overflow-hidden rounded-lg border border-border">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(group.a)}
+                        disabled={!toggleable}
+                        aria-pressed={pressed}
+                        title="Switch every path from this network on or off"
+                        className="flex w-full items-center justify-between gap-2 border-b border-border bg-bg-panel px-3 py-2 text-left text-xs font-semibold text-text hover:bg-bg-hover disabled:cursor-not-allowed"
+                      >
+                        <span className="font-mono">{group.a}</span>
+                        <span className="text-[11px] font-normal text-text-dim">
+                          on {group.on} of {group.lanes.length}
+                        </span>
+                      </button>
+                      <ul className="divide-y divide-border/70">
+                        {group.lanes.map((lane) => {
+                          const flag = laneFlagFor(flags, lane);
+                          return (
+                            <li
+                              key={`${lane.a}|${lane.b}`}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                            >
+                              <span className="font-mono text-xs text-text-dim">
+                                {lane.a} <span className="text-text-faint">↔</span> {lane.b}
+                                {flag ? (
+                                  <span
+                                    className={cn(
+                                      'ml-2 font-sans text-[10px]',
+                                      flag.severity === 'block'
+                                        ? 'text-sig-crit-text'
+                                        : 'text-sig-warn-text',
+                                    )}
+                                  >
+                                    {flag.message}
+                                  </span>
+                                ) : null}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => togglePath(lane.key)}
+                                disabled={!lane.key}
+                                aria-pressed={lane.enabled}
+                                aria-label={`${lane.a} to ${lane.b}: ${lane.enabled ? 'carried' : 'not carried'}`}
+                                title={
+                                  !lane.key
+                                    ? 'This path cannot be switched off: its subnet is not IPv4.'
+                                    : lane.enabled
+                                      ? 'Carried — click to stop carrying it'
+                                      : 'Not carried — click to carry it'
+                                }
+                                className={cn(
+                                  'inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold uppercase disabled:cursor-not-allowed disabled:opacity-60',
+                                  lane.enabled
+                                    ? 'bg-sig-ok/15 text-sig-ok-text'
+                                    : 'bg-sig-crit/15 text-sig-crit-text',
+                                )}
+                              >
+                                {lane.enabled ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
+                                {lane.enabled ? 'Enabled' : 'Disabled'}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
       )}
@@ -812,6 +1044,76 @@ export function IpsecWizard({
               The name, the VTI subnet and the inner IPs are placeholders until the
               tunnel is saved.
             </p>
+          ) : null}
+
+          {/*
+            What the devices will hold, stated before anything is saved: which
+            network pairs are carried, which are switched off, and how many
+            child SAs that makes. It is the Paths screen's own model.
+          */}
+          {bothPicked ? (
+            <div className="space-y-1.5">
+              <h3 className="text-xs font-semibold text-text">What this tunnel carries</h3>
+              {matrix.lanes.length === 0 ? (
+                <p className="text-[11px] text-text-faint">
+                  Both sites need at least one network before this tunnel carries anything.
+                </p>
+              ) : (
+                <>
+                  <div className="overflow-hidden rounded-lg border border-border">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-border bg-bg-panel text-[11px] uppercase tracking-wider text-text-faint">
+                          <th scope="col" className="px-3 py-1.5 font-semibold">{deviceNameOf(0)}</th>
+                          <th scope="col" className="px-3 py-1.5 font-semibold">{deviceNameOf(1)}</th>
+                          <th scope="col" className="px-3 py-1.5 font-semibold">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/70">
+                        {matrix.lanes.map((lane) => {
+                          const flag = matrix.routed ? null : laneFlagFor(flags, lane);
+                          return (
+                            <tr key={`${lane.a}|${lane.b}`}>
+                              <td className="px-3 py-1.5 font-mono text-text-dim">{lane.a}</td>
+                              <td className="px-3 py-1.5 font-mono text-text-dim">{lane.b}</td>
+                              <td
+                                className={cn(
+                                  'px-3 py-1.5 text-[11px] font-semibold',
+                                  !lane.enabled
+                                    ? 'text-sig-crit-text'
+                                    : flag
+                                      ? 'text-sig-warn-text'
+                                      : 'text-sig-ok-text',
+                                )}
+                              >
+                                {!lane.enabled
+                                  ? 'not carried'
+                                  : flag
+                                    ? '⚠ see Paths'
+                                    : matrix.routed
+                                      ? 'carried (by route)'
+                                      : 'carried'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="text-[11px] text-text-dim">
+                    {matrix.routed
+                      ? 'Route-based: one 0.0.0.0/0 child SA carries everything; the networks above are steered by static routes.'
+                      : `${matrix.childCount} child SA${matrix.childCount === 1 ? '' : 's'} (phase 2) will exist on each device.`}
+                  </p>
+                  {matrix.routed ? (
+                    <p className="font-mono text-[11px] text-text-faint">
+                      {deviceNameOf(0)} routes: {matrix.aRoutes.join(', ') || '—'} · {deviceNameOf(1)}{' '}
+                      routes: {matrix.bRoutes.join(', ') || '—'}
+                    </p>
+                  ) : null}
+                </>
+              )}
+            </div>
           ) : null}
 
           {preview && preview.ends.length === 0 ? (

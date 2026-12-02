@@ -17,8 +17,19 @@ import {
   Terminal,
   ShieldCheck,
 } from 'lucide-react';
-import { apiFetch, SystemSetting } from '@/lib/api';
-import { cn } from '@/lib/utils';
+import { apiFetch, hasMinRole, SystemSetting, type MeResponse } from '@/lib/api';
+import { cn, formatDateTime } from '@/lib/utils';
+import {
+  ircStatusTone,
+  ircTestBlocker,
+  ircTestBody,
+  ircTestOmitsStoredSecret,
+  joinedChannels,
+  sendableServers,
+  statusIntervalMinutes,
+  statusIntervalSeconds,
+  type IrcTone,
+} from '@/lib/irc';
 import { StickySaveBar } from '@/components/ui/sticky-save-bar';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -105,6 +116,13 @@ interface IRCCommand {
   admin_only: boolean;
 }
 
+const IRC_TONE_CLASS: Record<IrcTone, string> = {
+  ok: 'bg-sig-ok/15 text-sig-ok-text',
+  warn: 'bg-sig-warn/15 text-sig-warn-text',
+  crit: 'bg-sig-crit/15 text-sig-crit-text',
+  mute: 'bg-bg-panel text-text-dim',
+};
+
 const SMTP_KEYS = [
   'email_enabled',
   'smtp_host',
@@ -127,7 +145,29 @@ const WEBHOOK_KEYS = [
 
 export function IntegrationsWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = (searchParams.get('tab') as IntegrationsSubTab) || 'smtp';
+  /*
+   * The SMTP and webhook tabs read and write `/admin/api/settings`, which is
+   * admin-only for every method, the read included. For any other role those
+   * tabs could only show a refusal, so they are not offered: the page opens
+   * on the IRC tab, whose command list every role may read.
+   */
+  const { data: me, isLoading: meLoading } = useQuery({
+    queryKey: ['me'],
+    queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
+  });
+  const isAdmin = me?.role === 'admin';
+  const requestedTab = searchParams.get('tab') as IntegrationsSubTab | null;
+  const wantedTab: IntegrationsSubTab =
+    requestedTab === 'smtp' || requestedTab === 'webhooks' || requestedTab === 'irc'
+      ? requestedTab
+      : 'smtp';
+  // Nothing is rendered (and no admin-only request is made) until the role
+  // is known; a deep link to the IRC tab needs no role to open.
+  const activeTab: IntegrationsSubTab | null =
+    wantedTab === 'irc' ? 'irc' : meLoading ? null : isAdmin ? wantedTab : 'irc';
+  const adminTabTitle = meLoading ? 'Checking your role…' : 'Admin role required';
+  // Only a tab the link asked for by name is worth a notice.
+  const redirectedFromAdminTab = !meLoading && !isAdmin && requestedTab !== null && wantedTab !== 'irc';
 
   const setTab = (tab: IntegrationsSubTab) => {
     setSearchParams({ tab }, { replace: true });
@@ -153,8 +193,11 @@ export function IntegrationsWorkspace() {
           <button
             type="button"
             onClick={() => setTab('smtp')}
+            disabled={!isAdmin}
+            title={isAdmin ? undefined : adminTabTitle}
+            aria-pressed={activeTab === 'smtp'}
             className={cn(
-              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
               activeTab === 'smtp'
                 ? 'bg-bg-card text-text shadow-xs border border-border'
                 : 'text-text-dim hover:text-text'
@@ -166,8 +209,11 @@ export function IntegrationsWorkspace() {
           <button
             type="button"
             onClick={() => setTab('webhooks')}
+            disabled={!isAdmin}
+            title={isAdmin ? undefined : adminTabTitle}
+            aria-pressed={activeTab === 'webhooks'}
             className={cn(
-              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
               activeTab === 'webhooks'
                 ? 'bg-bg-card text-text shadow-xs border border-border'
                 : 'text-text-dim hover:text-text'
@@ -179,6 +225,7 @@ export function IntegrationsWorkspace() {
           <button
             type="button"
             onClick={() => setTab('irc')}
+            aria-pressed={activeTab === 'irc'}
             className={cn(
               'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
               activeTab === 'irc'
@@ -192,6 +239,19 @@ export function IntegrationsWorkspace() {
         </div>
       </div>
 
+      {redirectedFromAdminTab && (
+        <p
+          role="status"
+          className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-xs text-text-dim"
+        >
+          Email and webhook settings need the admin role. Showing the IRC tab instead.
+        </p>
+      )}
+      {activeTab === null && (
+        <p role="status" className="p-6 text-center text-xs text-text-dim">
+          Checking your role…
+        </p>
+      )}
       {activeTab === 'smtp' && <SmtpSubTab />}
       {activeTab === 'webhooks' && <WebhooksSubTab />}
       {activeTab === 'irc' && <IrcBotsSubTab />}
@@ -475,6 +535,20 @@ function SmtpSubTab() {
                   <div className="text-[11px] opacity-85 mt-0.5">
                     Total time: {smtpDiag.total_ms}ms • Auth: {smtpDiag.auth_method}
                   </div>
+                )}
+                {/* The session that was attempted: where, from whom, to whom. */}
+                {(smtpDiag.host || smtpDiag.from || smtpDiag.to) && (
+                  <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 font-mono text-[11px] opacity-85">
+                    <dt>Host</dt>
+                    <dd className="break-all">
+                      {smtpDiag.host || '—'}
+                      {smtpDiag.port ? `:${smtpDiag.port}` : ''}
+                    </dd>
+                    <dt>From</dt>
+                    <dd className="break-all">{smtpDiag.from || '—'}</dd>
+                    <dt>To</dt>
+                    <dd className="break-all">{smtpDiag.to || '—'}</dd>
+                  </dl>
                 )}
               </div>
             </div>
@@ -816,18 +890,61 @@ function IrcBotsSubTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: serversList, isLoading } = useQuery({
+  /*
+   * The role the server demands, per route (cmd/api/main.go RequireRole):
+   *
+   *   - /admin/api/irc/servers, /servers/:id, /servers/test and
+   *     /admin/api/irc/channels, /channels/:id are admin-only for EVERY
+   *     method, the reads included (they expose credential material);
+   *   - connect / disconnect, send and the commands' create / update /
+   *     delete are ordinary mutations: operator;
+   *   - GET /admin/api/irc/commands is a read: viewer.
+   */
+  const { data: me, isLoading: meLoading } = useQuery({
+    queryKey: ['me'],
+    queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
+  });
+  const isAdmin = me?.role === 'admin';
+  const canOperate = hasMinRole(me?.role, 'operator');
+  const adminTitle = meLoading ? 'Checking your role…' : 'Admin role required';
+  const operatorTitle = meLoading ? 'Checking your role…' : 'Operator role required';
+
+  const {
+    data: serversList,
+    isLoading,
+    isError: serversError,
+    error: serversErrorDetail,
+    refetch: refetchServers,
+  } = useQuery({
     queryKey: ['irc-servers'],
     queryFn: () => apiFetch<IRCServer[]>('/admin/api/irc/servers'),
+    // Admin-only, the read included: any other role would only earn a 403.
+    enabled: isAdmin,
     refetchInterval: 15_000,
   });
 
-  const { data: channelsList } = useQuery({
+  const {
+    data: channelsList,
+    isLoading: channelsLoading,
+    isError: channelsError,
+    error: channelsErrorDetail,
+    refetch: refetchChannels,
+  } = useQuery({
     queryKey: ['irc-channels'],
     queryFn: () => apiFetch<IRCChannel[]>('/admin/api/irc/channels'),
+    enabled: isAdmin,
+    // The join state changes as the bot connects: the Send picker offers
+    // only joined channels, so it has to follow.
+    refetchInterval: 15_000,
   });
 
-  const { data: commandsList } = useQuery({
+  const {
+    data: commandsList,
+    isLoading: commandsLoading,
+    isError: commandsError,
+    error: commandsErrorDetail,
+    refetch: refetchCommands,
+  } = useQuery({
     queryKey: ['irc-commands'],
     queryFn: () => apiFetch<IRCCommand[]>('/admin/api/irc/commands'),
   });
@@ -890,6 +1007,39 @@ function IrcBotsSubTab() {
       toast({ title: 'Failed to save IRC server', description: err.message, variant: 'error' });
     },
   });
+
+  /*
+   * Test the connection WITHOUT saving.
+   *
+   * The handler dials with the values in the request and answers 200 with
+   * `{ success, message }` either way; a refused host or port is a 400.
+   * The result is kept next to the form, not only in a toast: the message
+   * of a failed registration is the thing the operator needs to read.
+   */
+  const [serverTest, setServerTest] = useState<{ success: boolean; message: string } | null>(null);
+  const testServerMutation = useMutation({
+    mutationFn: async () =>
+      apiFetch<{ success?: boolean; message?: string }>('/admin/api/irc/servers/test', {
+        method: 'POST',
+        body: ircTestBody(editingServer),
+      }),
+    onSuccess: (res) => {
+      setServerTest({
+        success: res?.success === true,
+        message: res?.message || (res?.success ? 'Connection successful' : 'Connection failed'),
+      });
+    },
+    onError: (err: Error) => {
+      setServerTest({ success: false, message: err.message });
+    },
+  });
+  const serverTestBlocker = ircTestBlocker(editingServer);
+  const openServerDrawer = (server: Partial<IRCServer>) => {
+    setEditingServer(server);
+    setServerTest(null);
+    testServerMutation.reset();
+    setServerDrawerOpen(true);
+  };
 
   const toggleConnectionMutation = useMutation({
     mutationFn: async ({ id, action }: { id: number; action: 'connect' | 'disconnect' }) =>
@@ -1016,8 +1166,8 @@ function IrcBotsSubTab() {
       apiFetch('/admin/api/irc/send', {
         method: 'POST',
         body: {
-          server_id: sendServerId || servers[0]?.id,
-          channel: sendTarget,
+          server_id: activeSendServerId,
+          channel: activeSendTarget,
           message: sendMessageText,
         },
       }),
@@ -1036,11 +1186,35 @@ function IrcBotsSubTab() {
         accessorKey: 'name',
         header: 'Server',
         cell: ({ row }) => (
-          <div>
+          <div className="min-w-0">
             <div className="font-semibold text-text">{row.original.name}</div>
             <div className="text-[11px] font-mono text-text-dim">
-              {row.original.server_host}:{row.original.server_port} {row.original.use_tls ? '(TLS)' : ''}
+              {row.original.server_host}:{row.original.server_port}{' '}
+              {row.original.use_tls ? '(TLS)' : '(no TLS)'}
             </div>
+            {/* The server's channels and their join state. */}
+            {(row.original.channels ?? []).length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-1">
+                {(row.original.channels ?? []).map((ch) => (
+                  <span
+                    key={ch.id}
+                    className={cn(
+                      'rounded px-1.5 py-0.5 font-mono text-[10px]',
+                      IRC_TONE_CLASS[ircStatusTone(ch.status)],
+                    )}
+                  >
+                    {ch.channel_name}
+                    {ch.status ? ` · ${ch.status}` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+            {/* Why the server is in the error state. */}
+            {row.original.last_error ? (
+              <div className="mt-1 break-words text-[11px] text-sig-crit-text">
+                Error: {row.original.last_error}
+              </div>
+            ) : null}
           </div>
         ),
       },
@@ -1053,16 +1227,22 @@ function IrcBotsSubTab() {
         accessorKey: 'status',
         header: 'Status',
         cell: ({ row }) => (
-          <span
-            className={cn(
-              'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
-              row.original.status === 'connected'
-                ? 'bg-sig-ok/15 text-sig-ok-text'
-                : 'bg-bg-panel text-text-dim'
-            )}
-          >
-            {row.original.status || (row.original.enabled ? 'disconnected' : 'disabled')}
-          </span>
+          <div>
+            <span
+              className={cn(
+                'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+                IRC_TONE_CLASS[ircStatusTone(row.original.status)],
+              )}
+            >
+              {row.original.status || (row.original.enabled ? 'disconnected' : 'disabled')}
+            </span>
+            {row.original.last_connected &&
+            !row.original.last_connected.startsWith('0001-') ? (
+              <div className="mt-0.5 font-mono text-[10px] text-text-faint">
+                last connected {formatDateTime(row.original.last_connected)}
+              </div>
+            ) : null}
+          </div>
         ),
       },
       {
@@ -1073,34 +1253,43 @@ function IrcBotsSubTab() {
             {row.original.status === 'connected' ? (
               <button
                 type="button"
+                disabled={!canOperate}
+                title={canOperate ? undefined : operatorTitle}
                 onClick={() => toggleConnectionMutation.mutate({ id: row.original.id, action: 'disconnect' })}
-                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
+                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <PowerOff className="h-3 w-3" /> Disconnect
               </button>
             ) : (
               <button
                 type="button"
+                disabled={!canOperate}
+                title={canOperate ? undefined : operatorTitle}
                 onClick={() => toggleConnectionMutation.mutate({ id: row.original.id, action: 'connect' })}
-                className="flex items-center gap-1 rounded border border-sig-ok/40 bg-sig-ok/10 px-2 py-1 text-[11px] text-sig-ok-text"
+                className="flex items-center gap-1 rounded border border-sig-ok/40 bg-sig-ok/10 px-2 py-1 text-[11px] text-sig-ok-text disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Power className="h-3 w-3" /> Connect
               </button>
             )}
-            <Button  variant="icon"
+            <Button
+              variant="icon"
               type="button"
-              onClick={() => {
-                setEditingServer(row.original);
-                setServerDrawerOpen(true);
-              }}
-              
+              disabled={!isAdmin}
+              aria-label={`Edit IRC server ${row.original.name}`}
+              title={isAdmin ? 'Edit this server' : adminTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
+              onClick={() => openServerDrawer(row.original)}
             >
               <Edit3 className="h-3.5 w-3.5" />
             </Button>
-            <Button  variant="danger-icon"
+            <Button
+              variant="danger-icon"
               type="button"
+              disabled={!isAdmin}
+              aria-label={`Delete IRC server ${row.original.name}`}
+              title={isAdmin ? 'Delete this server' : adminTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
               onClick={() => setServerToDelete(row.original)}
-              
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -1108,7 +1297,9 @@ function IrcBotsSubTab() {
         ),
       },
     ],
-    [toggleConnectionMutation, deleteServerMutation]
+    // openServerDrawer only calls state setters and the mutation's reset.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [toggleConnectionMutation, isAdmin, canOperate, adminTitle, operatorTitle]
   );
 
   const channelCols = useMemo<ColumnDef<IRCChannel, unknown>[]>(
@@ -1149,7 +1340,7 @@ function IrcBotsSubTab() {
             )}
             {row.original.send_status && (
               <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-accent-text">
-                status {row.original.status_interval ?? 300}s
+                status every {statusIntervalMinutes(row.original.status_interval)} min
               </span>
             )}
             {!row.original.send_alerts && !row.original.send_status && (
@@ -1174,6 +1365,9 @@ function IrcBotsSubTab() {
           <div className="flex items-center justify-end gap-1">
             <Button  variant="icon"
               type="button"
+              disabled={!isAdmin}
+              title={isAdmin ? 'Edit this channel' : adminTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
               aria-label={`Edit ${row.original.channel_name}`}
               onClick={() => {
                 setEditingChannel(row.original);
@@ -1185,6 +1379,9 @@ function IrcBotsSubTab() {
             </Button>
             <Button  variant="danger-icon"
               type="button"
+              disabled={!isAdmin}
+              title={isAdmin ? 'Delete this channel' : adminTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
               aria-label={`Delete ${row.original.channel_name}`}
               onClick={() => setChannelToDelete(row.original)}
               
@@ -1195,7 +1392,7 @@ function IrcBotsSubTab() {
         ),
       },
     ],
-    [servers],
+    [servers, isAdmin, adminTitle],
   );
 
   const commandCols = useMemo<ColumnDef<IRCCommand, unknown>[]>(
@@ -1251,6 +1448,9 @@ function IrcBotsSubTab() {
           <div className="flex items-center justify-end gap-1">
             <Button  variant="icon"
               type="button"
+              disabled={!canOperate}
+              title={canOperate ? 'Edit this command' : operatorTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
               aria-label={`Edit ${row.original.command}`}
               onClick={() => {
                 setEditingCommand(row.original);
@@ -1262,6 +1462,9 @@ function IrcBotsSubTab() {
             </Button>
             <Button  variant="danger-icon"
               type="button"
+              disabled={!canOperate}
+              title={canOperate ? 'Delete this command' : operatorTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
               aria-label={`Delete ${row.original.command}`}
               onClick={() => setCommandToDelete(row.original)}
               
@@ -1272,11 +1475,43 @@ function IrcBotsSubTab() {
         ),
       },
     ],
-    [],
+    [canOperate, operatorTitle],
   );
+
+  /*
+   * Where a message can go.
+   *
+   * Only a CONNECTED server can send, and only into a channel the bot has
+   * JOINED: anything else is refused by the server after the click. The
+   * pickers offer exactly those.
+   */
+  const connectedServers = sendableServers(servers);
+  const activeSendServerId =
+    connectedServers.find((srv) => srv.id === sendServerId)?.id ?? connectedServers[0]?.id ?? 0;
+  const sendChannels = joinedChannels(channels, activeSendServerId);
+  const activeSendTarget =
+    sendChannels.find((c) => c.channel_name === sendTarget)?.channel_name ?? '';
 
   return (
     <div className="space-y-6">
+      {!isAdmin ? (
+        /*
+          The server and channel lists are admin-only on the server, the
+          reads included (they carry credential material), so they are not
+          requested for another role. Connecting, disconnecting and sending
+          all start from a row of those lists, so they are an admin's tools
+          in this console; the command list below is open to every role.
+        */
+        <p
+          role="status"
+          className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-xs text-text-dim"
+        >
+          {meLoading
+            ? 'Checking your role…'
+            : 'IRC servers and channels carry credentials and are shown to admins only. The bot commands below can be managed by an operator.'}
+        </p>
+      ) : (
+        <>
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-sm font-semibold text-text">Configured IRC Servers</h2>
@@ -1286,8 +1521,10 @@ function IrcBotsSubTab() {
         </div>
         <button
           type="button"
-          onClick={() => {
-            setEditingServer({
+          disabled={!isAdmin}
+          title={isAdmin ? 'Add an IRC server' : adminTitle}
+          onClick={() =>
+            openServerDrawer({
               name: '',
               server_host: '',
               server_port: 6697,
@@ -1300,10 +1537,9 @@ function IrcBotsSubTab() {
               auto_reconnect: true,
               reconnect_delay: 30,
               enabled: true,
-            });
-            setServerDrawerOpen(true);
-          }}
-          className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
+            })
+          }
+          className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Plus className="h-3.5 w-3.5" />
           Add IRC Server
@@ -1314,18 +1550,32 @@ function IrcBotsSubTab() {
         data={servers}
         columns={serverCols}
         isLoading={isLoading}
+        isError={serversError}
+        error={serversErrorDetail}
+        onRetry={() => void refetchServers()}
         emptyTitle="No IRC servers configured."
+        emptyDescription={'Use "Add IRC Server" to create one.'}
         renderMobileCard={(srv) => (
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-sm text-text">{srv.name}</span>
-              <span className="rounded bg-bg-panel px-2 py-0.5 text-[10px] font-semibold uppercase text-text-dim">
+              <span
+                className={cn(
+                  'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+                  IRC_TONE_CLASS[ircStatusTone(srv.status)],
+                )}
+              >
                 {srv.status || 'disconnected'}
               </span>
             </div>
             <div className="text-xs font-mono text-text-dim">
               {srv.server_host}:{srv.server_port} • Nick: {srv.nick}
             </div>
+            {srv.last_error ? (
+              <div className="break-words text-[11px] text-sig-crit-text">
+                Error: {srv.last_error}
+              </div>
+            ) : null}
           </div>
         )}
       />
@@ -1336,42 +1586,72 @@ function IrcBotsSubTab() {
           <h3 className="text-xs font-semibold uppercase tracking-wider text-text-dim">
             Send Direct IRC Message
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <Select  className="rounded-md px-3 py-1.5"
-              value={sendServerId || servers[0]?.id || 0}
-              onChange={(e) => setSendServerId(Number(e.target.value))}
-              
-            >
-              {servers.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.server_host})
+          {connectedServers.length === 0 ? (
+            <p className="text-xs text-text-dim">
+              No server is connected. Connect a server to send a message through it.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <Select
+                className="rounded-md px-3 py-1.5"
+                aria-label="Server to send through"
+                value={activeSendServerId}
+                onChange={(e) => {
+                  setSendServerId(Number(e.target.value));
+                  setSendTarget('');
+                }}
+              >
+                {connectedServers.map((srv) => (
+                  <option key={srv.id} value={srv.id}>
+                    {srv.name} ({srv.server_host})
+                  </option>
+                ))}
+              </Select>
+              <Select
+                className="rounded-md px-3 py-1.5"
+                aria-label="Channel to send to"
+                value={activeSendTarget}
+                onChange={(e) => setSendTarget(e.target.value)}
+              >
+                <option value="">
+                  {channelsError
+                    ? 'Channels could not be loaded'
+                    : sendChannels.length === 0
+                      ? 'No joined channel on this server'
+                      : 'Select a channel…'}
                 </option>
-              ))}
-            </Select>
-            <input
-              type="text"
-              value={sendTarget}
-              onChange={(e) => setSendTarget(e.target.value)}
-              placeholder="#noc-alerts"
-              className="rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-mono text-text"
-            />
-            <input
-              type="text"
-              value={sendMessageText}
-              onChange={(e) => setSendMessageText(e.target.value)}
-              placeholder="Message text..."
-              className="rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs text-text"
-            />
-            <button
-              type="button"
-              disabled={!sendTarget.trim() || !sendMessageText.trim() || sendIrcMutation.isPending}
-              onClick={() => sendIrcMutation.mutate()}
-              className="flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              Send to Channel
-            </button>
-          </div>
+                {sendChannels.map((c) => (
+                  <option key={c.id} value={c.channel_name}>
+                    {c.channel_name}
+                  </option>
+                ))}
+              </Select>
+              <input
+                type="text"
+                aria-label="Message text"
+                value={sendMessageText}
+                onChange={(e) => setSendMessageText(e.target.value)}
+                placeholder="Message text..."
+                className="rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs text-text"
+              />
+              <button
+                type="button"
+                disabled={
+                  !canOperate ||
+                  !activeSendServerId ||
+                  !activeSendTarget ||
+                  !sendMessageText.trim() ||
+                  sendIrcMutation.isPending
+                }
+                title={canOperate ? undefined : operatorTitle}
+                onClick={() => sendIrcMutation.mutate()}
+                className="flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send to Channel
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1385,6 +1665,8 @@ function IrcBotsSubTab() {
           </div>
           <button
             type="button"
+            disabled={!isAdmin}
+            title={isAdmin ? 'Add a channel' : adminTitle}
             onClick={() => {
               setEditingChannel({
                 server_id: servers[0]?.id,
@@ -1396,7 +1678,7 @@ function IrcBotsSubTab() {
               });
               setChannelDrawerOpen(true);
             }}
-            className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
+            className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Channel
@@ -1405,6 +1687,10 @@ function IrcBotsSubTab() {
         <ResponsiveDataView
           data={channels}
           columns={channelCols}
+          isLoading={channelsLoading}
+          isError={channelsError}
+          error={channelsErrorDetail}
+          onRetry={() => void refetchChannels()}
           emptyTitle="No IRC channels configured."
           emptyDescription="Add a channel to route alerts or expose commands."
           renderMobileCard={(c) => (
@@ -1423,6 +1709,9 @@ function IrcBotsSubTab() {
         />
       </section>
 
+        </>
+      )}
+
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <div>
@@ -1434,11 +1723,13 @@ function IrcBotsSubTab() {
           </div>
           <button
             type="button"
+            disabled={!canOperate}
+            title={canOperate ? 'Add a command' : operatorTitle}
             onClick={() => {
               setEditingCommand({ command_type: 'static', enabled: true, admin_only: false });
               setCommandDrawerOpen(true);
             }}
-            className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
+            className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Command
@@ -1447,6 +1738,10 @@ function IrcBotsSubTab() {
         <ResponsiveDataView
           data={commands}
           columns={commandCols}
+          isLoading={commandsLoading}
+          isError={commandsError}
+          error={commandsErrorDetail}
+          onRetry={() => void refetchCommands()}
           emptyTitle="No IRC commands configured."
           emptyDescription="The bot still answers built-in commands."
           renderMobileCard={(c) => (
@@ -1469,7 +1764,25 @@ function IrcBotsSubTab() {
         title={editingServer.id ? `Edit IRC Server: ${editingServer.name}` : 'New IRC Server'}
         subtitle="Configure IRC connection, TLS, NickServ/SASL credentials, and command prefix."
         footer={
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              variant="secondary"
+              type="button"
+              className="mr-auto inline-flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-40"
+              disabled={!isAdmin || Boolean(serverTestBlocker) || testServerMutation.isPending}
+              title={
+                !isAdmin
+                  ? adminTitle
+                  : serverTestBlocker ?? 'Dial the server with these values, without saving'
+              }
+              onClick={() => {
+                setServerTest(null);
+                testServerMutation.mutate();
+              }}
+            >
+              <Play className="h-3 w-3" aria-hidden="true" />
+              {testServerMutation.isPending ? 'Testing…' : 'Test connection'}
+            </Button>
             <Button  variant="secondary"
               type="button"
               onClick={() => setServerDrawerOpen(false)}
@@ -1479,7 +1792,8 @@ function IrcBotsSubTab() {
             </Button>
             <Button  className="px-4"
               type="button"
-              disabled={saveServerMutation.isPending}
+              disabled={!isAdmin || saveServerMutation.isPending}
+              title={isAdmin ? undefined : adminTitle}
               onClick={() => saveServerMutation.mutate()}
               
             >
@@ -1684,6 +1998,37 @@ function IrcBotsSubTab() {
               </>
             )}
           </div>
+
+          {/* The result of "Test connection". */}
+          {editingServer.id && ircTestOmitsStoredSecret(editingServer) ? (
+            <p className="text-[11px] text-text-faint">
+              A test uses only what is typed here. A stored password that still shows as ******** is
+              not sent — retype it to test with it.
+            </p>
+          ) : null}
+          {serverTest ? (
+            <div
+              role={serverTest.success ? 'status' : 'alert'}
+              className={cn(
+                'flex items-start gap-2 rounded-lg border p-3 text-xs',
+                serverTest.success
+                  ? 'border-sig-ok/40 bg-sig-ok/10 text-sig-ok-text'
+                  : 'border-sig-crit/40 bg-sig-crit/10 text-sig-crit-text',
+              )}
+            >
+              {serverTest.success ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
+              <div className="min-w-0 break-words">
+                <div className="font-semibold">
+                  {serverTest.success ? 'Connection test passed' : 'Connection test failed'}
+                </div>
+                <div className="mt-0.5">{serverTest.message}</div>
+              </div>
+            </div>
+          ) : null}
         </div>
       </SlideOverDrawer>
 
@@ -1709,8 +2054,10 @@ function IrcBotsSubTab() {
               disabled={
                 !editingChannel.server_id ||
                 !editingChannel.channel_name?.trim() ||
-                saveChannelMutation.isPending
+                saveChannelMutation.isPending ||
+                !isAdmin
               }
+              title={isAdmin ? undefined : adminTitle}
               onClick={() => saveChannelMutation.mutate()}
               
             >
@@ -1866,16 +2213,17 @@ function IrcBotsSubTab() {
           {editingChannel.send_status && (
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-text-dim">
-                Status interval (seconds)
+                Status interval (minutes)
               </span>
               <Input mono
                 type="number"
-                min={30}
-                value={editingChannel.status_interval ?? 300}
+                min={1}
+                max={1440}
+                value={statusIntervalMinutes(editingChannel.status_interval)}
                 onChange={(e) =>
                   setEditingChannel((p) => ({
                     ...p,
-                    status_interval: Number(e.target.value),
+                    status_interval: statusIntervalSeconds(e.target.value),
                   }))
                 }
                
@@ -1902,7 +2250,8 @@ function IrcBotsSubTab() {
             </Button>
             <Button
               type="button"
-              disabled={!editingCommand.command?.trim() || saveCommandMutation.isPending}
+              disabled={!canOperate || !editingCommand.command?.trim() || saveCommandMutation.isPending}
+              title={canOperate ? undefined : operatorTitle}
               onClick={() => saveCommandMutation.mutate()}
               
             >

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -14,7 +14,33 @@ import {
   CheckCircle2,
   FlaskConical,
 } from 'lucide-react';
-import { apiFetch, ApiError, type MeResponse } from '@/lib/api';
+import { apiFetch, ApiError } from '@/lib/api';
+import { keepRulePrefill, takeRulePrefill, type RulePrefill } from '@/lib/rule-prefill';
+import {
+  clearUnknownScope,
+  seedFromHandoff,
+  seedScopeProblems,
+  type RuleSeed,
+} from '@/lib/event-rule-seed';
+import {
+  RULE_FILTERS,
+  RULE_SOURCE_LABELS,
+  matchSummary,
+  pickRuleForType,
+  ruleExpiry,
+  ruleMatchesFilter,
+  type RuleFilter,
+} from '@/lib/event-rule-list';
+import {
+  overrideMetric,
+  overrideScopeLabel,
+  overrideShadowed,
+  overrideValue,
+  sortOverrides,
+  type AlertOverrideRow,
+} from '@/lib/alert-overrides';
+import { roleGate, roleRequirement, useSession } from '@/lib/role-gate';
+import { AlertConfigDrawer } from '@/components/devices/alert-config-drawer';
 import {
   REDACTED_MASK,
   buildAlertPolicyBody,
@@ -79,15 +105,8 @@ interface SystemSettingRow {
 
 interface AlertOverviewResponse {
   global: Record<string, any>;
-  overrides: Array<{
-    scope: string;
-    scope_id: number;
-    scope_name: string;
-    alert_type: string;
-    kind?: string;
-    value?: any;
-    shadowed_by_rule?: boolean;
-  }>;
+  // A Go nil slice arrives as null.
+  overrides: AlertOverrideRow[] | null;
 }
 
 interface EventRuleProfile {
@@ -369,25 +388,73 @@ const GLOBAL_THRESHOLD_META: Array<{
   category: 'alerts' | 'spike';
   group: string;
   step?: string;
+  min?: number;
+  max?: number;
+  /** Shown in the empty field: the value the server uses when it is blank. */
+  placeholder?: string;
+  /** What the number means, under the field. */
+  hint?: string;
 }> = [
-  { key: 'cpu_threshold', label: 'Firewall CPU High', unit: '%', category: 'alerts', group: 'Device Resource Thresholds' },
-  { key: 'memory_threshold', label: 'Firewall Memory High', unit: '%', category: 'alerts', group: 'Device Resource Thresholds' },
-  { key: 'disk_threshold', label: 'Firewall Disk High', unit: '%', category: 'alerts', group: 'Device Resource Thresholds' },
-  { key: 'session_threshold', label: 'Concurrent Sessions High', unit: 'sessions', category: 'alerts', group: 'Device Resource Thresholds' },
-  { key: 'telemetry_stale_minutes', label: 'Polled Telemetry Stale After', unit: 'minutes', category: 'alerts', group: 'Server & Collector Health' },
-  { key: 'server_disk_threshold', label: 'Monitoring Server Disk High', unit: '%', category: 'alerts', group: 'Server & Collector Health' },
-  { key: 'server_disk_free_floor_gb', label: 'Server Disk Free Floor', unit: 'GiB', category: 'alerts', group: 'Server & Collector Health' },
-  { key: 'flow_summary_stall_alert_minutes', label: 'Flow Summary Stalled After', unit: 'minutes (0 = off, else 30–1440)', category: 'alerts', group: 'Server & Collector Health' },
-  { key: 'spike_stddev_threshold', label: 'Traffic Spike StdDev Multiplier', unit: 'σ (1–10)', category: 'spike', group: 'Bandwidth Spike Detector', step: '0.1' },
-  { key: 'spike_min_duration_minutes', label: 'Spike Sustained Duration', unit: 'minutes', category: 'spike', group: 'Bandwidth Spike Detector' },
-  { key: 'spike_min_throughput_mbps', label: 'Spike Minimum Throughput Floor', unit: 'Mbps', category: 'spike', group: 'Bandwidth Spike Detector' },
-  { key: 'archive_lag_alert_hours_syslog', label: 'Archive Syslog Lag Alert', unit: 'hours late', category: 'alerts', group: 'Raw Archive Health Alerts' },
-  { key: 'archive_lag_alert_hours_flows', label: 'Archive Flows Lag Alert', unit: 'hours late', category: 'alerts', group: 'Raw Archive Health Alerts' },
-  { key: 'archive_lag_alert_hours_counters', label: 'Archive Counters Lag Alert', unit: 'hours late', category: 'alerts', group: 'Raw Archive Health Alerts' },
-  { key: 'archive_seal_overdue_alert_days', label: 'Monthly Seal Overdue Alert', unit: 'days', category: 'alerts', group: 'Raw Archive Health Alerts' },
-  { key: 'retention_held_alert_hours', label: 'Retention Gate Held Alert', unit: 'hours', category: 'alerts', group: 'Raw Archive Health Alerts' },
-  { key: 'archive_unsettled_alert_hours', label: 'Unsettled Chunk Alert', unit: 'hours', category: 'alerts', group: 'Raw Archive Health Alerts' },
+  { key: 'cpu_threshold', label: 'Firewall CPU High', unit: '%', category: 'alerts', group: 'Device Resource Thresholds', min: 0, max: 100 },
+  { key: 'memory_threshold', label: 'Firewall Memory High', unit: '%', category: 'alerts', group: 'Device Resource Thresholds', min: 0, max: 100 },
+  {
+    key: 'disk_threshold', label: 'Firewall Disk High', unit: '%', category: 'alerts', group: 'Device Resource Thresholds', min: 0, max: 100,
+    hint: 'The disks of the monitored firewalls. The monitoring server has its own threshold below.',
+  },
+  { key: 'session_threshold', label: 'Concurrent Sessions High', unit: 'sessions', category: 'alerts', group: 'Device Resource Thresholds', min: 0 },
+  {
+    key: 'telemetry_stale_minutes', label: 'Polled Telemetry Stale After', unit: 'minutes (0 = off)', category: 'alerts', group: 'Server & Collector Health', min: 0, max: 1440,
+    hint: 'Minutes without polled telemetry on a still-reachable device before TELEMETRY_STALE fires. It must exceed the slowest per-device collection interval (for example the SSH poll), or that device fires and recovers on every poll.',
+  },
+  {
+    key: 'server_disk_threshold', label: 'Monitoring Server Disk High', unit: '% (0 = off)', category: 'alerts', group: 'Server & Collector Health', min: 0, max: 100,
+    hint: "The server's own volumes (the root filesystem and the database volume). A full database volume stops PostgreSQL.",
+  },
+  {
+    key: 'server_disk_free_floor_gb', label: 'Server Disk Free Floor', unit: 'GiB (0 = off)', category: 'alerts', group: 'Server & Collector Health', min: 0, max: 10000,
+    hint: 'Alerts when a server volume has less than this free, whatever the percentage. Fires on whichever trips first, this or the percentage.',
+  },
+  {
+    key: 'flow_summary_stall_alert_minutes', label: 'Flow Summary Stalled After', unit: 'minutes (0 = off)', category: 'alerts', group: 'Server & Collector Health', min: 0, max: 1440,
+    hint: '0, or 30 to 1440. Minutes a flow summary tier may go without a successful update; a rebuild in progress never alerts.',
+  },
+  { key: 'spike_stddev_threshold', label: 'Traffic Spike StdDev Multiplier', unit: 'σ (1–10)', category: 'spike', group: 'Bandwidth Spike Detector', step: '0.1', min: 1, max: 10 },
+  { key: 'spike_min_duration_minutes', label: 'Spike Sustained Duration', unit: 'minutes', category: 'spike', group: 'Bandwidth Spike Detector', min: 1, max: 1440 },
+  {
+    key: 'spike_min_throughput_mbps', label: 'Spike Minimum Throughput Floor', unit: 'Mbps (0 = off)', category: 'spike', group: 'Bandwidth Spike Detector', step: 'any', min: 0,
+    hint: "No spike alert unless the interface's busiest normal period reaches this rate AND the spike exceeds it. 0 disables the floor.",
+  },
+  {
+    key: 'archive_lag_alert_hours_syslog', label: 'Archive Syslog Lag Alert', unit: 'hours late', category: 'alerts', group: 'Raw Archive Health Alerts', min: 0, max: 720, placeholder: '3',
+    hint: "Hours the syslog archive may be late past when its next day was due — not the age of its data.",
+  },
+  {
+    key: 'archive_lag_alert_hours_flows', label: 'Archive Flows Lag Alert', unit: 'hours late', category: 'alerts', group: 'Raw Archive Health Alerts', min: 0, max: 720, placeholder: '3',
+    hint: 'sFlow and NetFlow streams: hours late past when the next hourly chunk was due. While their archive lags, raw flows are kept instead of rolled up.',
+  },
+  {
+    key: 'archive_lag_alert_hours_counters', label: 'Archive Counters Lag Alert', unit: 'hours late', category: 'alerts', group: 'Raw Archive Health Alerts', min: 0, max: 720, placeholder: '3',
+    hint: 'The sFlow counters stream: hours late past when its next daily chunk was due.',
+  },
+  {
+    key: 'archive_seal_overdue_alert_days', label: 'Monthly Seal Overdue Alert', unit: 'days', category: 'alerts', group: 'Raw Archive Health Alerts', min: 0, max: 720, placeholder: '3',
+    hint: 'Days a closed month may stay unsealed past its seal time.',
+  },
+  {
+    key: 'retention_held_alert_hours', label: 'Retention Gate Held Alert', unit: 'hours', category: 'alerts', group: 'Raw Archive Health Alerts', min: 0, max: 720, placeholder: '6',
+    hint: 'Hours past their retention window the gate may hold unarchived raw rows, while the database volume grows.',
+  },
+  {
+    key: 'archive_unsettled_alert_hours', label: 'Unsettled Chunk Alert', unit: 'hours', category: 'alerts', group: 'Raw Archive Health Alerts', min: 0, max: 720, placeholder: '6',
+    hint: "Hours a table's next archive chunk may wait for an open writing transaction, an unattached partition or a statement timeout.",
+  },
 ];
+
+/** What a threshold group is about, under its heading. */
+const GLOBAL_THRESHOLD_GROUP_NOTE: Record<string, string> = {
+  'Raw Archive Health Alerts':
+    "The server's own archive to object storage. 0 turns an alert off; blank uses the default shown in the field.",
+};
 
 function PolicySimCell({
   label,
@@ -411,49 +478,26 @@ function PolicySimCell({
   );
 }
 
-/**
- * The scoped overrides.
- *
- * Read-only, so the columns are at module level. The table used to be a raw
- * `<table>` in a horizontal scroller, which meant a phone got a sideways
- * scroll for a table with four columns — and no keyboard sorting.
- */
-const scopeOverrideColumns: ColumnDef<any, any>[] = [
-  {
-    accessorKey: 'scope',
-    header: 'Scope',
-    cell: ({ row }) => (
-      <span className="font-mono uppercase text-[11px] text-text-faint">{row.original.scope}</span>
-    ),
-  },
-  {
-    accessorKey: 'scope_name',
-    header: 'Target Name',
-    cell: ({ row }) => <span className="font-semibold text-text">{row.original.scope_name}</span>,
-  },
-  {
-    id: 'alert',
-    header: 'Alert / Metric',
-    cell: ({ row }) => (
-      <span className="font-mono text-text-dim">
-        {row.original.kind === 'disabled'
-          ? `${row.original.alert_type || 'All alerts'} (Disabled)`
-          : row.original.alert_type}
+/** A failed request, with the way to try again. */
+function LoadError({ what, error, onRetry }: { what: string; error: unknown; onRetry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="m-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+    >
+      <span>
+        Could not load {what}.{error instanceof ApiError ? ` ${error.message}` : ''}
       </span>
-    ),
-  },
-  {
-    id: 'value',
-    header: 'Override Value',
-    cell: ({ row }) => (
-      <span className="font-mono text-accent">
-        {row.original.value !== undefined && row.original.value !== null
-          ? String(row.original.value)
-          : 'Off'}
-      </span>
-    ),
-  },
-];
+      <button
+        type="button"
+        onClick={onRetry}
+        className="rounded border border-sig-crit/40 px-2 py-0.5 font-semibold hover:bg-sig-crit/10"
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
 
 export function AlertingWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -463,68 +507,92 @@ export function AlertingWorkspace() {
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  const { data: me } = useQuery({
-    queryKey: ['me'],
-    queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
-  });
+  const { data: me } = useSession();
+
+  // Thresholds and detectors are saved through the admin-only settings
+  // route, and the event-rule routes are admin-only too.
+  const adminGate = roleGate(me?.role, 'admin');
+  const isAdmin = adminGate.allowed;
+  // The alert-policy routes are NOT in the server's adminOnlyRoutes, so
+  // RequireRole lets an OPERATOR create and edit a notification profile
+  // (V1's policy page was operator-level too).
+  const operatorGate = roleGate(me?.role, 'operator');
+  const canEditPolicies = operatorGate.allowed;
 
   // --- Queries ---
-  const { data: overview } = useQuery({
+  const overviewQuery = useQuery({
     queryKey: ['alert-config-overview'],
     queryFn: () => apiFetch<AlertOverviewResponse>('/admin/api/alert-config/overview'),
   });
+  const overview = overviewQuery.data;
 
-  const { data: allSettings = [] } = useQuery({
+  // The settings list is admin-only on the server; the detector knobs it
+  // feeds are read-only (and blank) for the other roles.
+  const settingsQuery = useQuery({
     queryKey: ['settings-all'],
-    queryFn: () => apiFetch<SystemSettingRow[]>('/admin/api/settings'),
+    queryFn: () => apiFetch<SystemSettingRow[] | null>('/admin/api/settings'),
+    enabled: isAdmin,
   });
+  const allSettings = useMemo(() => settingsQuery.data ?? [], [settingsQuery.data]);
 
-  const { data: policies = [], refetch: refetchPolicies } = useQuery({
+  const policiesQuery = useQuery({
     queryKey: ['alert-policies'],
-    queryFn: () => apiFetch<AlertPolicy[]>('/admin/api/alert-policies'),
+    queryFn: () => apiFetch<AlertPolicy[] | null>('/admin/api/alert-policies'),
     enabled:
       activeTab === 'notification-profiles' ||
       activeTab === 'effective' ||
       activeTab === 'event-rules',
   });
+  const policies = useMemo(() => policiesQuery.data ?? [], [policiesQuery.data]);
+  const refetchPolicies = policiesQuery.refetch;
 
-  const { data: eventProfiles = [] } = useQuery({
+  // Event rules and their profiles are admin-only on the server: the other
+  // roles are told so instead of being sent into a 403.
+  const eventProfilesQuery = useQuery({
     queryKey: ['event-rule-profiles'],
-    queryFn: () => apiFetch<EventRuleProfile[]>('/admin/api/event-rule-profiles'),
-    enabled: activeTab === 'event-rules' || activeTab === 'effective',
+    queryFn: () => apiFetch<EventRuleProfile[] | null>('/admin/api/event-rule-profiles'),
+    enabled: isAdmin && (activeTab === 'event-rules' || activeTab === 'effective'),
   });
+  const eventProfiles = useMemo(
+    () => eventProfilesQuery.data ?? [],
+    [eventProfilesQuery.data],
+  );
 
-  const {
-    data: alertTypes = [],
-    isLoading: alertTypesLoading,
-    isError: alertTypesError,
-  } = useQuery({
+  const alertTypesQuery = useQuery({
     queryKey: ['alert-types'],
-    queryFn: () => apiFetch<AlertTypeInfo[]>('/admin/api/alert-types'),
+    queryFn: () => apiFetch<AlertTypeInfo[] | null>('/admin/api/alert-types'),
     // The notification-profile rules table is built from the registry too.
     enabled: activeTab === 'event-rules' || activeTab === 'notification-profiles',
   });
+  const alertTypes = useMemo(() => alertTypesQuery.data ?? [], [alertTypesQuery.data]);
+  const alertTypesLoading = alertTypesQuery.isLoading;
 
-  const { data: eventRules = [], refetch: refetchEventRules } = useQuery({
+  const eventRulesQuery = useQuery({
     queryKey: ['event-rules'],
-    queryFn: () => apiFetch<EventRule[]>('/admin/api/event-rules'),
-    enabled: activeTab === 'event-rules',
+    queryFn: () => apiFetch<EventRule[] | null>('/admin/api/event-rules'),
+    enabled: isAdmin && activeTab === 'event-rules',
   });
+  const eventRules = useMemo(() => eventRulesQuery.data ?? [], [eventRulesQuery.data]);
+  const refetchEventRules = eventRulesQuery.refetch;
 
-  const { data: devices = [] } = useQuery({
+  const devicesQuery = useQuery({
     queryKey: ['devices-list'],
     queryFn: () =>
-      apiFetch<Array<{ id: number; name: string; site_id?: number; retired_at?: string | null }>>(
-        '/admin/api/devices',
-      ),
-    enabled: activeTab === 'effective' || activeTab === 'event-rules',
+      apiFetch<Array<{
+        id: number;
+        name: string;
+        site_id?: number;
+        retired_at?: string | null;
+      }> | null>('/admin/api/devices'),
   });
+  const devices = useMemo(() => devicesQuery.data ?? [], [devicesQuery.data]);
 
-  const { data: sites = [] } = useQuery({
+  const sitesQuery = useQuery({
     queryKey: ['sites-list'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/sites'),
+    queryFn: () => apiFetch<Array<{ id: number; name: string }> | null>('/admin/api/sites'),
     enabled: activeTab === 'event-rules',
   });
+  const sites = useMemo(() => sitesQuery.data ?? [], [sitesQuery.data]);
 
   const [ruleDrawerOpen, setRuleDrawerOpen] = useState(false);
 
@@ -539,7 +607,18 @@ export function AlertingWorkspace() {
     description: string;
     isDefault?: boolean;
   }>({ name: '', description: '' });
-  const [matrixProfile, setMatrixProfile] = useState<{ id: number; name: string } | null>(null);
+  const [matrixProfile, setMatrixProfile] = useState<{
+    id: number;
+    name: string;
+    is_default?: boolean;
+  } | null>(null);
+  // A NEW rule the editor opens with (suggested from an alert, or a shipped
+  // default re-created from its template), and the caveats shown with it.
+  const [ruleSeed, setRuleSeed] = useState<RuleSeed | null>(null);
+  const [ruleNotices, setRuleNotices] = useState<string[]>([]);
+  // The one-shot hand-off from the Alerts page, until the lists it needs load.
+  const [pendingHandoff, setPendingHandoff] = useState<RulePrefill | null>(null);
+  const [ruleFilter, setRuleFilter] = useState<RuleFilter>('all');
   const [assignmentsProfile, setAssignmentsProfile] = useState<{ id: number; name: string } | null>(
     null,
   );
@@ -573,11 +652,14 @@ export function AlertingWorkspace() {
         });
         toast.success('Profile updated');
       } else {
-        await apiFetch('/admin/api/event-rule-profiles', {
+        const created = await apiFetch<EventRuleProfile>('/admin/api/event-rule-profiles', {
           method: 'POST',
           body: { name: profileForm.name.trim(), description: profileForm.description.trim() },
         });
         toast.success('Profile created');
+        // Straight into the new profile: an empty profile changes nothing
+        // until its toggles, rules or assignments are set.
+        if (created?.id) setMatrixProfile({ id: created.id, name: created.name });
       }
       setProfileFormOpen(false);
       refreshProfiles();
@@ -592,11 +674,12 @@ export function AlertingWorkspace() {
     if (!cloneSource || !cloneName.trim() || profileBusy) return;
     setProfileBusy(true);
     try {
-      await apiFetch(`/admin/api/event-rule-profiles/${cloneSource.id}/clone`, {
-        method: 'POST',
-        body: { name: cloneName.trim() },
-      });
-      toast.success('Profile cloned');
+      const clone = await apiFetch<EventRuleProfile>(
+        `/admin/api/event-rule-profiles/${cloneSource.id}/clone`,
+        { method: 'POST', body: { name: cloneName.trim() } },
+      );
+      toast.success('Profile cloned', 'Its toggles and its rules were copied.');
+      if (clone?.id) setMatrixProfile({ id: clone.id, name: clone.name });
       setCloneSource(null);
       setCloneName('');
       refreshProfiles();
@@ -653,6 +736,138 @@ export function AlertingWorkspace() {
       return;
     }
     void setRuleEnabled(rule, !rule.enabled);
+  };
+
+  const openRuleEditor = (
+    rule: EventRuleRecord | null,
+    options: { seed?: RuleSeed | null; notices?: string[]; profileId?: number | null } = {},
+  ) => {
+    setEditingRule(rule);
+    setRuleSeed(rule ? null : (options.seed ?? null));
+    setRuleNotices(options.notices ?? []);
+    setRulePresetProfileId(options.profileId ?? null);
+    setRuleDrawerOpen(true);
+  };
+
+  /*
+   * The hand-off from the Alerts page ("Suppress / Customize with a rule").
+   *
+   * The stash is read once, on arrival, whichever tab the link landed on, and
+   * the editor opens on it as soon as the lists it selects from are there.
+   * Nothing is saved here: the editor is the review step.
+   */
+  useEffect(() => {
+    const handoff = takeRulePrefill();
+    if (!handoff) return;
+    setPendingHandoff(handoff);
+    setSearchParams({ tab: 'event-rules' }, { replace: true });
+  }, [setSearchParams]);
+
+  useEffect(() => {
+    if (!pendingHandoff || !me) return;
+    if (!isAdmin) {
+      // Kept, so an admin signing in on this browser session still gets it.
+      keepRulePrefill(pendingHandoff);
+      setPendingHandoff(null);
+      toast.error('Event rules need the admin role', 'The suggested rule was not opened.');
+      return;
+    }
+    if (activeTab !== 'event-rules') return;
+    const queries = [eventProfilesQuery, eventRulesQuery, devicesQuery, sitesQuery];
+    if (queries.some((q) => q.isError)) {
+      // Put it back: the next visit opens the editor instead of losing the rule.
+      keepRulePrefill(pendingHandoff);
+      setPendingHandoff(null);
+      toast.error(
+        'Could not open the suggested rule',
+        'The profiles, rules, devices or sites did not load. Open Event Rules again to retry.',
+      );
+      return;
+    }
+    if (queries.some((q) => !q.isSuccess)) return;
+
+    const handoff = pendingHandoff;
+    setPendingHandoff(null);
+    const warnings = handoff.scope_warning ? [handoff.scope_warning] : [];
+    if (handoff.editId) {
+      // "Customize" on an alert a rule fired: open that rule, not a copy.
+      const existing = eventRules.find((rule) => rule.id === handoff.editId);
+      if (!existing) {
+        toast.error('That rule no longer exists.');
+        return;
+      }
+      openRuleEditor(existing, { notices: warnings });
+      return;
+    }
+    const lists = { devices, sites, profiles: eventProfiles };
+    const seed = seedFromHandoff(handoff);
+    openRuleEditor(null, {
+      seed: clearUnknownScope(seed, lists),
+      notices: [...seedScopeProblems(seed, lists), ...warnings],
+    });
+    // The queries are read through their settled data; the effect re-runs on
+    // their status, which is what it waits for.
+  }, [
+    pendingHandoff,
+    me,
+    isAdmin,
+    activeTab,
+    eventProfilesQuery.status,
+    eventRulesQuery.status,
+    devicesQuery.status,
+    sitesQuery.status,
+  ]);
+
+  /*
+   * The toggle matrix's per-type "Rule" shortcut.
+   *
+   * The rule is where a type's severity, cooldown, routing and scope are set;
+   * the toggle is only the kill-switch. The list is fetched fresh so the pick
+   * is not made on a stale cache. When the shipped default was deleted, a new
+   * copy is offered from the server's template — with the template's own
+   * enabled flag, so a default that ships disabled does not go live.
+   */
+  const [ruleShortcutBusy, setRuleShortcutBusy] = useState(false);
+  const openRuleForType = async (alertType: string, profileId: number) => {
+    if (ruleShortcutBusy) return;
+    setRuleShortcutBusy(true);
+    try {
+      let rules: EventRule[];
+      try {
+        rules =
+          (await queryClient.fetchQuery({
+            queryKey: ['event-rules'],
+            queryFn: () => apiFetch<EventRule[] | null>('/admin/api/event-rules'),
+            staleTime: 0,
+          })) ?? [];
+      } catch (err) {
+        toast.error('The rules did not load', err instanceof ApiError ? err.message : 'Error');
+        return;
+      }
+      const target = pickRuleForType(rules, alertType, profileId, defaultEventProfileId);
+      if (target) {
+        openRuleEditor(target);
+        return;
+      }
+      try {
+        const template = await apiFetch<RuleSeed>(
+          `/admin/api/event-rules/template?alert_type=${encodeURIComponent(alertType)}`,
+        );
+        openRuleEditor(null, {
+          seed: template,
+          notices: [
+            `The shipped default rule for ${alertType} was deleted. This is a fresh copy of it — nothing is saved until you create it.`,
+          ],
+        });
+      } catch (err) {
+        // The server names the reason (a type nothing emits has no default).
+        toast.error(
+          err instanceof ApiError ? err.message : 'No default rule exists for this alert type.',
+        );
+      }
+    } finally {
+      setRuleShortcutBusy(false);
+    }
   };
 
   // =========================================================================
@@ -791,19 +1006,19 @@ export function AlertingWorkspace() {
     setPolicyDrawerTab('general');
   };
 
-  // The types the rules table shows. The registry is admin-only on the
-  // server while the policy routes are operator-level, so an operator's
-  // request is refused: the table then falls back to the types that already
-  // have a stored rule, which the policy itself names.
-  const registryRefused = alertTypes.length === 0 && alertTypesError;
+  // The types the rules table shows. The registry is readable by every role,
+  // so a failure here is a failed request, not a permission: the table falls
+  // back to the types that already have a stored rule (the policy itself
+  // names them) and offers a retry.
+  const registryFailed = alertTypes.length === 0 && alertTypesQuery.isError;
   const policyRuleTypes = useMemo(
     () =>
       alertTypes.length > 0
         ? alertTypes
-        : registryRefused
+        : registryFailed
           ? typesFromStoredRules(editingPolicy?.rules)
           : [],
-    [alertTypes, registryRefused, editingPolicy],
+    [alertTypes, registryFailed, editingPolicy],
   );
 
   // The type list can arrive after the drawer opened. Rows the operator has
@@ -852,10 +1067,9 @@ export function AlertingWorkspace() {
     }
     setSavingPolicy(true);
     const wasNew = editingPolicy.id === 0;
-    // How far the save got, so a failure is reported as what it is: the
-    // steps are separate requests and the earlier ones are not undone.
+    // How far the save got, so a failure is reported as what it is: the rules
+    // are a separate request and the profile write before it is not undone.
     let profileSaved = false;
-    let demoteFailed = false;
     try {
       const body = buildAlertPolicyBody(editingPolicy.id ? editingPolicy : null, {
         ...policyDraft,
@@ -867,83 +1081,42 @@ export function AlertingWorkspace() {
       let policyId = editingPolicy.id;
 
       /*
-       * The default flag is decided on FRESH data.
+       * One default profile — the SERVER keeps that true.
        *
-       * The list on screen can be stale: another tab may have made a
-       * different profile the default while this drawer was open. The
-       * profile list is therefore fetched again before the save decides,
-       * and a profile whose flag the operator did NOT touch keeps the
-       * value the server has. A stale tab must not un-default a profile
-       * (that would drop every device without an override back to the
-       * global channels) and must not steal the default back either.
+       * Saving a profile with is_default=true clears the flag on every other
+       * profile in the same transaction, and clearing the flag on the only
+       * default is refused with a 400. So the console sends is_default only
+       * when the operator changed it here: an update without the key keeps
+       * whatever the server has, which is what stops a stale drawer from
+       * stealing the default back or dropping it.
        */
-      const freshPolicies =
-        (await apiFetch<AlertPolicy[] | null>('/admin/api/alert-policies')) ?? [];
-      const freshPolicy = policyId
-        ? freshPolicies.find((p) => p.id === policyId)
-        : undefined;
-      const flagChanged = policyDraft.isDefault !== editingPolicy.is_default;
-      const wantsDefault = flagChanged
-        ? policyDraft.isDefault
-        : (freshPolicy?.is_default ?? editingPolicy.is_default ?? false);
-
-      /*
-       * One default profile.
-       *
-       * The server does not enforce it, so the console demotes the others
-       * when a profile is made the default. The order is what makes the
-       * failure mode harmless:
-       *
-       *   1. the target is promoted (its own save carries the flag),
-       *   2. the other defaults are demoted right away,
-       *   3. the rules are saved.
-       *
-       * The rules are the LAST step on purpose. They live behind a
-       * separate endpoint, so they can fail after the profile was already
-       * promoted — and if the demotion came after them, a failed rules
-       * save would leave the target AND the old default both marked
-       * default. Demoting before the rules keeps exactly one default
-       * whatever the rules do.
-       */
-      const demoteOthers = async (keepId: number) => {
-        for (const other of freshPolicies) {
-          if (other.id === keepId || !other.is_default) continue;
-          await apiFetch(`/admin/api/alert-policies/${other.id}`, {
-            method: 'PUT',
-            body: {
-              ...buildAlertPolicyBody(other, draftFromPolicy(other)),
-              is_default: false,
-            },
-          });
-        }
-      };
+      const flagChanged = policyDraft.isDefault !== !!editingPolicy.is_default;
+      const { is_default: draftDefault, ...bodyWithoutDefault } = body;
+      const updateBody = flagChanged
+        ? { ...bodyWithoutDefault, is_default: draftDefault }
+        : bodyWithoutDefault;
 
       if (policyId === 0) {
-        // CreateAlertPolicy zeroes is_default (the server owns that flag on
-        // create), so a new profile is created plain and then updated.
+        // The create handler always stores is_default=false (the flag is
+        // server-owned on create), so a new default is created, then promoted.
         const created = await apiFetch<AlertPolicy>('/admin/api/alert-policies', {
           method: 'POST',
-          body: { ...body, is_default: false },
+          body: bodyWithoutDefault,
         });
         policyId = created.id;
         // From here on the profile exists: if a later step fails, a second
         // Save must update it, not try to create it again.
         setEditingPolicy({ ...created, rules: [] });
-        if (wantsDefault) {
+        if (policyDraft.isDefault) {
           try {
             await apiFetch(`/admin/api/alert-policies/${policyId}`, {
               method: 'PUT',
-              body: { ...body, is_default: true },
+              body: { ...bodyWithoutDefault, is_default: true },
             });
+            setEditingPolicy({ ...created, is_default: true, rules: [] });
           } catch (err) {
-            /*
-             * The profile EXISTS; only the promotion failed.
-             *
-             * "Failed to save profile" would hide the profile the operator
-             * now owns, and the drawer would look like nothing happened.
-             * The drawer stays on the profile that was created, so the
-             * promotion can simply be saved again.
-             */
+            // The profile EXISTS; only the promotion failed. The drawer stays
+            // on the created profile so the promotion can be saved again.
             toast.error(
               'Profile created, but it could not be made the default',
               `${err instanceof ApiError ? err.message : 'Error'} — save again to retry.`,
@@ -953,25 +1126,13 @@ export function AlertingWorkspace() {
           }
         }
       } else {
-        // `body` already carries is_default from the draft; the freshly
-        // fetched value replaces it when the operator did not touch it.
         await apiFetch(`/admin/api/alert-policies/${policyId}`, {
           method: 'PUT',
-          body: { ...body, is_default: wantsDefault },
+          body: updateBody,
         });
       }
 
       profileSaved = true;
-
-      // The demotion comes BEFORE the rules: a failed rules save must not
-      // leave two profiles marked as the default.
-      if (wantsDefault) {
-        try {
-          await demoteOthers(policyId);
-        } catch {
-          demoteFailed = true;
-        }
-      }
 
       // The rules are a separate association behind a delete-all-then-insert
       // endpoint, so they are sent only when the table really changed them.
@@ -984,31 +1145,15 @@ export function AlertingWorkspace() {
         });
       }
 
-      if (demoteFailed) {
-        toast.error(
-          'Profile saved as the default, but another profile is still marked default',
-          'Save this profile again to clear the flag on the other one.',
-        );
-        // The drawer stays OPEN: the message tells the operator to save
-        // this profile again, and that needs the drawer.
-      } else {
-        toast.success(
-          wasNew ? 'Notification profile created' : 'Notification profile updated',
-        );
-        setEditingPolicy(null);
-      }
+      toast.success(wasNew ? 'Notification profile created' : 'Notification profile updated');
+      setEditingPolicy(null);
       refetchPolicies();
     } catch (err) {
       const detail = err instanceof ApiError ? err.message : 'Error';
       if (profileSaved) {
-        // Only the rules request can fail after this point. The drawer
-        // stays open, and a second Save repeats the demotion as well.
-        toast.error(
-          demoteFailed
-            ? 'Profile saved, but its rules were not — and another profile is still marked default'
-            : 'Profile saved, but its rules were not',
-          `${detail} — save again to retry.`,
-        );
+        // Only the rules request can fail after this point; the drawer stays
+        // open so they can be saved again.
+        toast.error('Profile saved, but its rules were not', `${detail} — save again to retry.`);
       } else {
         toast.error('Failed to save profile', detail);
       }
@@ -1075,28 +1220,178 @@ export function AlertingWorkspace() {
       : ''
   }`;
 
-  const isAdmin = me?.role === 'admin';
-  // The alert-policy routes are NOT in the server's adminOnlyRoutes, so
-  // RequireRole lets an OPERATOR create and edit a notification profile
-  // (V1's policy page was operator-level too). Only the event-rule routes
-  // are admin-only.
-  const canEditPolicies = me?.role === 'admin' || me?.role === 'operator';
-
   // The Default profile's real id. The server folds the 0-sentinel into it, so
   // an unstamped rule belongs to the Default layer.
   const defaultEventProfileId = eventProfiles.find((p) => p.is_default)?.id ?? 0;
 
   // The profile filter of the all-rules table.
   const filteredEventRules = useMemo(() => {
-    if (ruleProfileFilter === 'all') return eventRules;
+    const byChip = eventRules.filter((rule) => ruleMatchesFilter(rule, ruleFilter));
+    if (ruleProfileFilter === 'all') return byChip;
     const target = Number(ruleProfileFilter);
     if (target === defaultEventProfileId) {
-      return eventRules.filter(
+      return byChip.filter(
         (rule) => !rule.profile_id || rule.profile_id === defaultEventProfileId,
       );
     }
-    return eventRules.filter((rule) => rule.profile_id === target);
-  }, [eventRules, ruleProfileFilter, defaultEventProfileId]);
+    return byChip.filter((rule) => rule.profile_id === target);
+  }, [eventRules, ruleProfileFilter, ruleFilter, defaultEventProfileId]);
+
+  // The tiles count the whole fleet, not the filtered table.
+  const ruleStats = useMemo(
+    () => ({
+      suppress: eventRules.filter((rule) => rule.action === 'suppress').length,
+      temporary: eventRules.filter((rule) => !!rule.expires_at).length,
+      enabled: eventRules.filter((rule) => rule.enabled).length,
+      hits: eventRules.reduce((sum, rule) => sum + (rule.hit_count ?? 0), 0),
+    }),
+    [eventRules],
+  );
+
+  const ruleExpiryBadge = (rule: EventRule) => {
+    const expiry = ruleExpiry(rule.expires_at, Date.now());
+    if (expiry.kind === 'permanent') return <span className="text-text-faint">—</span>;
+    if (expiry.kind === 'expired') {
+      return (
+        <span className="rounded bg-bg-panel px-1.5 py-0.5 font-mono text-[10px] text-text-faint">
+          expired
+        </span>
+      );
+    }
+    return (
+      <span
+        className="rounded bg-sig-warn/15 px-1.5 py-0.5 font-mono text-[10px] text-sig-warn-text"
+        title={rule.expires_at ? `Expires ${formatDateTime(rule.expires_at)}` : undefined}
+      >
+        in {expiry.label}
+      </span>
+    );
+  };
+
+  // --- The scoped overrides table ---
+  const sortedOverrides = useMemo(() => sortOverrides(overview?.overrides), [overview]);
+  const retiredDeviceIds = useMemo(
+    () => new Set(devices.filter((d) => d.retired_at).map((d) => d.id)),
+    [devices],
+  );
+  // The device or site whose alert-config drawer is open (the place a
+  // device/site override is set).
+  const [overrideTarget, setOverrideTarget] = useState<{
+    scope: 'device' | 'site';
+    id: number;
+    name: string;
+  } | null>(null);
+
+  const overrideTargetName = useCallback(
+    (row: AlertOverrideRow) => {
+      const name = row.scope_name || `#${row.scope_id}`;
+      return row.scope === 'device' && retiredDeviceIds.has(row.scope_id)
+        ? `${name} (retired)`
+        : name;
+    },
+    [retiredDeviceIds],
+  );
+
+  // The drill-in for a row: device and site rows open the drawer that sets
+  // the override; profile and rule rows go to the tab that owns them.
+  const overrideAction = useCallback(
+    (row: AlertOverrideRow) => {
+      const cls =
+        'rounded border border-border bg-bg-panel px-2 py-0.5 text-[10px] font-semibold uppercase text-text-dim hover:text-text disabled:opacity-40';
+      if (row.scope === 'device' || row.scope === 'site') {
+        const scope = row.scope;
+        return (
+          <button
+            type="button"
+            disabled={!canEditPolicies}
+            title={canEditPolicies ? undefined : roleRequirement('operator')}
+            aria-label={`Edit the alert settings of ${row.scope_name || `#${row.scope_id}`}`}
+            onClick={() =>
+              setOverrideTarget({
+                scope,
+                id: row.scope_id,
+                name: row.scope_name || `${scope} ${row.scope_id}`,
+              })
+            }
+            className={cls}
+          >
+            Edit
+          </button>
+        );
+      }
+      const target: AlertingTab = row.scope === 'policy' ? 'notification-profiles' : 'event-rules';
+      return (
+        <button
+          type="button"
+          aria-label={`Open ${overrideScopeLabel(row.scope)} ${row.scope_name || `#${row.scope_id}`}`}
+          onClick={() => setSearchParams({ tab: target }, { replace: true })}
+          className={cls}
+        >
+          Open
+        </button>
+      );
+    },
+    [canEditPolicies, setSearchParams],
+  );
+
+  const scopeOverrideColumns: ColumnDef<AlertOverrideRow, any>[] = useMemo(
+    () => [
+      {
+        accessorKey: 'scope',
+        header: 'Scope',
+        cell: ({ row }) => (
+          <span className="text-[11px] text-text-faint">
+            {overrideScopeLabel(row.original.scope)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'scope_name',
+        header: 'Name',
+        cell: ({ row }) => (
+          <span className="font-semibold text-text">{overrideTargetName(row.original)}</span>
+        ),
+      },
+      {
+        id: 'metric',
+        header: 'Metric',
+        cell: ({ row }) => {
+          const metric = overrideMetric(row.original);
+          return (
+            <span className={metric.disabled ? 'text-sig-crit-text' : 'text-text-dim'}>
+              {metric.text}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'value',
+        header: 'Value',
+        cell: ({ row }) => (
+          <span className="font-mono tabular-nums text-accent">{overrideValue(row.original)}</span>
+        ),
+      },
+      {
+        id: 'note',
+        header: 'Note',
+        cell: ({ row }) =>
+          overrideShadowed(row.original) ? (
+            <span
+              className="text-[11px] text-accent-text"
+              title="An event rule sets this threshold for the same scope, so the value shown here is not the one in effect."
+            >
+              overridden by an event rule
+            </span>
+          ) : null,
+      },
+      {
+        id: 'actions',
+        header: '',
+        cell: ({ row }) => overrideAction(row.original),
+      },
+    ],
+    [overrideAction, overrideTargetName],
+  );
 
   /*
    * The event rules.
@@ -1116,7 +1411,40 @@ export function AlertingWorkspace() {
       {
         accessorKey: 'name',
         header: 'Rule Name',
-        cell: ({ row }) => <span className="font-semibold text-text">{row.original.name}</span>,
+        cell: ({ row }) => (
+          <span className="font-semibold text-text">
+            {row.original.name}
+            {(row.original.seed_version ?? 0) > 0 && (
+              <span
+                className="ml-1.5 rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-text"
+                title="Shipped default rule"
+              >
+                default
+              </span>
+            )}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'source',
+        header: 'Source',
+        cell: ({ row }) => (
+          <span className="text-[11px] text-text-dim">
+            {RULE_SOURCE_LABELS[row.original.source] ?? row.original.source}
+          </span>
+        ),
+      },
+      {
+        id: 'match',
+        header: 'Match',
+        cell: ({ row }) => (
+          <span
+            className="block max-w-64 truncate font-mono text-[11px] text-text-dim"
+            title={row.original.match_json || 'Matches every event of its source and scope'}
+          >
+            {matchSummary(row.original.match_json)}
+          </span>
+        ),
       },
       {
         accessorKey: 'action',
@@ -1140,6 +1468,20 @@ export function AlertingWorkspace() {
         cell: ({ row }) => (
           <span className="font-mono text-text-faint">{row.original.vendor_scope || 'any'}</span>
         ),
+      },
+      {
+        accessorKey: 'severity',
+        header: 'Severity',
+        cell: ({ row }) => (
+          <span className="font-mono text-[11px] text-text-dim">
+            {row.original.severity || <span className="text-text-faint">default</span>}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'expires_at',
+        header: 'Expires',
+        cell: ({ row }) => ruleExpiryBadge(row.original),
       },
       {
         id: 'profile',
@@ -1174,7 +1516,8 @@ export function AlertingWorkspace() {
           <button
             type="button"
             disabled={!isAdmin}
-            title={isAdmin ? 'Toggle this rule' : 'Admin role required'}
+            title={isAdmin ? 'Toggle this rule' : roleRequirement('admin')}
+            aria-label={`${row.original.enabled ? 'Disable' : 'Enable'} ${row.original.name}`}
             onClick={() => toggleRule(row.original)}
             className={cn(
               'rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase',
@@ -1193,10 +1536,7 @@ export function AlertingWorkspace() {
             <button
               type="button"
               disabled={!isAdmin}
-              onClick={() => {
-                setEditingRule(row.original);
-                setRuleDrawerOpen(true);
-              }}
+              onClick={() => openRuleEditor(row.original)}
               aria-label={`Edit ${row.original.name}`}
               className="rounded border border-border bg-bg-panel p-1 text-text-dim hover:text-text disabled:opacity-40"
             >
@@ -1266,6 +1606,8 @@ export function AlertingWorkspace() {
             role="tab"
             aria-selected={activeTab === 'event-rules'}
             onClick={() => setTab('event-rules')}
+            // Still selectable: the tab explains what the role is missing.
+            title={me && !isAdmin ? roleRequirement('admin') : undefined}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors',
               activeTab === 'event-rules'
@@ -1316,6 +1658,29 @@ export function AlertingWorkspace() {
        * =================================================================== */}
       {activeTab === 'thresholds' && (
         <div className="space-y-6">
+          {overviewQuery.isError && (
+            <LoadError
+              what="the alerting thresholds (the fields below are not the stored values)"
+              error={overviewQuery.error}
+              onRetry={() => void overviewQuery.refetch()}
+            />
+          )}
+          {settingsQuery.isError && (
+            <LoadError
+              what="the detector settings (the detector fields below are not the stored values)"
+              error={settingsQuery.error}
+              onRetry={() => void settingsQuery.refetch()}
+            />
+          )}
+          {me && !isAdmin && (
+            <p
+              data-testid="thresholds-read-only"
+              className="rounded-lg border border-border bg-bg-panel/40 px-3 py-2 text-xs text-text-dim"
+            >
+              Read-only: changing thresholds requires the admin role. The detector settings are
+              visible to admins only.
+            </p>
+          )}
           {/* Part 1: Global Resource, Spike & Archive Thresholds */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {[
@@ -1338,7 +1703,8 @@ export function AlertingWorkspace() {
                       <label className="inline-flex items-center gap-2 text-xs text-text cursor-pointer">
                         <input
                           type="checkbox"
-                          disabled={!isAdmin}
+                          disabled={!isAdmin || !overview}
+                          title={adminGate.reason}
                           checked={getVal('spike_alert_enabled') === 'true'}
                           onChange={(e) =>
                             setEdits((prev) => ({
@@ -1353,6 +1719,11 @@ export function AlertingWorkspace() {
                     )}
                   </div>
 
+                  {GLOBAL_THRESHOLD_GROUP_NOTE[groupName] && (
+                    <p className="text-[11px] text-text-faint">
+                      {GLOBAL_THRESHOLD_GROUP_NOTE[groupName]}
+                    </p>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {items.map((item) => {
                       const val = getVal(item.key);
@@ -1369,8 +1740,13 @@ export function AlertingWorkspace() {
                             <input
                               id={`g-${item.key}`}
                               type="number"
-                              disabled={!isAdmin}
+                              disabled={!isAdmin || !overview}
+                              title={adminGate.reason}
                               step={item.step || '1'}
+                              min={item.min}
+                              max={item.max}
+                              placeholder={item.placeholder}
+                              aria-describedby={item.hint ? `g-${item.key}-hint` : undefined}
                               value={val}
                               onChange={(e) =>
                                 setEdits((prev) => ({ ...prev, [item.key]: e.target.value }))
@@ -1384,6 +1760,14 @@ export function AlertingWorkspace() {
                               {item.unit}
                             </span>
                           </div>
+                          {item.hint && (
+                            <p
+                              id={`g-${item.key}-hint`}
+                              className="text-[11px] leading-relaxed text-text-faint"
+                            >
+                              {item.hint}
+                            </p>
+                          )}
                         </div>
                       );
                     })}
@@ -1466,7 +1850,8 @@ export function AlertingWorkspace() {
                               <input
                                 id={`det-${k.key}`}
                                 type="checkbox"
-                                disabled={!isAdmin}
+                                disabled={!isAdmin || !settingsQuery.data}
+                                title={adminGate.reason}
                                 checked={isChecked}
                                 onChange={(e) =>
                                   setEdits((prev) => ({
@@ -1499,7 +1884,8 @@ export function AlertingWorkspace() {
                               <input
                                 id={`det-${k.key}`}
                                 type={k.kind === 'text' ? 'text' : 'number'}
-                                disabled={!isAdmin}
+                                disabled={!isAdmin || !settingsQuery.data}
+                                title={adminGate.reason}
                                 step={k.step || '1'}
                                 min={k.kind === 'number' ? 0 : undefined}
                                 value={rawVal}
@@ -1541,33 +1927,54 @@ export function AlertingWorkspace() {
           <section className="rounded-lg border border-border bg-bg-card overflow-hidden">
             <div className="border-b border-border bg-bg-panel/50 px-4 py-3">
               <h2 className="font-display text-sm font-bold text-text">
-                Active Scoped Overrides ({overview?.overrides?.length || 0})
+                Active Scoped Overrides{overview ? ` (${sortedOverrides.length})` : ''}
               </h2>
               <p className="text-xs text-text-faint mt-0.5">
                 Sites, Devices, Notification Profiles, and Event Profiles that override global defaults.
               </p>
             </div>
-            <ResponsiveDataView
-              data={overview?.overrides ?? []}
-              columns={scopeOverrideColumns}
-              emptyTitle="No scoped overrides"
-              emptyDescription="Global defaults apply across the entire fleet."
-              getRowId={(row, index) => `${row.scope}-${row.scope_name}-${index}`}
-              renderMobileCard={(ov) => (
-                <div className="space-y-1">
-                  <div className="text-xs font-semibold text-text">{ov.scope_name}</div>
-                  <div className="font-mono text-[11px] uppercase text-text-faint">{ov.scope}</div>
-                  <div className="font-mono text-[11px] text-text-dim">
-                    {ov.kind === 'disabled'
-                      ? `${ov.alert_type || 'All alerts'} (Disabled)`
-                      : ov.alert_type}
-                  </div>
-                  <div className="font-mono text-[11px] text-accent">
-                    {ov.value !== undefined && ov.value !== null ? String(ov.value) : 'Off'}
-                  </div>
-                </div>
-              )}
-            />
+            {overviewQuery.isError ? (
+              <LoadError
+                what="the overrides"
+                error={overviewQuery.error}
+                onRetry={() => void overviewQuery.refetch()}
+              />
+            ) : (
+              <ResponsiveDataView
+                data={sortedOverrides}
+                columns={scopeOverrideColumns}
+                isLoading={overviewQuery.isLoading}
+                emptyTitle="No threshold overrides"
+                emptyDescription="Global defaults apply everywhere."
+                getRowId={(row, index) => `${row.scope}-${row.scope_id}-${row.alert_type}-${index}`}
+                renderMobileCard={(ov) => {
+                  const metric = overrideMetric(ov);
+                  return (
+                    <div className="space-y-1">
+                      <div className="text-xs font-semibold text-text">{overrideTargetName(ov)}</div>
+                      <div className="text-[11px] text-text-faint">
+                        {overrideScopeLabel(ov.scope)}
+                      </div>
+                      <div
+                        className={cn(
+                          'text-[11px]',
+                          metric.disabled ? 'text-sig-crit-text' : 'text-text-dim',
+                        )}
+                      >
+                        {metric.text}
+                      </div>
+                      <div className="font-mono text-[11px] text-accent">{overrideValue(ov)}</div>
+                      {overrideShadowed(ov) && (
+                        <div className="text-[11px] text-accent-text">
+                          overridden by an event rule
+                        </div>
+                      )}
+                      <div>{overrideAction(ov)}</div>
+                    </div>
+                  );
+                }}
+              />
+            )}
           </section>
 
           <StickySaveBar
@@ -1584,11 +1991,40 @@ export function AlertingWorkspace() {
       {/* ===================================================================
        * SUB-TAB 2: EVENT PROFILES & CUSTOM EVENT RULES
        * =================================================================== */}
-      {activeTab === 'event-rules' && (
+      {activeTab === 'event-rules' && !isAdmin && (
+        <div className="rounded-lg border border-border bg-bg-card p-6 text-center text-xs text-text-dim">
+          {me
+            ? `${roleRequirement('admin')}: event rules and event-rule profiles can silence security alerting (a suppress rule or an Off toggle), so only admins can read or change them.`
+            : 'Loading your session…'}
+        </div>
+      )}
+
+      {activeTab === 'event-rules' && isAdmin && (
         <div className="space-y-6">
+          {/* Fleet-wide counts */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {(
+              [
+                ['Profiles', eventProfilesQuery.isSuccess ? String(eventProfiles.length) : '—'],
+                ['Rules', eventRulesQuery.isSuccess ? String(eventRules.length) : '—'],
+                ['Suppress rules', eventRulesQuery.isSuccess ? String(ruleStats.suppress) : '—'],
+                ['Temporary rules', eventRulesQuery.isSuccess ? String(ruleStats.temporary) : '—'],
+              ] as const
+            ).map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-border bg-bg-card p-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-text-faint">
+                  {label}
+                </div>
+                <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-text">
+                  {value}
+                </div>
+              </div>
+            ))}
+          </div>
+
           {/* Event Rule Profiles */}
           <section className="rounded-lg border border-border bg-bg-card overflow-hidden">
-            <div className="border-b border-border bg-bg-panel/50 px-4 py-3 flex items-center justify-between">
+            <div className="border-b border-border bg-bg-panel/50 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-sm font-bold text-text">
                   Event Rule Profiles (Default → Site → Device Toggle Chain)
@@ -1597,29 +2033,38 @@ export function AlertingWorkspace() {
                   Enable or mute built-in alert types across sites or devices without writing regex rules.
                 </p>
               </div>
-              {isAdmin && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEffectiveOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-semibold text-text hover:bg-bg-hover"
-                  >
-                    Effective coverage
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileForm({ name: '', description: '' });
-                      setProfileFormOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    New Profile
-                  </button>
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEffectiveOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-semibold text-text hover:bg-bg-hover"
+                >
+                  Effective coverage
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileForm({ name: '', description: '' });
+                    setProfileFormOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Profile
+                </button>
+              </div>
             </div>
+            {eventProfilesQuery.isError ? (
+              <LoadError
+                what="the event-rule profiles"
+                error={eventProfilesQuery.error}
+                onRetry={() => void eventProfilesQuery.refetch()}
+              />
+            ) : eventProfilesQuery.isLoading ? (
+              <p className="p-6 text-center text-xs text-text-dim">Loading profiles…</p>
+            ) : eventProfiles.length === 0 ? (
+              <p className="p-6 text-center text-xs text-text-faint">No profiles yet.</p>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 p-4">
               {eventProfiles.map((prof) => (
                 <div
@@ -1630,7 +2075,10 @@ export function AlertingWorkspace() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-display text-xs font-bold text-text">{prof.name}</span>
                       {prof.is_default && (
-                        <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
+                        <span
+                          className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-text"
+                          title="The root of the chain: every alert type resolves here when nothing above overrides it."
+                        >
                           DEFAULT
                         </span>
                       )}
@@ -1640,43 +2088,56 @@ export function AlertingWorkspace() {
                     )}
                   </div>
                   <div className="space-y-2 border-t border-border pt-2.5">
-                    <div className="flex items-center justify-between text-[11px] font-mono text-text-faint">
-                      <span>{prof.counts?.toggle_off_count ?? 0} muted types</span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-text-faint">
                       <span>
-                        {prof.counts?.site_count ?? 0} sites · {prof.counts?.device_count ?? 0}{' '}
-                        devices
+                        {prof.counts?.toggle_count ?? 0} toggles
+                        {(prof.counts?.toggle_off_count ?? 0) > 0
+                          ? ` (${prof.counts?.toggle_off_count} off)`
+                          : ''}
                       </span>
+                      <span>{prof.counts?.rule_count ?? 0} rules</span>
+                      {(prof.counts?.temp_rule_count ?? 0) > 0 && (
+                        <span>{prof.counts?.temp_rule_count} temporary</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-text-faint">
+                      {prof.is_default
+                        ? 'Applies to everything without a site or device profile'
+                        : `Assigned: ${prof.counts?.site_count ?? 0} site(s) · ${prof.counts?.device_count ?? 0} device(s)`}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        disabled={!isAdmin}
                         onClick={() =>
-                          setMatrixProfile({ id: prof.id, name: prof.name })
+                          setMatrixProfile({
+                            id: prof.id,
+                            name: prof.name,
+                            is_default: prof.is_default,
+                          })
                         }
-                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-accent hover:border-accent disabled:opacity-40"
+                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-accent hover:border-accent"
                       >
                         Matrix
                       </button>
                       <button
                         type="button"
-                        disabled={!isAdmin}
                         onClick={() => setRulesProfile({ id: prof.id, name: prof.name })}
-                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-accent hover:border-accent disabled:opacity-40"
+                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-accent hover:border-accent"
                       >
                         Rules
                       </button>
+                      {/* The Default profile applies everywhere and is never assigned. */}
+                      {!prof.is_default && (
+                        <button
+                          type="button"
+                          onClick={() => setAssignmentsProfile({ id: prof.id, name: prof.name })}
+                          className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim hover:text-text"
+                        >
+                          Assignments
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={!isAdmin}
-                        onClick={() => setAssignmentsProfile({ id: prof.id, name: prof.name })}
-                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim hover:text-text disabled:opacity-40"
-                      >
-                        Assignments
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!isAdmin}
                         onClick={() => {
                           setProfileForm({
                             id: prof.id,
@@ -1686,18 +2147,17 @@ export function AlertingWorkspace() {
                           });
                           setProfileFormOpen(true);
                         }}
-                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim hover:text-text disabled:opacity-40"
+                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim hover:text-text"
                       >
                         Edit
                       </button>
                       <button
                         type="button"
-                        disabled={!isAdmin}
                         onClick={() => {
                           setCloneSource(prof);
                           setCloneName(`${prof.name} copy`);
                         }}
-                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim hover:text-text disabled:opacity-40"
+                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim hover:text-text"
                       >
                         Clone
                       </button>
@@ -1715,6 +2175,7 @@ export function AlertingWorkspace() {
                 </div>
               ))}
             </div>
+            )}
           </section>
 
           {/* Custom Event Rules Table + Tester Trigger */}
@@ -1722,13 +2183,17 @@ export function AlertingWorkspace() {
             <div className="border-b border-border bg-bg-panel/50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-sm font-bold text-text">
-                  Custom Syslog & Flow Event Rules ({eventRules.length})
+                  Event Rules{eventRulesQuery.isSuccess ? ` (${eventRules.length})` : ''}
                 </h2>
                 <p className="text-xs text-text-faint mt-0.5">
-                  Vendor-aware suppress, alert, and severity customization rules evaluated in priority order.
+                  Vendor-aware suppress and alert rules, evaluated in priority order inside their
+                  profile&apos;s layer.
+                  {eventRulesQuery.isSuccess
+                    ? ` ${ruleStats.enabled} enabled · ${ruleStats.hits} hits in total.`
+                    : ''}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Select
                   className="h-7 w-auto min-w-32 max-w-56 py-0 px-2 text-[11px]"
                   value={ruleProfileFilter}
@@ -1750,30 +2215,55 @@ export function AlertingWorkspace() {
                   <FlaskConical className="h-3.5 w-3.5" />
                   <span>Test Sample Syslog</span>
                 </button>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingRule(null);
-                      setRulePresetProfileId(null);
-                      setRuleDrawerOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    New Rule
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => openRuleEditor(null)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Rule
+                </button>
               </div>
             </div>
 
-            {eventRules.length === 0 ? (
+            <div
+              role="group"
+              aria-label="Filter rules"
+              className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2"
+            >
+              {RULE_FILTERS.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={ruleFilter === value}
+                  onClick={() => setRuleFilter(value)}
+                  className={cn(
+                    'rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
+                    ruleFilter === value
+                      ? 'border-accent bg-accent/15 text-accent-text'
+                      : 'border-border bg-bg-panel text-text-dim hover:text-text',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {eventRulesQuery.isError ? (
+              <LoadError
+                what="the event rules"
+                error={eventRulesQuery.error}
+                onRetry={() => void eventRulesQuery.refetch()}
+              />
+            ) : eventRulesQuery.isLoading ? (
+              <p className="p-6 text-center text-xs text-text-dim">Loading rules…</p>
+            ) : eventRules.length === 0 ? (
               <div className="p-6 text-center text-xs text-text-faint">
-                No custom event rules configured.
+                No event rules configured.
               </div>
             ) : filteredEventRules.length === 0 ? (
               <div className="p-6 text-center text-xs text-text-faint">
-                No rules in this profile.
+                No rules match this filter.
               </div>
             ) : (
               <ResponsiveDataView
@@ -1783,7 +2273,14 @@ export function AlertingWorkspace() {
                 renderMobileCard={(r) => (
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-text">{r.name}</span>
+                      <span className="text-xs font-semibold text-text">
+                        {r.name}
+                        {(r.seed_version ?? 0) > 0 && (
+                          <span className="ml-1.5 rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] text-accent-text">
+                            default
+                          </span>
+                        )}
+                      </span>
                       <span
                         className={cn(
                           'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase',
@@ -1796,17 +2293,24 @@ export function AlertingWorkspace() {
                       </span>
                     </div>
                     <div className="font-mono text-[11px] text-text-faint">
-                      #{r.priority} · {r.vendor_scope || 'any'} ·{' '}
+                      #{r.priority} · {RULE_SOURCE_LABELS[r.source] ?? r.source} ·{' '}
+                      {r.vendor_scope || 'any'} ·{' '}
                       {eventProfiles.find(
                         (p) => p.id === (r.profile_id || defaultEventProfileId),
                       )?.name ?? 'Default'}{' '}
                       · {r.hit_count ?? 0} hits
                     </div>
+                    <div className="truncate font-mono text-[11px] text-text-dim">
+                      {matchSummary(r.match_json)}
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-text-dim">
+                      <span>severity {r.severity || 'default'}</span>
+                      {r.expires_at ? ruleExpiryBadge(r) : null}
+                    </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        disabled={!isAdmin}
-                        title={isAdmin ? 'Toggle this rule' : 'Admin role required'}
+                        aria-label={`${r.enabled ? 'Disable' : 'Enable'} ${r.name}`}
                         onClick={() => toggleRule(r)}
                         className={cn(
                           'rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase',
@@ -1817,22 +2321,17 @@ export function AlertingWorkspace() {
                       </button>
                       <button
                         type="button"
-                        disabled={!isAdmin}
-                        onClick={() => {
-                          setEditingRule(r);
-                          setRuleDrawerOpen(true);
-                        }}
+                        onClick={() => openRuleEditor(r)}
                         aria-label={`Edit ${r.name}`}
-                        className="rounded border border-border bg-bg-panel p-1 text-text-dim hover:text-text disabled:opacity-40"
+                        className="rounded border border-border bg-bg-panel p-1 text-text-dim hover:text-text"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
-                        disabled={!isAdmin}
                         onClick={() => setRuleToDelete(r)}
                         aria-label={`Delete ${r.name}`}
-                        className="rounded border border-sig-crit/30 bg-sig-crit/10 p-1 text-sig-crit-text disabled:opacity-40"
+                        className="rounded border border-sig-crit/30 bg-sig-crit/10 p-1 text-sig-crit-text"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1882,12 +2381,13 @@ export function AlertingWorkspace() {
                   rows={5}
                   value={testMatchJson}
                   onChange={(e) => setTestMatchJson(e.target.value)}
-                  placeholder='{"op":"contains","field":"src_ip","value":"198.51.100."}'
+                  placeholder='{"op":"contains","field":"srcip","value":"198.51.100."}'
                   className="w-full rounded-md border border-border bg-bg-panel p-2.5 font-mono text-xs text-text focus:border-accent focus:outline-hidden"
                 />
                 <p className="mt-1 text-[11px] text-text-faint">
-                  Operators: and, or, in, regex, gt, lt over extracted fields such as src_ip,
-                  dst_ip, user, action, device, interface.
+                  Operators: and, or, eq, neq, contains, not_contains, in, regex, gt, lt, exists
+                  over the message&apos;s own fields (FortiGate: srcip, dstip, action, user) or the
+                  canonical ones every vendor fills (event.src_ip, event.dst_ip, event.action).
                 </p>
               </div>
 
@@ -1911,17 +2411,16 @@ export function AlertingWorkspace() {
                 Define delivery channels, cooldowns, and alert-type routing without scrolling a 2,700px modal.
               </p>
             </div>
-            {canEditPolicies && (
-              <button
-                type="button"
-                onClick={() => openPolicyDrawer()}
-                data-testid="new-notification-profile-btn"
-                className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>New Profile</span>
-              </button>
-            )}
+            <button
+              type="button"
+              {...operatorGate.props}
+              onClick={() => openPolicyDrawer()}
+              data-testid="new-notification-profile-btn"
+              className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>New Profile</span>
+            </button>
           </div>
 
           {policies.length === 0 && (
@@ -1981,7 +2480,7 @@ export function AlertingWorkspace() {
 
                   <div className="flex items-center justify-between border-t border-border pt-3">
                     <div className="font-mono text-[11px] text-text-faint">
-                      <div>Cooldown: {pol.cooldown_minutes ?? 15}m</div>
+                      <div>Cooldown: {pol.cooldown_minutes ?? 5}m</div>
                       <div>Rules: {pol.rules?.length ?? 0}</div>
                       <div>Escalate: {escalation}</div>
                     </div>
@@ -1991,7 +2490,7 @@ export function AlertingWorkspace() {
                         disabled={!canEditPolicies}
                         onClick={() => openPolicyDrawer(pol)}
                         data-testid={`edit-policy-${pol.id}`}
-                        title={canEditPolicies ? undefined : 'Operator role required'}
+                        title={canEditPolicies ? undefined : roleRequirement('operator')}
                         className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1 text-xs font-medium text-text hover:border-accent disabled:opacity-40"
                       >
                         <Edit3 className="h-3 w-3 text-accent" />
@@ -2014,7 +2513,7 @@ export function AlertingWorkspace() {
                             );
                           }
                         }}
-                        title="Clone profile"
+                        title={canEditPolicies ? 'Clone profile' : roleRequirement('operator')}
                         aria-label={`Clone ${pol.name}`}
                         className="rounded border border-border bg-bg-panel p-1 text-text-faint hover:text-text disabled:opacity-40"
                       >
@@ -2025,7 +2524,7 @@ export function AlertingWorkspace() {
                           type="button"
                           disabled={!canEditPolicies}
                           onClick={() => setPolicyToDelete(pol)}
-                          title="Delete profile"
+                          title={canEditPolicies ? 'Delete profile' : roleRequirement('operator')}
                           aria-label={`Delete ${pol.name}`}
                           className="rounded border border-border bg-bg-panel p-1 text-text-faint hover:text-sig-crit-text disabled:opacity-40"
                         >
@@ -2150,7 +2649,7 @@ export function AlertingWorkspace() {
                     <input
                       id="pol-cooldown"
                       type="number"
-                      min={0}
+                      min={1}
                       max={1440}
                       value={policyDraft.cooldown}
                       onChange={(e) => setDraft('cooldown', e.target.value)}
@@ -2364,17 +2863,29 @@ export function AlertingWorkspace() {
                 </p>
               ) : (
                 <div className="space-y-3">
-                  {registryRefused && (
-                    <p
-                      role="status"
-                      className="rounded-md border border-sig-warn/40 bg-sig-warn/10 p-3 text-xs text-sig-warn-text"
+                  {registryFailed && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sig-warn/40 bg-sig-warn/10 p-3 text-xs text-sig-warn-text"
                     >
-                      The full alert-type list could not be loaded (it needs the admin role), so
-                      only the types that already have a rule in this profile are shown. They can
-                      be edited and saved; adding a rule for another type needs an admin.
-                    </p>
+                      <span>
+                        The alert-type list did not load
+                        {alertTypesQuery.error instanceof ApiError
+                          ? ` (${alertTypesQuery.error.message})`
+                          : ''}
+                        , so only the types that already have a rule in this profile are shown.
+                        They can be edited and saved; retry to add a rule for another type.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void alertTypesQuery.refetch()}
+                        className="rounded border border-sig-warn/40 px-2 py-0.5 font-semibold"
+                      >
+                        Retry
+                      </button>
+                    </div>
                   )}
-                  {registryRefused && policyRuleTypes.length === 0 ? (
+                  {registryFailed && policyRuleTypes.length === 0 ? (
                     <p className="rounded-md border border-border bg-bg-panel/40 p-4 text-xs text-text-faint">
                       This profile has no per-type rules. Every alert type uses the profile&rsquo;s
                       channels and cooldown.
@@ -2666,6 +3177,23 @@ export function AlertingWorkspace() {
         </label>
       </SlideOverDrawer>
 
+      {overrideTarget && (
+        <AlertConfigDrawer
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setOverrideTarget(null);
+              void queryClient.invalidateQueries({ queryKey: ['alert-config-overview'] });
+            }
+          }}
+          scope={overrideTarget.scope}
+          id={overrideTarget.id}
+          name={overrideTarget.name}
+          // The Event Profile is assigned through an admin-only endpoint.
+          canAssignEventProfile={isAdmin}
+        />
+      )}
+
       <ProfileMatrixDrawer
         open={!!matrixProfile}
         onOpenChange={(open) => {
@@ -2673,10 +3201,24 @@ export function AlertingWorkspace() {
         }}
         profile={matrixProfile}
         types={alertTypes}
+        typesError={alertTypesQuery.isError ? alertTypesQuery.error : null}
+        onRetryTypes={() => void alertTypesQuery.refetch()}
         onSaved={refreshProfiles}
+        onOpenRule={(alertType) =>
+          matrixProfile && void openRuleForType(alertType, matrixProfile.id)
+        }
       />
 
-      <EffectiveCoverageDrawer open={effectiveOpen} onOpenChange={setEffectiveOpen} />
+      <EffectiveCoverageDrawer
+        open={effectiveOpen}
+        onOpenChange={setEffectiveOpen}
+        onOpenProfile={(profileId) => {
+          const target = eventProfiles.find((p) => p.id === profileId);
+          if (!target) return;
+          setEffectiveOpen(false);
+          setMatrixProfile({ id: target.id, name: target.name, is_default: target.is_default });
+        }}
+      />
 
       <ProfileAssignmentsDrawer
         open={!!assignmentsProfile}
@@ -2693,7 +3235,7 @@ export function AlertingWorkspace() {
           if (!open) setProfileToDelete(null);
         }}
         title={`Delete profile ${profileToDelete?.name ?? ''}?`}
-        description="Devices and sites assigned to this profile fall back to their next layer. Rules bound to it are not deleted."
+        description="Devices and sites assigned to this profile fall back to their next layer, and its toggles are removed. Its rules are NOT deleted: they move to the Default profile, where they apply to every device the rule's own scope allows."
         confirmLabel="Delete profile"
         destructive
         pending={profileBusy}
@@ -2706,27 +3248,26 @@ export function AlertingWorkspace() {
           if (!open) setRulesProfile(null);
         }}
         profile={rulesProfile}
-        onAddRule={(profileId) => {
-          setEditingRule(null);
-          setRulePresetProfileId(profileId);
-          setRuleDrawerOpen(true);
-        }}
-        onEditRule={(rule) => {
-          setEditingRule(rule);
-          setRulePresetProfileId(null);
-          setRuleDrawerOpen(true);
-        }}
+        onAddRule={(profileId) => openRuleEditor(null, { profileId })}
+        onEditRule={(rule) => openRuleEditor(rule)}
       />
 
       <EventRuleDrawer
         open={ruleDrawerOpen}
         onOpenChange={(open) => {
           setRuleDrawerOpen(open);
-          if (!open) setRulePresetProfileId(null);
+          if (!open) {
+            setRulePresetProfileId(null);
+            setRuleSeed(null);
+            setRuleNotices([]);
+          }
         }}
         rule={editingRule}
         presetProfileId={rulePresetProfileId}
-        profiles={eventProfiles as Array<{ id: number; name: string }>}
+        seed={ruleSeed}
+        notices={ruleNotices}
+        alertTypes={alertTypes}
+        profiles={eventProfiles}
         devices={devices}
         sites={sites}
         policies={policies}
@@ -2758,7 +3299,11 @@ export function AlertingWorkspace() {
           if (!open) setRuleToDelete(null);
         }}
         title={`Delete rule ${ruleToDelete?.name ?? ''}?`}
-        description="The rule stops matching immediately and is removed permanently."
+        description={
+          (ruleToDelete?.seed_version ?? 0) > 0
+            ? 'This is a shipped default rule and it will NOT be re-created on its own. Deleting it permanently removes this default; a fresh copy can be made from the toggle matrix (the Rule button of its alert type).'
+            : 'The rule stops matching immediately and is removed permanently.'
+        }
         confirmLabel="Delete rule"
         destructive
         onConfirm={() => ruleToDelete && void deleteRule(ruleToDelete)}

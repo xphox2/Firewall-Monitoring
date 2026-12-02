@@ -42,6 +42,8 @@ var hygieneAllowIPv4 = map[string]string{
 	"63.255.255.255":  "boundary value in a classification range test",
 	"99.84.0.1":       "boundary value in a classification range test",
 	"100.63.255.255":  "boundary value just below CGNAT 100.64.0.0/10",
+	"100.128.0.1":     "boundary value just above CGNAT 100.64.0.0/10",
+	"172.32.0.1":      "boundary value just above private 172.16.0.0/12",
 	"128.0.0.0":       "boundary value (start of the upper half of IPv4)",
 	"169.255.0.1":     "boundary value just above link-local 169.254.0.0/16",
 	"192.175.255.255": "boundary value just below 192.176/192.168 checks",
