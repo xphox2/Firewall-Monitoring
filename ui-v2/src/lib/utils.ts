@@ -1,5 +1,10 @@
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import {
+  DEFAULT_DISPLAY_TIMEZONE,
+  DISPLAY_TIMEZONE_STORAGE_KEY,
+  resolveDisplayTimezone,
+} from './display-timezone';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -54,21 +59,37 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   return `${diffDay}d ago`;
 }
 
-// Display timezone: shared app state, not a per-render localStorage read. The
-// V1 console hydrated this and then re-rendered; V2 read localStorage in
-// formatDateTime but nothing ever wrote it, so the setting was inert and
-// timestamps never followed a change.
-const TZ_STORAGE_KEY = 'display_timezone';
+// Display timezone: the SERVER's value, held in memory.
+//
+// The classic console wrote the zone into localStorage and read it back on
+// EVERY format. That is why a stale value left behind by the classic console
+// could win over the server's: the formatter read the STORAGE, not the
+// server's answer, and only an admin who opened System -> Display ever
+// refreshed it.
+//
+// The shell now fetches GET /admin/api/display-settings (every role may read
+// it) and hands the value here; the formatters use THAT value and never read
+// the stored one. The key is still WRITTEN - the classic console reads it,
+// and this is how the two consoles stay in step - but it is never trusted.
+//
+// The value starts at the server's own default (America/New_York), which is
+// what the classic console fell back to as well, so the first paint is never
+// in the browser's own zone by accident.
 let tzVersion = 0;
+let currentTimezone: string | undefined = DEFAULT_DISPLAY_TIMEZONE;
 const tzSubscribers = new Set<() => void>();
 
 export function setDisplayTimezone(tz: string | null | undefined) {
+  const next = resolveDisplayTimezone(tz);
+  const changed = next !== currentTimezone;
+  currentTimezone = next;
   try {
-    if (tz) localStorage.setItem(TZ_STORAGE_KEY, tz);
-    else localStorage.removeItem(TZ_STORAGE_KEY);
+    localStorage.setItem(DISPLAY_TIMEZONE_STORAGE_KEY, next);
   } catch {
     // storage blocked: keep the in-memory version bump so the UI still follows
   }
+  // The server confirming the zone already in use must not re-render the tree.
+  if (!changed) return;
   tzVersion += 1;
   tzSubscribers.forEach((fn) => fn());
 }
@@ -84,16 +105,24 @@ export function getDisplayTimezoneVersion(): number {
   return tzVersion;
 }
 
+/**
+ * The zone every formatter uses — the server's configured display timezone.
+ *
+ * It is the SERVER's value (the shell hydrates it from
+ * `/admin/api/display-settings`), not the browser's. A calculation that
+ * has to happen in the console's zone — the maintenance window's
+ * recurrence, for instance — reads it here instead of the browser's own
+ * offset.
+ */
+export function getDisplayTimezone(): string {
+  return currentTimezone ?? DEFAULT_DISPLAY_TIMEZONE;
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '—';
-  let tz: string | undefined;
-  try {
-    tz = localStorage.getItem(TZ_STORAGE_KEY) || undefined;
-  } catch {
-    tz = undefined;
-  }
+  const tz = currentTimezone;
   try {
     return new Intl.DateTimeFormat('en-US', {
       year: 'numeric',
@@ -115,12 +144,7 @@ export function formatDate(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '—';
-  let tz: string | undefined;
-  try {
-    tz = localStorage.getItem(TZ_STORAGE_KEY) || undefined;
-  } catch {
-    tz = undefined;
-  }
+  const tz = currentTimezone;
   try {
     return new Intl.DateTimeFormat('en-US', {
       year: 'numeric',
@@ -141,12 +165,7 @@ export function formatShortDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '—';
-  let tz: string | undefined;
-  try {
-    tz = localStorage.getItem(TZ_STORAGE_KEY) || undefined;
-  } catch {
-    tz = undefined;
-  }
+  const tz = currentTimezone;
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       month: '2-digit',

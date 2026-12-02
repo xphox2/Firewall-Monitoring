@@ -33,7 +33,7 @@ func enrichedAlert() *models.Alert {
 	a.DeviceID = 7
 	a.DeviceName = "FW-EDGE-01"
 	a.SiteName = "HQ"
-	a.DetailURL = "https://fwmon.example.net/admin/#alert/42"
+	a.DetailURL = "https://fwmon.example.net/admin/v2/alerts?alert=42"
 	a.EventKey = "flowsec_1.2.3.4"
 	return a
 }

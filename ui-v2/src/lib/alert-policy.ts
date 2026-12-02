@@ -1,3 +1,34 @@
+/**
+ * The notification-profile wire shape and the body the console sends.
+ *
+ * `models.AlertPolicy` is the contract (internal/models/models.go): the
+ * handler binds a FRESH struct and db.UpdateAlertPolicy is a full-column
+ * Save, so every persisted column must be present in the body or it is
+ * written back as its zero value. The read path masks the per-policy
+ * webhook URLs as "********"; sending that mask back is what triggers the
+ * handler's preserve-on-write restore (handlers_alert_policies.go:150-158).
+ */
+
+/** The placeholder the API substitutes for a stored webhook URL. */
+export const REDACTED_MASK = '********';
+
+/** One rule of a policy — `models.AlertRule` on the wire. */
+export interface AlertPolicyRule {
+  alert_type: string;
+  enabled?: boolean;
+  severity?: string;
+  threshold?: number;
+  clear_threshold?: number;
+  mode?: string;
+  zscore_k?: number;
+  notify_email?: boolean | null;
+  notify_slack?: boolean | null;
+  notify_discord?: boolean | null;
+  notify_webhook?: boolean | null;
+  cooldown_minutes?: number | null;
+  storm_sources?: number | null;
+}
+
 export interface AlertPolicy {
   id: number;
   name: string;
@@ -23,11 +54,7 @@ export interface AlertPolicy {
   escalation_minutes?: number;
   escalation_repeat?: number;
   escalation_steps?: string;
-  rules?: Array<{
-    alert_type: string;
-    enabled: boolean;
-    severity?: string;
-  }>;
+  rules?: AlertPolicyRule[];
 }
 
 export interface AlertPolicyDraft {
@@ -41,6 +68,28 @@ export interface AlertPolicyDraft {
   webhook: boolean;
   pagerduty: boolean;
   recipients: string;
+  /** Opsgenie routing. */
+  opsgenie?: boolean;
+  /** Per-policy webhook URL overrides. */
+  slackUrl?: string;
+  discordUrl?: string;
+  webhookUrl?: string;
+  /** The default-policy flag. */
+  isDefault?: boolean;
+  /** The simple escalation model. */
+  escalationEnabled?: boolean;
+  escalationMinutes?: string;
+  escalationRepeat?: string;
+  /** The escalation chain, as the JSON the server parses. */
+  escalationSteps?: string;
+}
+
+/** A positive integer, or the fallback. Mirrors V1's `parseInt(x) || n`. */
+function positiveInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  return Math.trunc(value);
 }
 
 /**
@@ -76,15 +125,46 @@ export function buildAlertPolicyBody(
     notify_teams: draft.teams,
     notify_webhook: draft.webhook,
     notify_pagerduty: draft.pagerduty,
-    notify_opsgenie: existing?.notify_opsgenie ?? false,
+    notify_opsgenie: draft.opsgenie ?? existing?.notify_opsgenie ?? false,
     email_recipients: draft.recipients.trim(),
-    slack_webhook_url: existing?.slack_webhook_url ?? '',
-    discord_webhook_url: existing?.discord_webhook_url ?? '',
-    webhook_url: existing?.webhook_url ?? '',
-    escalation_enabled: existing?.escalation_enabled ?? false,
-    escalation_minutes: existing?.escalation_minutes ?? 30,
-    escalation_repeat: existing?.escalation_repeat ?? 3,
-    escalation_steps: existing?.escalation_steps ?? '',
-    is_default: existing?.is_default ?? false,
+    // An untouched masked field goes back as the mask, so the server keeps the
+    // stored URL; a cleared field is sent as "" and the server stores the
+    // empty string, which removes the override.
+    slack_webhook_url: draft.slackUrl ?? existing?.slack_webhook_url ?? '',
+    discord_webhook_url: draft.discordUrl ?? existing?.discord_webhook_url ?? '',
+    webhook_url: draft.webhookUrl ?? existing?.webhook_url ?? '',
+    escalation_enabled: draft.escalationEnabled ?? existing?.escalation_enabled ?? false,
+    escalation_minutes: positiveInt(
+      draft.escalationMinutes,
+      existing?.escalation_minutes ?? 30,
+    ),
+    escalation_repeat: positiveInt(draft.escalationRepeat, existing?.escalation_repeat ?? 3),
+    escalation_steps: draft.escalationSteps ?? existing?.escalation_steps ?? '',
+    is_default: draft.isDefault ?? existing?.is_default ?? false,
+  };
+}
+
+/** The draft the editor starts from, for a stored policy. */
+export function draftFromPolicy(policy: Partial<AlertPolicy> | null): AlertPolicyDraft {
+  return {
+    name: policy?.name ?? '',
+    description: policy?.description ?? '',
+    cooldown: String(policy?.cooldown_minutes ?? 15),
+    email: !!policy?.notify_email,
+    slack: !!policy?.notify_slack,
+    discord: !!policy?.notify_discord,
+    teams: !!policy?.notify_teams,
+    webhook: !!policy?.notify_webhook,
+    pagerduty: !!policy?.notify_pagerduty,
+    opsgenie: !!policy?.notify_opsgenie,
+    recipients: policy?.email_recipients ?? '',
+    slackUrl: policy?.slack_webhook_url ?? '',
+    discordUrl: policy?.discord_webhook_url ?? '',
+    webhookUrl: policy?.webhook_url ?? '',
+    isDefault: !!policy?.is_default,
+    escalationEnabled: !!policy?.escalation_enabled,
+    escalationMinutes: String(policy?.escalation_minutes ?? 30),
+    escalationRepeat: String(policy?.escalation_repeat ?? 3),
+    escalationSteps: policy?.escalation_steps ?? '',
   };
 }

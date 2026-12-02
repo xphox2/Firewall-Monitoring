@@ -159,10 +159,20 @@ V2:
   now advances deploys in the background.
 - **v0.11.469** — The IPSec progress panel's tests read frames recorded from the real server (a Go
   golden fixture), and its guardrails ignore comments; no user-visible change.
+- **v0.11.476** — Re-audit against the classic console: closes the gaps that lost an ability or
+  data or showed false information across alerts, alerting, devices, topology, collectors,
+  storage, profile and system. The table above predates the re-audit.
 
 ## Remaining gaps
 
-None.
+A unit-by-unit re-audit of the classic console at v0.11.475 found that the
+"at parity" entries in the current-state table above were wrong: V2 lacked
+abilities and data in every area except Flows. v0.11.476 closes the gaps that
+cost an operator an ability, lost data or showed false information (see the
+CHANGELOG). Lower-severity differences remain and are being worked through:
+filters that are not kept in the URL on Syslog, Events, Traps and Audit; NOC rows and cards that are not links; chart axes that ignore the
+display timezone; confirmations and role gating on some actions. The classic
+console stays the default until they are closed.
 
 ### Flows — declared differences from v1 (`/admin/flows`)
 
@@ -200,5 +210,5 @@ remain available only behind collapsed disclosures for debugging.
 
 No `ClassicFallback` notices and no inline classic-only sub-gap notes remain.
 The shell still carries a `PREVIEW` pill and a dismissible notice, and the
-classic sidebar links to `/admin/v2` with a `Preview` badge. V2 is at feature
-parity with the classic console.
+classic sidebar links to `/admin/v2` with a `Preview` badge. V2 is not yet at
+feature parity with the classic console; see "Remaining gaps" above.

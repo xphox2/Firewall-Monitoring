@@ -7,7 +7,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatBytes, formatCompactNumber, formatRelativeTime } from '@/lib/utils';
+import { cn, formatBytes, formatCompactNumber, formatDateTime, formatRelativeTime } from '@/lib/utils';
 import { Flag } from '@/components/ui/flag';
 import {
   actionLabel,
@@ -29,6 +29,11 @@ import { EventFilterBar } from '@/components/events/event-filter-bar';
 import { FilterSearch, FilterSelect } from '@/components/ui/filter-bar';
 import { EventPager } from '@/components/events/event-pager';
 import { secDayCountSeries, type SecDayCount } from '@/lib/events';
+import {
+  analyticsScopeLabel,
+  buildAnalyticsQuery,
+  type AnalyticsScope,
+} from '@/lib/event-analytics';
 import { buildNetEventQuery, buildSecEventQuery, EVENT_PAGE_SIZE, type EventFilters } from '@/lib/event-filters';
 
 type EventsTab = 'stream' | 'analytics' | 'security' | 'security-analytics';
@@ -618,7 +623,7 @@ function NetEventInspector({ event }: { event: NetEventRow | undefined }) {
       <DetailSection
         title="Event"
         fields={[
-          ['When', event.ts ? new Date(event.ts).toLocaleString() : '—'],
+          ['When', event.ts ? formatDateTime(event.ts) : '—'],
           ['Device', event.device_name || `#${event.device_id}`],
           ['Session', event.session_id],
           ['Activity', activityLabel(event.activity)],
@@ -731,31 +736,111 @@ function NetEventInspector({ event }: { event: NetEventRow | undefined }) {
 function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
   const hours = windowToHours(windowRange);
   const days = windowToDays(windowRange);
+  const [scope, setScope] = useState<AnalyticsScope>({});
+
+  /*
+   * The analytics are SCOPED.
+   *
+   * Both endpoints take the device and the site filters the list carries
+   * (handlers_events.go), but the console asked for the fleet-wide numbers
+   * only — so an operator triaging one device's policy hits saw the whole
+   * fleet's.
+   */
+  const analyticsQuery = buildAnalyticsQuery(scope, { hours });
+  const rollupsQuery = buildAnalyticsQuery(scope, { days });
 
   const {
     data: analytics,
     isLoading,
     isError,
     error,
+    refetch,
   } = useQuery({
-    queryKey: ['net-event-analytics', hours],
-    queryFn: () => apiFetch<any>(`/admin/api/events/analytics?hours=${hours}`),
+    queryKey: ['net-event-analytics', hours, scope.deviceId, scope.siteId],
+    queryFn: () => apiFetch<any>(`/admin/api/events/analytics?${analyticsQuery.toString()}`),
   });
 
-  const { data: rollups } = useQuery({
-    queryKey: ['net-event-rollups', days],
-    queryFn: () => apiFetch<any>(`/admin/api/events/rollups?days=${days}`),
+  const {
+    data: rollups,
+    isError: rollupsError,
+    error: rollupsErrorValue,
+    refetch: refetchRollups,
+  } = useQuery({
+    queryKey: ['net-event-rollups', days, scope.deviceId, scope.siteId],
+    queryFn: () => apiFetch<any>(`/admin/api/events/rollups?${rollupsQuery.toString()}`),
   });
+
+  const { data: scopeDevices = [] } = useQuery({
+    queryKey: ['devices'],
+    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/devices'),
+    staleTime: 300_000,
+  });
+  const { data: scopeSites = [] } = useQuery({
+    queryKey: ['sites'],
+    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/sites'),
+    staleTime: 300_000,
+  });
+  const scopeLabel = analyticsScopeLabel(scope, scopeDevices, scopeSites);
 
   const hourlyBytes = eventBytesSeries(analytics?.policy_bytes_hourly, 3600);
   const hourlyDeny = eventHitsSeries(analytics?.deny_hourly);
   const dailyBytes = eventBytesSeries(rollups?.policy_bytes, 86_400);
   const dailyDeny = eventHitsSeries(rollups?.deny);
 
+  // The scope controls render in EVERY state — loading and failed included —
+  // and always as the first child of the same wrapper, so choosing a device
+  // neither unmounts the select under the operator's hands nor leaves them
+  // stuck on an error with no way to change the scope.
+  const scopeBar = (
+    <>
+      <EventFilterBar
+        testId="events-analytics-filter-bar"
+        filters={{ deviceId: scope.deviceId ?? '', siteId: scope.siteId ?? '' }}
+        onChange={(next) =>
+          setScope({ deviceId: next.deviceId ?? '', siteId: next.siteId ?? '' })
+        }
+        // The analytics endpoints take the device and the site only.
+        withSite
+        withProbe={false}
+      />
+
+      <p className="text-[11px] text-text-dim">
+        Scoped to <span className="font-mono text-text">{scopeLabel}</span>
+      </p>
+    </>
+  );
+
   if (isLoading) {
     return (
-      <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
-        Loading event analytics & rollups…
+      <div className="space-y-4">
+        {scopeBar}
+        <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
+          Loading event analytics & rollups…
+        </div>
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="space-y-4">
+        {scopeBar}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>
+            Could not load event analytics:{' '}
+            {error instanceof Error ? error.message : 'request failed'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="min-h-6 rounded-md border border-border bg-bg-panel px-2.5 py-0.5 text-xs font-medium text-text hover:bg-bg-hover"
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
@@ -787,11 +872,7 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
 
   return (
     <div className="space-y-4">
-      {isError && (
-        <div className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text" role="alert">
-          Could not load event analytics: {error instanceof Error ? error.message : 'request failed'}
-        </div>
-      )}
+      {scopeBar}
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {hours <= 24 && (
@@ -816,7 +897,7 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
             />
           </div>
         )}
-        {days > 1 && (
+        {days > 1 && !rollupsError && (
           <>
             <div className="rounded-xl border border-border bg-bg-card p-4">
               <TimeSeriesChart
@@ -840,12 +921,38 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         )}
       </div>
 
+      {/*
+        A failed rollup request must not read as "no rollup data": the cards
+        would show empty and the operator would conclude the fleet had no
+        policy hits in the window.
+      */}
+      {rollupsError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>
+            Could not load the event rollups:{' '}
+            {rollupsErrorValue instanceof Error ? rollupsErrorValue.message : 'request failed'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refetchRollups()}
+            className="min-h-6 rounded-md border border-border bg-bg-panel px-2.5 py-0.5 text-xs font-medium text-text hover:bg-bg-hover"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-        <BarList
-          title={`Top firewall policies (${days === 1 ? '24h' : `${days}d`} rollup)`}
-          rows={policies}
-          empty="No policy rollup data."
-        />
+        {!rollupsError && (
+          <BarList
+            title={`Top firewall policies (${days === 1 ? '24h' : `${days}d`} rollup)`}
+            rows={policies}
+            empty="No policy rollup data."
+          />
+        )}
         <BarList title="Top destination countries" rows={geoDst} flag empty="No geo data." />
         <BarList title="Top source countries" rows={geoSrc} flag empty="No geo data." />
         <BarList title="Applications" rows={keyRows(analytics?.apps)} empty="No app telemetry." />
@@ -862,17 +969,21 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         <BarList title="DNS queries" rows={keyRows(analytics?.dns)} empty="No DNS telemetry." />
         <BarList title="Users" rows={keyRows(analytics?.users)} empty="No user telemetry." />
         <BarList title="Identity (source)" rows={identity} empty="No identity telemetry." />
-        <BarList title="Directions (rollup)" rows={directions} empty="No direction rollup." />
-        <BarList
-          title="Rulesets (rollup)"
-          rows={keyRows(rollups?.rulesets)}
-          empty="No ruleset rollup."
-        />
-        <BarList
-          title="Rollup application categories"
-          rows={keyRows(rollups?.app_categories)}
-          empty="No rollup categories."
-        />
+        {!rollupsError && (
+          <>
+            <BarList title="Directions (rollup)" rows={directions} empty="No direction rollup." />
+            <BarList
+              title="Rulesets (rollup)"
+              rows={keyRows(rollups?.rulesets)}
+              empty="No ruleset rollup."
+            />
+            <BarList
+              title="Rollup application categories"
+              rows={keyRows(rollups?.app_categories)}
+              empty="No rollup categories."
+            />
+          </>
+        )}
       </div>
 
       {nat.length > 0 && (
@@ -972,7 +1083,7 @@ function SecEventInspector({ event }: { event: SecEventRow | undefined }) {
       <DetailSection
         title="Event"
         fields={[
-          ['When', event.ts ? new Date(event.ts).toLocaleString() : '—'],
+          ['When', event.ts ? formatDateTime(event.ts) : '—'],
           ['Device', event.device_name || `#${event.device_id}`],
           ['Class', classLabel(event.class)],
           ['Activity', activityLabel(event.activity)],
@@ -1067,6 +1178,7 @@ function SecEventInspector({ event }: { event: SecEventRow | undefined }) {
 function SecurityAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
   const hours = windowToHours(windowRange);
   const days = windowToDays(windowRange);
+  const [scope, setScope] = useState<AnalyticsScope>({});
 
   /*
    * The window.
@@ -1078,30 +1190,84 @@ function SecurityAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
    * the multi-day ones send `days`.
    */
   const isLongWindow = windowRange === '7d' || windowRange === '30d';
-  const windowParams = isLongWindow ? `days=${days}` : `hours=${hours}`;
+  const windowParams = isLongWindow ? { days } : { hours };
 
-  const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['sec-event-analytics', windowParams],
-    queryFn: () =>
-      apiFetch<any>(`/admin/api/security-events/analytics?${windowParams}`),
+  // The analytics are SCOPED: the endpoint takes the device and the site
+  // filters the security tab carries (handlers_events.go), but the console
+  // asked for the fleet-wide numbers only.
+  const query = buildAnalyticsQuery(scope, windowParams);
+
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ['sec-event-analytics', query.toString()],
+    queryFn: () => apiFetch<any>(`/admin/api/security-events/analytics?${query.toString()}`),
   });
+
+  const { data: scopeDevices = [] } = useQuery({
+    queryKey: ['devices'],
+    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/devices'),
+    staleTime: 300_000,
+  });
+  const { data: scopeSites = [] } = useQuery({
+    queryKey: ['sites'],
+    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/sites'),
+    staleTime: 300_000,
+  });
+  const scopeLabel = analyticsScopeLabel(scope, scopeDevices, scopeSites);
+
+  // The scope controls render in EVERY state — loading and failed included —
+  // and always as the first child of the same wrapper, so choosing a device
+  // neither unmounts the select under the operator's hands nor leaves them
+  // stuck on an error with no way to change the scope.
+  const scopeBar = (
+    <>
+      <EventFilterBar
+        testId="events-security-analytics-filter-bar"
+        filters={{ deviceId: scope.deviceId ?? '', siteId: scope.siteId ?? '' }}
+        onChange={(next) =>
+          setScope({ deviceId: next.deviceId ?? '', siteId: next.siteId ?? '' })
+        }
+        // The analytics endpoints take the device and the site only.
+        withSite
+        withProbe={false}
+      />
+
+      <p className="text-[11px] text-text-dim">
+        Scoped to <span className="font-mono text-text">{scopeLabel}</span>
+      </p>
+    </>
+  );
 
   if (isLoading) {
     return (
-      <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
-        Loading security analytics…
+      <div className="space-y-4">
+        {scopeBar}
+        <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
+          Loading security analytics…
+        </div>
       </div>
     );
   }
 
   if (isError) {
     return (
-      <div
-        role="alert"
-        className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
-      >
-        Could not load security analytics:{' '}
-        {error instanceof Error ? error.message : 'request failed'}
+      <div className="space-y-4">
+        {scopeBar}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>
+            Could not load security analytics:{' '}
+            {error instanceof Error ? error.message : 'request failed'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="min-h-6 rounded-md border border-border bg-bg-panel px-2.5 py-0.5 text-xs font-medium text-text hover:bg-bg-hover"
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
@@ -1123,6 +1289,8 @@ function SecurityAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
 
   return (
     <div className="space-y-4">
+      {scopeBar}
+
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <TimeSeriesChart
           title="Security findings over time"

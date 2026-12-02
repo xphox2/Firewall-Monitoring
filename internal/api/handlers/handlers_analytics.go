@@ -1175,6 +1175,9 @@ func (h *Handler) AcknowledgeAlert(c *gin.Context) {
 	// Allow empty body for backward compatibility
 	c.ShouldBindJSON(&body)
 
+	// Only an open alert is acknowledged, and empty notes keep the notes the
+	// alert already has (database.AcknowledgeAlertEnhanced). A repeat on an
+	// acknowledged alert is a no-op that still answers 200.
 	if err := db.AcknowledgeAlertEnhanced(id, body.Notes); err != nil {
 		httputil.InternalError(c, "Failed to acknowledge alert", err)
 		return
@@ -1415,9 +1418,11 @@ func bulkAlertFilter(c *gin.Context) (database.AlertFilter, bool) {
 // Picked to keep SQL parameter lists comfortable across SQLite and Postgres.
 const maxBulkAckIDs = 500
 
-// BulkAcknowledgeAlerts acks every alert whose ID is in the request body, in a
-// single SQL UPDATE. Used by the admin UI's "Acknowledge selected" toolbar so
-// the user doesn't have to ack alerts one at a time.
+// BulkAcknowledgeAlerts acks every OPEN alert whose ID is in the request body,
+// in a single SQL UPDATE. Used by the admin UI's "Acknowledge selected" toolbar
+// so the user doesn't have to ack alerts one at a time. IDs that are already
+// acknowledged are skipped ("acknowledged" in the response counts the rows that
+// changed, "requested" the IDs sent); empty notes keep each alert's notes.
 func (h *Handler) BulkAcknowledgeAlerts(c *gin.Context) {
 	db := h.reqDB(c)
 	if !httputil.RequireDB(c, db) {
@@ -1460,7 +1465,8 @@ func (h *Handler) BulkAcknowledgeAlerts(c *gin.Context) {
 // can't be shipped as an ID list.
 //
 // At least one filter must be specified to prevent accidental "ack everything
-// in the database" calls.
+// in the database" calls. Whatever the filter, only open alerts are written
+// (acknowledged=true matches nothing), and empty notes keep each alert's notes.
 func (h *Handler) BulkAcknowledgeAlertsByFilter(c *gin.Context) {
 	db := h.reqDB(c)
 	if !httputil.RequireDB(c, db) {

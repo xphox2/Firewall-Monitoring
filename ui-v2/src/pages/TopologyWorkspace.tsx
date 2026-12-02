@@ -27,17 +27,27 @@ import {
 } from '@/components/topology/ipsec-preview';
 import {
   ConnectionEvidence,
+  ConnectionEvents,
   ConnectionOverview,
   ConnectionTraffic,
+  ConnectionTunnelFamilies,
   ConnectionTunnels,
   type ConnectionDetail,
 } from '@/components/topology/connection-detail-panels';
-import { activeTopologyDevices, buildTunnelEdges, linkState, type VpnMapData } from '@/lib/topology';
+import {
+  activeTopologyDevices,
+  buildOffnetEdges,
+  buildTunnelEdges,
+  linkState,
+  type VpnMapData,
+} from '@/lib/topology';
+import { connectionDeviceName, type ConnectionListRow } from '@/lib/connections';
 import { IpsecWizard, type WizardDevice } from '@/components/topology/ipsec-wizard';
 import { IpsecOperationPanel } from '@/components/topology/ipsec-operation-panel';
 import {
   canDeploy,
   canRecheck,
+  canReset,
   canViewProgress,
   deployRefusalBlockers,
   matchRun,
@@ -82,13 +92,11 @@ interface ConnectionStatusSummary {
   devices?: Array<{ id: number; alert_severity?: string }>;
 }
 
-interface ConnectionRecord {
+interface ConnectionRecord extends ConnectionListRow {
   id: number;
   name: string;
   source_device_id: number;
-  source_device_name?: string;
   dest_device_id: number;
-  dest_device_name?: string;
   connection_type: string;
   status: string;
   bandwidth_mbps?: number;
@@ -317,6 +325,9 @@ function NetworkMapSubTab({
         label: ports ? `${connection.connection_type} · ${ports}` : connection.connection_type,
         status: connection.status,
         connectionId: connection.id,
+        // The map's per-type filter works on the connection type, which is
+        // the server's own allowlist.
+        type: connection.connection_type,
       });
     }
 
@@ -326,10 +337,18 @@ function NetworkMapSubTab({
     // outstanding. See buildTunnelEdges.
     const tunnels = buildTunnelEdges(vpnMap, deviceById);
     links.push(...tunnels.edges);
+
+    // The off-net peers: ONE "N connected" line per device to the Internet
+    // cloud, and only while somebody is actually connected. An idle dial-up
+    // phase 1 is a config row with no SA, so it draws nothing and is not
+    // counted as a down link. See buildOffnetEdges.
+    const offNet = buildOffnetEdges(vpnMap, deviceById);
+    links.push(...offNet.edges);
+
     const deadPeers = tunnels.deadPeers;
 
     return {
-      nodes: [...deviceNodes, ...tunnels.external],
+      nodes: [...deviceNodes, ...tunnels.external, ...(offNet.cloud ? [offNet.cloud] : [])],
       edges: links,
       mapSites: siteNodes,
       deadPeers,
@@ -475,13 +494,28 @@ function ConnectionsSubTab() {
     if (match) setSelectedConn(match);
     setSearchParams({ tab: 'connections' }, { replace: true });
   }, [requestedConn, connList, setSearchParams]);
-  const [detailTab, setDetailTab] = useState<'overview' | 'source' | 'dest' | 'evidence' | 'traffic'>('overview');
+  const [detailTab, setDetailTab] = useState<
+    'overview' | 'source' | 'dest' | 'families' | 'evidence' | 'traffic' | 'events'
+  >('overview');
 
   const { data: connDetail, isError: connDetailError } = useQuery({
     queryKey: ['connection-detail', selectedConn?.id],
     queryFn: () => apiFetch<ConnectionDetail>(`/admin/api/connections/${selectedConn?.id}/detail`),
     enabled: Boolean(selectedConn?.id),
   });
+
+  // The endpoint names, so an event row says which device it came from.
+  const endpointDeviceNames = useMemo(() => {
+    const map = new Map<number, string>();
+    const connection = connDetail?.connection;
+    if (connection?.source_device?.id && connection.source_device.name) {
+      map.set(connection.source_device.id, connection.source_device.name);
+    }
+    if (connection?.dest_device?.id && connection.dest_device.name) {
+      map.set(connection.dest_device.id, connection.dest_device.name);
+    }
+    return map;
+  }, [connDetail]);
 
   const [connToDelete, setConnToDelete] = useState<ConnectionRecord | null>(null);
   const deleteMutation = useMutation({
@@ -507,9 +541,13 @@ function ConnectionsSubTab() {
           <div>
             <div className="font-semibold text-text">{row.original.name || `Link #${row.original.id}`}</div>
             <div className="text-[11px] text-text-dim flex items-center gap-1">
-              <span>{row.original.source_device_name || `Dev #${row.original.source_device_id}`}</span>
+              {/* The endpoint devices come back as NESTED objects
+                  (`source_device` / `dest_device`), so the flat
+                  `source_device_name` the console used to read was undefined
+                  for every row and every link read "Dev #N". */}
+              <span>{connectionDeviceName(row.original, 'source')}</span>
               <ArrowRight className="h-3 w-3 text-accent" />
-              <span>{row.original.dest_device_name || `Dev #${row.original.dest_device_id}`}</span>
+              <span>{connectionDeviceName(row.original, 'destination')}</span>
             </div>
           </div>
         ),
@@ -580,10 +618,12 @@ function ConnectionsSubTab() {
 
   const detailTabs: DrawerTab[] = [
     { id: 'overview', label: 'Overview' },
+    { id: 'families', label: 'Tunnels' },
     { id: 'source', label: 'Source Tunnels' },
     { id: 'dest', label: 'Dest Tunnels' },
     { id: 'evidence', label: 'Link Evidence' },
     { id: 'traffic', label: 'Traffic & Flows' },
+    { id: 'events', label: 'Events' },
   ];
 
   return (
@@ -591,7 +631,7 @@ function ConnectionsSubTab() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-text-dim">
           Declared links between monitored devices. Auto-detected links appear here
-          too, and can be inspected but not edited.
+          too, and every link can be inspected and edited.
         </p>
         <button
           type="button"
@@ -623,7 +663,7 @@ function ConnectionsSubTab() {
               </span>
             </div>
             <div className="text-xs text-text-dim">
-              {c.source_device_name || `#${c.source_device_id}`} → {c.dest_device_name || `#${c.dest_device_id}`}
+              {connectionDeviceName(c, 'source')} → {connectionDeviceName(c, 'destination')}
             </div>
           </div>
         )}
@@ -646,7 +686,7 @@ function ConnectionsSubTab() {
           if (!open) setSelectedConn(null);
         }}
         title={selectedConn?.name || `Connection #${selectedConn?.id}`}
-        subtitle="5-tab connection health, tunnel correlation, and L2/L3 link evidence."
+        subtitle="Connection health, tunnel correlation, sFlow analysis, and L2/L3 link evidence."
         size="xl"
         tabs={detailTabs}
         activeTab={detailTab}
@@ -658,6 +698,9 @@ function ConnectionsSubTab() {
           </div>
         )}
         {detailTab === 'overview' && <ConnectionOverview detail={connDetail} />}
+        {detailTab === 'families' && (
+          <ConnectionTunnelFamilies detail={connDetail} />
+        )}
         {detailTab === 'source' && (
           <ConnectionTunnels tunnels={connDetail?.source_tunnels} side="source" />
         )}
@@ -670,6 +713,13 @@ function ConnectionsSubTab() {
             key={selectedConn.id}
             connectionId={selectedConn.id}
             hasFlowData={connDetail?.has_flow_data}
+          />
+        )}
+        {detailTab === 'events' && selectedConn && (
+          <ConnectionEvents
+            key={`events-${selectedConn.id}`}
+            connectionId={selectedConn.id}
+            deviceNames={endpointDeviceNames}
           />
         )}
       </SlideOverDrawer>
@@ -868,6 +918,7 @@ function IpsecTunnelsSubTab() {
   const [selectedTunnel, setSelectedTunnel] = useState<IPSecTunnelIntent | null>(null);
   const [tunnelToDeploy, setTunnelToDeploy] = useState<IPSecTunnelIntent | null>(null);
   const [tunnelToRollback, setTunnelToRollback] = useState<IPSecTunnelIntent | null>(null);
+  const [tunnelToReset, setTunnelToReset] = useState<IPSecTunnelIntent | null>(null);
   const [tunnelToDelete, setTunnelToDelete] = useState<IPSecTunnelIntent | null>(null);
   const [previewText, setPreviewText] = useState<IpsecPreview | null>(null);
 
@@ -945,6 +996,47 @@ function IpsecTunnelsSubTab() {
     },
     onError: (err: Error) => {
       toast({ title: 'Reset failed', description: err.message, variant: 'error' });
+    },
+  });
+
+  // Reset on the ROW. The panel's reset only appears at the END of a run the
+  // operator watched, so a tunnel that was already at error / rollback_failed
+  // when the list loaded - after a reload, after the background advancer moved
+  // it, or from another admin's run - had NO way out: the operator had to
+  // start a Rollback first, which writes to the device, and with the collector
+  // offline (the case Reset exists for) that rollback sits in rolling_back,
+  // where Reset is never offered.
+  //
+  // The server refuses a reset from any other status, and refuses it while a
+  // command is in flight - both messages are surfaced verbatim.
+  const rowResetMutation = useMutation({
+    mutationFn: async (tunnel: IPSecTunnelIntent) =>
+      apiFetch<{ warning?: string }>(`/admin/api/ipsec/tunnels/${tunnel.id}/deploy/reset`, {
+        method: 'POST',
+      }),
+    onSuccess: (res, tunnel) => {
+      toast({
+        title: `Tunnel reset to draft: ${tunnel.name}`,
+        description: res?.warning,
+        variant: 'warning',
+      });
+      setTunnelToReset(null);
+      // A progress panel still open on this tunnel shows the record that was
+      // just cleared (its Rollback / Reset would only answer 409): close it.
+      setOpPanel((p) => {
+        if (!p || p.tunnelId !== tunnel.id) return p;
+        if (visibleRun.current === p.runId) visibleRun.current = null;
+        return null;
+      });
+      queryClient.invalidateQueries({ queryKey: ['ipsec-tunnels'] });
+      queryClient.invalidateQueries({ queryKey: ['vpn-map-data'] });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: 'Reset refused',
+        description: err.message,
+        variant: 'error',
+      });
     },
   });
 
@@ -1060,6 +1152,28 @@ function IpsecTunnelsSubTab() {
               <div className="text-[11px] font-mono text-text-dim">
                 {ike ? `${ike} • ` : ''}
                 Updated {formatRelativeTime(row.original.updated_at)}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        // The two firewalls the tunnel joins. The legacy console showed the
+        // vendors here; the device NAMES are what an operator recognises.
+        id: 'endpoints',
+        header: 'Endpoints',
+        cell: ({ row }) => {
+          const a = row.original.a_device_id;
+          const b = row.original.b_device_id;
+          const nameA = a ? deviceName(a) : undefined;
+          const nameB = b ? deviceName(b) : undefined;
+          return (
+            <div className="text-[11px] text-text-dim">
+              <div className="font-medium text-text">
+                {nameA ?? (a ? `Device #${a}` : '—')} ↔ {nameB ?? (b ? `Device #${b}` : '—')}
+              </div>
+              <div className="font-mono text-[10px] text-text-faint">
+                {row.original.a_vendor || '?'} ↔ {row.original.b_vendor || '?'}
               </div>
             </div>
           );
@@ -1198,6 +1312,28 @@ function IpsecTunnelsSubTab() {
                 <Undo2 className="h-3 w-3" /> Rollback
               </button>
             )}
+            {/*
+              Reset force-clears a stuck deploy record. It is offered on the
+              ROW, not only in the progress panel: a tunnel that is already at
+              error / rollback_failed when the list loads had no way out
+              otherwise, because the panel only appears at the end of a run the
+              operator watched.
+            */}
+            {canReset(ipsecTunnelStatus(row.original)) && (
+              <button
+                type="button"
+                onClick={() => setTunnelToReset(row.original)}
+                disabled={!isAdmin}
+                title={
+                  isAdmin
+                    ? "Clear Firewall-Mon's deploy record (the device may still hold objects — verify manually)"
+                    : 'Admin only — resetting a tunnel is an admin action'
+                }
+                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] font-semibold text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RotateCcw className="h-3 w-3" /> Reset…
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setTunnelToDelete(row.original)}
@@ -1220,7 +1356,7 @@ function IpsecTunnelsSubTab() {
         ),
       },
     ],
-    [isAdmin, discoverMutation.mutate, loadPreview, openRun]
+    [isAdmin, discoverMutation.mutate, loadPreview, openRun, deviceName, wizardDevices]
   );
 
   return (
@@ -1260,6 +1396,7 @@ function IpsecTunnelsSubTab() {
         onOpenChange={setWizardOpen}
         tunnelId={wizardTunnelId}
         devices={wizardDevices ?? []}
+        existingTunnels={tunnels}
         onSaved={() => {
           queryClient.invalidateQueries({ queryKey: ['ipsec-tunnels'] });
         }}
@@ -1402,6 +1539,18 @@ function IpsecTunnelsSubTab() {
           deviceName={deviceName}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={!!tunnelToReset}
+        onOpenChange={(open) => {
+          if (!open) setTunnelToReset(null);
+        }}
+        title={`Reset ${tunnelToReset?.name ?? 'this tunnel'} to draft?`}
+        description="Reset clears Firewall-Mon's deploy record for this tunnel so it can be deployed, edited or deleted again. It touches NO device: the firewall may still hold the tunnel's objects, so verify and remove them by hand. The server refuses a reset while a command is still running for this tunnel."
+        confirmLabel="Reset tunnel"
+        pending={rowResetMutation.isPending}
+        onConfirm={() => tunnelToReset && rowResetMutation.mutate(tunnelToReset)}
+      />
 
       <ConfirmDialog
         open={!!tunnelToDelete}

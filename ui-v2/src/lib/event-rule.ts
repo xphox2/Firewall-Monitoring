@@ -304,6 +304,36 @@ export function draftError(draft: Draft): string | null {
   return null;
 }
 
+/**
+ * The "no conditions" guard.
+ *
+ * An empty match matches EVERY event, so a suppress rule with no conditions
+ * silences its whole scope. V1 refused to save one (admin-event-rules.js:897
+ * -901: "a rule with no conditions would match every message") and the server
+ * still accepts it — so the console has to refuse it.
+ *
+ * Advanced (raw JSON) mode owns its own expression: `draftError` already
+ * requires a non-empty one there, and an empty AND group is refused here.
+ */
+export function emptyMatchError(draft: Draft): string | null {
+  if (draft.advanced) {
+    // An AND group with no conditions is legal JSON and matches everything,
+    // exactly like the empty expression.
+    const parsed = safeParse(draft.rawMatch);
+    if (
+      parsed &&
+      parsed.op === 'and' &&
+      (!Array.isArray(parsed.conditions) || parsed.conditions.length === 0)
+    ) {
+      return 'a rule with no conditions matches everything';
+    }
+    return null;
+  }
+  const rows = (draft.rows ?? []).filter((row) => row.field.trim() !== '');
+  if (rows.length === 0) return 'a rule with no conditions matches everything';
+  return null;
+}
+
 /** Builds the POST/PUT body. Priority 0 is preserved; profile_id is explicit. */
 export function buildRulePayload(draft: Draft): Record<string, unknown> {
   const priorityNum = Number(draft.priority);

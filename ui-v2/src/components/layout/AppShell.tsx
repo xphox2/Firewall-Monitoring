@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Shield,
   Search,
@@ -20,17 +20,27 @@ import {
   apiFetch,
   clearCsrfToken,
   hasMinRole,
-  type DashboardSummary,
   type MeResponse,
 } from '@/lib/api';
-import { cn, formatCompactNumber } from '@/lib/utils';
+import { cn, formatCompactNumber, setDisplayTimezone } from '@/lib/utils';
+import {
+  DISPLAY_SETTINGS_QUERY_KEY,
+  DISPLAY_TIMEZONE_STORAGE_KEY,
+  readDisplayTimezone,
+  type DisplaySettings,
+} from '@/lib/display-timezone';
+import {
+  resolveSummaryStatus,
+  summaryRefetchInterval,
+  summaryVitals,
+  type DashboardSnapshot,
+} from '@/lib/dashboard-summary';
 import { useTheme } from '@/lib/theme';
 import { WORKSPACES, resolveV1PathForV2Location } from './navigation';
 import { CommandPalette } from './CommandPalette';
 import { ForcedPasswordChangeModal } from '@/components/ui/step-up-auth-dialog';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import * as Dialog from '@radix-ui/react-dialog';
-import { SkeletonValue } from '@/components/ui/skeleton';
 
 export function AppShell() {
   const location = useLocation();
@@ -64,11 +74,96 @@ export function AppShell() {
     staleTime: 60_000,
   });
 
-  const { data: summary, isLoading: summaryLoading } = useQuery({
-    queryKey: ['dashboard-summary'],
-    queryFn: () => apiFetch<DashboardSummary>('/admin/api/dashboard/summary'),
-    refetchInterval: 30_000,
+  /*
+   * The display timezone.
+   *
+   * `/admin/api/display-settings` answers EVERY role (it is a GET, and the
+   * route is not admin-only), so the zone is hydrated once for the whole
+   * console - not only for an admin who happened to open System -> Display.
+   *
+   * The value has to be in hand BEFORE a page renders a timestamp, or the
+   * first paint shows the wrong zone and then flips. The pages are held
+   * back until this one small query settles (it is the same origin as
+   * everything else), so the zone is never wrong on screen.
+   */
+  const {
+    data: displaySettings,
+    isPending: displaySettingsPending,
+    isError: displaySettingsError,
+    refetch: refetchDisplaySettings,
+  } = useQuery({
+    queryKey: DISPLAY_SETTINGS_QUERY_KEY,
+    queryFn: () => apiFetch<DisplaySettings>('/admin/api/display-settings'),
+    staleTime: 5 * 60_000,
   });
+
+  /*
+   * Another tab changed the zone.
+   *
+   * setDisplayTimezone writes the storage key, which fires `storage` in
+   * every OTHER tab. The stored value is still not trusted - it is only the
+   * signal to ask the server again.
+   */
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== DISPLAY_TIMEZONE_STORAGE_KEY) return;
+      void queryClient.invalidateQueries({ queryKey: DISPLAY_SETTINGS_QUERY_KEY });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [queryClient]);
+
+  useLayoutEffect(() => {
+    // A LAYOUT effect, not a passive one: it runs after the DOM is built
+    // but BEFORE the browser paints. The page below has already rendered
+    // its timestamps with the previous zone, and this bumps the timezone
+    // version, which re-renders the tree - synchronously, before the paint.
+    // A passive effect would let the wrong zone reach the screen.
+    const tz = readDisplayTimezone(displaySettings);
+    if (tz) setDisplayTimezone(tz);
+  }, [displaySettings]);
+
+  /*
+   * How long the pages wait for that zone.
+   *
+   * The hold-back is bounded: if the request is slow the pages are let
+   * through anyway and the zone is corrected the moment it arrives, which
+   * is a visible flip but a working page. A blank page that never fills is
+   * the worse failure.
+   */
+  const [timezoneGraceOver, setTimezoneGraceOver] = useState(false);
+  useEffect(() => {
+    if (!displaySettingsPending) {
+      setTimezoneGraceOver(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setTimezoneGraceOver(true), 2000);
+    return () => window.clearTimeout(timer);
+  }, [displaySettingsPending]);
+
+  const { data: summary, isLoading: summaryLoading, isError: summaryError } = useQuery({
+    queryKey: ['dashboard-summary'],
+    queryFn: () => apiFetch<DashboardSnapshot>('/admin/api/dashboard/summary'),
+    refetchInterval: (query) => summaryRefetchInterval(query.state.data),
+  });
+
+  /*
+   * The header vitals read the same snapshot the landing page does.
+   *
+   * That snapshot is served from a BACKGROUND hub: until the first one is
+   * published the endpoint answers `{"status":"computing"}` - a truthy object
+   * with none of the fields. Rendering it as data would print "Firewalls:
+   * 0 / 0" and "Collectors: 0", which is a claim about the fleet that nobody
+   * measured. So the numbers are only shown when a REAL snapshot is on
+   * screen; otherwise the rail shows a neutral placeholder.
+   */
+  const summaryState = resolveSummaryStatus({
+    isLoading: summaryLoading,
+    isError: summaryError,
+    data: summary,
+  });
+  const vitals = summaryVitals(summary);
 
   const { data: versionInfo } = useQuery({
     queryKey: ['server-version'],
@@ -104,12 +199,12 @@ export function AppShell() {
     }
   };
 
-  const onlineDevices = summary?.device_counts?.online ?? 0;
-  const totalDevices = summary?.device_counts?.total ?? 0;
-  const offlineDevices = summary?.device_counts?.offline ?? 0;
-  const activeProbes = summary?.probe_count_active ?? 0;
-  const staleProbes = summary?.probe_count_stale ?? 0;
-  const syslog24h = summary?.syslog_24h ?? 0;
+  const onlineDevices = vitals?.online ?? 0;
+  const totalDevices = vitals?.total ?? 0;
+  const offlineDevices = vitals?.offline ?? 0;
+  const activeProbes = vitals?.probesActive ?? 0;
+  const staleProbes = vitals?.probesStale ?? 0;
+  const syslog24h = vitals?.syslog24h ?? 0;
 
   const v1EquivalentUrl = resolveV1PathForV2Location(location.pathname, location.search);
 
@@ -283,16 +378,17 @@ export function AppShell() {
               onClick={() => navigate('/devices')}
               className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-panel/70 px-2.5 py-1 text-xs hover:border-border-strong transition-colors shrink-0"
             >
-              <Server className="h-3.5 w-3.5 text-sig-ok-text" />
+              <Server className={vitals ? 'h-3.5 w-3.5 text-sig-ok-text' : 'h-3.5 w-3.5 text-text-faint'} />
               <span className="text-text-faint hidden sm:inline">Firewalls:</span>
-              <span className="font-mono font-semibold text-sig-ok-text tabular-nums">
-                <SkeletonValue loading={summaryLoading} width="w-8" height="1rem" />
-                {summaryLoading ? null : onlineDevices}
+              <span
+                className={`font-mono font-semibold tabular-nums ${vitals ? 'text-sig-ok-text' : 'text-text-faint'}`}
+              >
+                {vitals ? onlineDevices : '—'}
               </span>
               <span className="font-mono text-text-mute">
-                {summaryLoading ? '' : `/ ${totalDevices}`}
+                {vitals ? `/ ${totalDevices}` : ''}
               </span>
-              {offlineDevices > 0 && (
+              {vitals && offlineDevices > 0 && (
                 <span className="ml-1 rounded bg-sig-crit/15 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-sig-crit-text">
                   {offlineDevices} down
                 </span>
@@ -307,11 +403,10 @@ export function AppShell() {
               <Radio className="h-3.5 w-3.5 text-accent" />
               <span className="text-text-faint">Collectors:</span>
               <span className="font-mono font-semibold text-text tabular-nums">
-                <SkeletonValue loading={summaryLoading} width="w-8" height="1rem" />
-                {summaryLoading ? null : activeProbes}
+                {vitals ? activeProbes : '—'}
               </span>
-              {staleProbes > 0 && (
-                <span className="ml-1 rounded bg-sig-warn/15 px-1.5 py-0.2 font-mono text-[10px] text-sig-warn-text">
+              {vitals && staleProbes > 0 && (
+                <span className="ml-1 rounded bg-sig-warn/15 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-sig-warn-text">
                   {staleProbes} stale
                 </span>
               )}
@@ -325,10 +420,33 @@ export function AppShell() {
               <Terminal className="h-3.5 w-3.5 text-text-faint" />
               <span className="text-text-faint">24h Syslog:</span>
               <span className="font-mono font-semibold text-text tabular-nums">
-                <SkeletonValue loading={summaryLoading} width="w-10" height="1rem" />
-                {summaryLoading ? null : formatCompactNumber(syslog24h)}
+                {vitals ? formatCompactNumber(syslog24h) : '—'}
               </span>
             </button>
+
+            {vitals === null && summaryState !== 'loading' && (
+              <span
+                className="inline-flex items-center gap-1 rounded bg-sig-warn/15 px-2 py-0.5 text-[11px] text-sig-warn-text"
+                title={
+                  summaryState === 'computing'
+                    ? 'The server is still computing the first health snapshot.'
+                    : 'The health snapshot could not be loaded.'
+                }
+              >
+                <AlertTriangle className="h-3 w-3" />
+                {summaryState === 'computing' ? 'Computing' : 'Unavailable'}
+              </span>
+            )}
+
+            {vitals !== null && summaryState === 'stale' && (
+              <span
+                className="inline-flex items-center gap-1 rounded bg-sig-warn/15 px-2 py-0.5 text-[11px] text-sig-warn-text"
+                title="The latest refresh failed, so these numbers may be out of date."
+              >
+                <AlertTriangle className="h-3 w-3" />
+                Stale
+              </span>
+            )}
 
             {summary?.partial && (
               <span
@@ -337,6 +455,32 @@ export function AppShell() {
               >
                 <AlertTriangle className="h-3 w-3" />
                 Partial
+              </span>
+            )}
+
+            {/*
+              The display timezone could not be read.
+
+              The console falls back to the server's own default zone
+              (America/New_York), which is NOT the browser's zone - so the
+              timestamps are right for the server and possibly wrong for the
+              reader. That is worth saying out loud rather than showing a
+              timestamp in a zone nobody chose.
+            */}
+            {displaySettingsError && (
+              <span
+                className="inline-flex items-center gap-1 rounded bg-sig-warn/15 px-2 py-0.5 text-[11px] text-sig-warn-text"
+                title="The display timezone could not be loaded, so timestamps fall back to the server default."
+              >
+                <AlertTriangle className="h-3 w-3" />
+                Timezone unavailable
+                <button
+                  type="button"
+                  onClick={() => void refetchDisplaySettings()}
+                  className="rounded border border-sig-warn/40 bg-bg-panel px-1.5 py-0.5 font-semibold"
+                >
+                  Retry
+                </button>
               </span>
             )}
           </div>
@@ -405,7 +549,26 @@ export function AppShell() {
               </button>
             </div>
           )}
-          <Outlet />
+          {/*
+            The pages wait for the timezone.
+
+            A page that renders a timestamp before the zone is known shows
+            the WRONG zone on the first paint and then flips, which reads as
+            a glitch (and is a real reading, in the wrong zone). The query
+            is one small GET on the same origin as everything else, so the
+            hold-back is momentary - and it is released on failure too, so a
+            hiccup never leaves a blank page.
+          */}
+          {displaySettingsPending && !timezoneGraceOver ? (
+            <div
+              role="status"
+              className="flex min-h-[40vh] items-center justify-center text-xs text-text-faint"
+            >
+              Loading the console…
+            </div>
+          ) : (
+            <Outlet />
+          )}
         </main>
       </div>
 

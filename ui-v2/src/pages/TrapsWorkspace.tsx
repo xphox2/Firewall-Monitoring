@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { RadioTower } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { cn, formatDateTime, formatRelativeTime } from '@/lib/utils';
 import { timeBucketSeries } from '@/lib/events';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { RefreshButton } from '@/components/ui/refresh-button';
@@ -75,7 +75,13 @@ export function TrapsWorkspace() {
     [severityFilter, deviceId, trapType],
   );
 
-  const { data: trapsRes, isLoading } = useQuery({
+  const {
+    data: trapsRes,
+    isLoading,
+    isError: listError,
+    error: listErrorValue,
+    refetch: refetchList,
+  } = useQuery({
     // `search` is client-side over the loaded page (the server ignores it).
     queryKey: ['snmp-traps', hours, trapFilters, page],
     queryFn: () => {
@@ -266,7 +272,7 @@ export function TrapsWorkspace() {
             // No page reset: this box filters the rows already loaded, as
             // its placeholder says, so changing page would discard them.
             onChange={setSearchQuery}
-            placeholder="Search this page by OID, type or message..."
+            placeholder="Search the loaded page only (OID, type, message)..."
             ariaLabel="Search the loaded traps by OID, type or message"
             mono
           />
@@ -310,8 +316,17 @@ export function TrapsWorkspace() {
         data={traps}
         columns={columns}
         isLoading={isLoading}
+        isError={listError}
+        error={listErrorValue}
+        onRetry={() => void refetchList()}
         onRowClick={(row) => setSelectedTrap(row)}
-        emptyTitle="No SNMP traps received in this window."
+        // With no total, a last page that came back exactly full leads to an
+        // empty one: that is the end of the list, not an empty window.
+        emptyTitle={
+          page > 0 && !needle
+            ? 'No more traps in this window.'
+            : 'No SNMP traps received in this window.'
+        }
         renderMobileCard={(t) => (
           <div className="space-y-1">
             <div className="flex items-center justify-between">
@@ -330,6 +345,11 @@ export function TrapsWorkspace() {
         page={page}
         pageSize={LIST_PAGE_SIZE}
         onChange={setPage}
+        // The trap endpoint reports no total, so the pager cannot count the
+        // pages: it offers "Next" while the page it loaded came back FULL,
+        // and stops on the first short page. Without this every trap past
+        // the first 100 rows of the window was unreachable.
+        hasMore={allTraps.length >= LIST_PAGE_SIZE}
       />
 
 
@@ -349,9 +369,7 @@ export function TrapsWorkspace() {
               fields={[
                 [
                   'When',
-                  selectedTrap.timestamp
-                    ? new Date(selectedTrap.timestamp).toLocaleString()
-                    : '—',
+                  selectedTrap.timestamp ? formatDateTime(selectedTrap.timestamp) : '—',
                 ],
                 ['OID', selectedTrap.trap_oid],
                 ['Type', selectedTrap.trap_type],

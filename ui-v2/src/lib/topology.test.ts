@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   activeTopologyDevices,
+  buildOffnetEdges,
   buildTunnelEdges,
+  isConnectedOffnetTunnel,
   logicalTunnelStatus,
+  mapTypeFilterFor,
+  offnetConnectedCount,
   tunnelCountersObserved,
+  tunnelEdgeType,
   type VpnMapData,
   bundleEdges,
   linkColour,
@@ -238,6 +243,8 @@ describe('buildTunnelEdges', () => {
   });
 
   it('keeps two genuine dial-up users as two dial-up lines to two external nodes', () => {
+    // The off-net peers are NOT drawn per peer: the legacy console draws ONE
+    // "N connected" line per device to the Internet cloud. See buildOffnetEdges.
     const { edges, external } = buildTunnelEdges(
       {
         '4': {
@@ -249,13 +256,31 @@ describe('buildTunnelEdges', () => {
       },
       devices,
     );
-    expect(edges.map((e) => e.label).sort()).toEqual(['dialup-198.51.100.7', 'dialup-198.51.100.8']);
-    expect(external.map((n) => n.label).sort()).toEqual(['198.51.100.7', '198.51.100.8']);
+    expect(edges).toHaveLength(0);
+    expect(external).toHaveLength(0);
+
+    const offNet = buildOffnetEdges(
+      {
+        '4': {
+          tunnels: [
+            { tunnel_name: 'dialup-198.51.100.7', status: 'up', fresh: true, remote_ip: '198.51.100.7' },
+            { tunnel_name: 'dialup-198.51.100.8', status: 'up', fresh: true, remote_ip: '198.51.100.8' },
+          ],
+        },
+      },
+      devices,
+    );
+    expect(offNet.edges).toHaveLength(1);
+    expect(offNet.edges[0].label).toBe('2 connected');
+    expect(offNet.edges[0].status).toBe('up');
+    expect(offNet.edges[0].type).toBe('offnet');
+    expect(offNet.edges[0].target).toBe('cloud-internet');
+    expect(offNet.cloud?.label).toBe('Internet');
   });
 
   it('keeps an unprovisioned dial-up user separate even when it shares a group name', () => {
-    // Two users on one dial-up phase1 (same group), different addresses: the
-    // external target is part of the key, so they are never merged.
+    // Two users on one dial-up phase1 (same group), different addresses: they
+    // are two CONNECTED peers, so the count is two.
     const { edges } = buildTunnelEdges(
       {
         '4': {
@@ -267,7 +292,19 @@ describe('buildTunnelEdges', () => {
       },
       devices,
     );
-    expect(edges).toHaveLength(2);
+    expect(edges).toHaveLength(0);
+    const offNet = buildOffnetEdges(
+      {
+        '4': {
+          tunnels: [
+            { tunnel_name: 'u1', phase1_name: 'FCT', status: 'up', fresh: true, remote_ip: '198.51.100.7' },
+            { tunnel_name: 'u2', phase1_name: 'FCT', status: 'up', fresh: true, remote_ip: '198.51.100.8' },
+          ],
+        },
+      },
+      devices,
+    );
+    expect(offNet.edges[0].label).toBe('2 connected');
   });
 
   it('builds ids from the key, so a reordered poll keeps them', () => {
@@ -282,9 +319,16 @@ describe('buildTunnelEdges', () => {
 
   it('never puts a comma in an id (bundle members are comma-joined)', () => {
     const { edges } = buildTunnelEdges(
-      { '4': { tunnels: [{ tunnel_name: 'a,b', status: 'up', remote_ip: '198.51.100.9', matched_name: 'x,y' }] } },
+      {
+        '4': {
+          tunnels: [
+            { tunnel_name: 'a,b', status: 'up', matched_device_id: 9, matched_name: 'x,y' },
+          ],
+        },
+      },
       devices,
     );
+    expect(edges).toHaveLength(1);
     expect(edges[0].id).not.toContain(',');
     const bundled = bundleEdges([...edges, { ...edges[0], id: `${edges[0].id}-2` }], true);
     const carrier = bundled.find((e) => e.bundle);
@@ -307,6 +351,143 @@ describe('buildTunnelEdges', () => {
     expect(deadPeers).toEqual([
       { deviceName: 'lab-fgt-01', tunnelName: 'fwm-t15', peerName: 'old-fw', peerState: 'retired' },
     ]);
+  });
+});
+
+describe('the off-net rule', () => {
+  // The legacy console's rule (diagram-cytoscape.js:80-105): an unmatched
+  // tunnel is drawn only while somebody is CONNECTED, and the line to the
+  // Internet cloud is never DOWN.
+  const devices = new Map([
+    ['4', { name: 'branch-fw' }],
+    ['9', { name: 'lab-fgt-02' }],
+  ]);
+
+  it('counts an unmatched, up, observed row', () => {
+    expect(
+      isConnectedOffnetTunnel({ status: 'up', matched_device_id: 0 }),
+    ).toBe(true);
+  });
+
+  it('does not count an idle (down) unmatched row', () => {
+    expect(
+      isConnectedOffnetTunnel({ status: 'down', matched_device_id: 0 }),
+    ).toBe(false);
+  });
+
+  it('does not count an unmatched row whose status is unknown', () => {
+    expect(
+      isConnectedOffnetTunnel({ status: 'unknown', matched_device_id: 0 }),
+    ).toBe(false);
+  });
+
+  it('does not count a status_inferred row (a config row that borrowed its up)', () => {
+    expect(
+      isConnectedOffnetTunnel({ status: 'up', status_inferred: true, matched_device_id: 0 }),
+    ).toBe(false);
+  });
+
+  it('does not count a row matched to a monitored device', () => {
+    expect(
+      isConnectedOffnetTunnel({ status: 'up', matched_device_id: 9 }),
+    ).toBe(false);
+  });
+
+  it('draws one "N connected" line to the cloud for the connected peers', () => {
+    const { edges, cloud } = buildOffnetEdges(
+      {
+        '4': {
+          tunnels: [
+            { tunnel_name: 'dialup-a', status: 'up', remote_ip: '198.51.100.7' },
+            { tunnel_name: 'dialup-b', status: 'up', remote_ip: '198.51.100.8' },
+            // An idle dial-up phase 1: a config row with no SA.
+            { tunnel_name: 'remote-access', status: 'down', remote_ip: '198.51.100.9' },
+            // A config row whose "up" was borrowed from a connected instance.
+            { tunnel_name: 'fwm-t15', status: 'up', status_inferred: true },
+          ],
+        },
+      },
+      devices,
+    );
+    expect(edges).toHaveLength(1);
+    expect(edges[0].label).toBe('2 connected');
+    expect(edges[0].status).toBe('up');
+    expect(edges[0].source).toBe('4');
+    expect(cloud?.id).toBe('cloud-internet');
+  });
+
+  it('draws nothing at all when nobody is connected', () => {
+    const { edges, cloud } = buildOffnetEdges(
+      {
+        '4': {
+          tunnels: [
+            { tunnel_name: 'remote-access', status: 'down', remote_ip: '198.51.100.9' },
+            { tunnel_name: 'fwm-t15', status: 'up', status_inferred: true },
+          ],
+        },
+      },
+      devices,
+    );
+    expect(edges).toHaveLength(0);
+    expect(cloud).toBeNull();
+  });
+
+  it('never counts an idle unmatched row as a down link', () => {
+    // The idle row draws nothing, so it cannot reach the Down KPI either.
+    const { edges } = buildTunnelEdges(
+      {
+        '4': {
+          tunnels: [{ tunnel_name: 'remote-access', status: 'down', remote_ip: '198.51.100.9' }],
+        },
+      },
+      devices,
+    );
+    expect(edges).toHaveLength(0);
+    expect(offnetConnectedCount([{ status: 'down', matched_device_id: 0 }])).toBe(0);
+  });
+});
+
+describe('tunnelEdgeType', () => {
+  it('folds every IPSec variant into the ipsec filter', () => {
+    expect(tunnelEdgeType('ipsec')).toBe('ipsec');
+    expect(tunnelEdgeType('ipsec-dialup')).toBe('ipsec');
+    expect(tunnelEdgeType('IPSec-Dialup')).toBe('ipsec');
+  });
+
+  it('keeps another protocol as it is', () => {
+    expect(tunnelEdgeType('ssl')).toBe('ssl');
+  });
+
+  it('is empty for an unknown type', () => {
+    expect(tunnelEdgeType(undefined)).toBe('');
+    expect(tunnelEdgeType('')).toBe('');
+  });
+});
+
+describe('mapTypeFilterFor', () => {
+  it('maps every connection type the server accepts to a button', () => {
+    // The server's allowlist (internal/api/handlers/handlers_connections.go).
+    for (const type of [
+      'ipsec',
+      'ssl',
+      'gre',
+      'tunnel',
+      'vxlan',
+      'l3ipvlan',
+      'ethernet',
+      'lag',
+      'l2vlan',
+      'bridge',
+      'wan',
+      'offnet',
+    ]) {
+      expect(mapTypeFilterFor(type)).not.toBe('');
+    }
+  });
+
+  it('is empty for a type no button covers', () => {
+    expect(mapTypeFilterFor('something-else')).toBe('');
+    expect(mapTypeFilterFor(undefined)).toBe('');
   });
 });
 

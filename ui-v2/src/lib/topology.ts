@@ -83,6 +83,8 @@ export interface BundleableEdge {
   status?: string;
   label?: string;
   connectionId?: number;
+  /** The connection type, so a bundle carrier keeps its members' type. */
+  type?: string;
 }
 
 export interface BundledEdge extends BundleableEdge {
@@ -138,6 +140,7 @@ export function bundleEdges<T extends BundleableEdge>(
       target: first.target,
       kind: first.kind,
       status,
+      type: first.type,
       label: `${members.length} ${first.kind === 'tunnel' ? 'tunnels' : 'links'}`,
       bundle: true,
       members: members.map((member) => `edge-${member.id}`),
@@ -187,6 +190,8 @@ export interface VpnMapTunnel {
   matched_device_id?: number;
   tunnel_group?: string;
   phase1_name?: string;
+  /** The VPN protocol the row reports ("ipsec", "ipsec-dialup", …). */
+  tunnel_type?: string;
   // peer_state: "active" | "retired" | "removed" (the far end's lifecycle).
   peer_state?: string;
   peer_name?: string;
@@ -205,6 +210,11 @@ export interface TunnelEdge {
   kind: 'tunnel';
   label: string;
   status: string;
+  /**
+   * The connection type this edge is filtered by on the map. A VPN row's
+   * `tunnel_type` is the VPN protocol, so an IPSec row filters as `ipsec`.
+   */
+  type?: string;
 }
 
 export interface ExternalPeerNode {
@@ -229,6 +239,192 @@ export interface DeadPeerTunnel {
  */
 export function logicalTunnelKey(t: Pick<VpnMapTunnel, 'tunnel_group' | 'phase1_name' | 'tunnel_name'>): string {
   return (t.tunnel_group?.trim() || t.phase1_name?.trim() || t.tunnel_name || '').toLowerCase();
+}
+
+/**
+ * Whether a tunnel row means SOMEBODY IS CONNECTED.
+ *
+ * A row that is up and not `status_inferred` is an observation of a live
+ * tunnel. A row that is idle/down is a configuration row with no SA, and a
+ * `status_inferred` row is a provisioned dial-up phase 1's CONFIG row whose
+ * "up" was borrowed from its connected instance — it is not a connected user
+ * on its own.
+ */
+export function isConnectedTunnelRow(
+  row: Pick<VpnMapTunnel, 'status' | 'status_inferred'>,
+): boolean {
+  if (row.status_inferred) return false;
+  return String(row.status ?? '').trim().toLowerCase() === 'up';
+}
+
+/**
+ * Whether an UNMATCHED tunnel row is a CONNECTED remote peer.
+ *
+ * This is the legacy console's off-net rule (diagram-cytoscape.js
+ * offnetConnected, admin-connection-detail.js:85-94), and it is the difference
+ * between "somebody is dialled in" and "a config row is sitting there":
+ *
+ *   - the row must NOT be matched to a monitored device (matched_device_id) —
+ *     a matched row is a real tunnel between two devices, not an off-net peer;
+ *   - the row must be UP — an unmatched row that is not up is an idle
+ *     remote-access / dial-up phase 1 (a config row with no SA), or a peer
+ *     that hung up. Nobody is connected, so there is nothing to draw;
+ *   - the row must NOT be status_inferred — a provisioned dial-up phase 1's
+ *     CONFIG row whose "up" was borrowed from its connected instance. It is
+ *     not a connected user, and counting it would add a phantom off-net peer
+ *     whenever the provisioned peer is retired (and so unmatched).
+ *
+ * An idle unmatched row is not a FAILURE either: it must not be painted DOWN
+ * and it must not be counted in the Down KPI.
+ */
+export function isConnectedOffnetTunnel(
+  row: Pick<VpnMapTunnel, 'status' | 'status_inferred' | 'matched_device_id'>,
+): boolean {
+  if ((row.matched_device_id ?? 0) > 0) return false;
+  return isConnectedTunnelRow(row);
+}
+
+/**
+ * How many CONNECTED off-net peers a device has.
+ *
+ * The legacy console draws one "N connected" line from the device to the
+ * Internet cloud for this count. The count is what an operator reads, so it is
+ * computed the same way here: unmatched, up and not inferred.
+ */
+export function offnetConnectedCount(
+  tunnels: Array<Pick<VpnMapTunnel, 'status' | 'status_inferred' | 'matched_device_id'>> | undefined,
+): number {
+  return (tunnels ?? []).filter(isConnectedOffnetTunnel).length;
+}
+
+/**
+ * The connection type a VPN row is filtered by on the map.
+ *
+ * A VPN row's `tunnel_type` is the VPN PROTOCOL, and the dial-up variants
+ * carry a suffix ("ipsec-dialup"). The map filters by connection type, so
+ * every IPSec variant belongs under "ipsec" - otherwise a dial-up tunnel
+ * would have no button and could never be hidden.
+ */
+export function tunnelEdgeType(tunnelType: string | undefined): string {
+  const value = String(tunnelType ?? '').trim().toLowerCase();
+  if (!value) return '';
+  if (value.startsWith('ipsec')) return 'ipsec';
+  return value;
+}
+
+/**
+ * The map's per-type link filters.
+ *
+ * The list is the set of connection types the SERVER accepts (the same
+ * allowlist the connection editor offers), grouped the way the legacy console
+ * groups them: the four physical/same-site types share one "Direct" button,
+ * because they share one colour on the map.
+ */
+export interface MapTypeFilter {
+  id: string;
+  label: string;
+  /** The connection types this button controls. */
+  types: string[];
+}
+
+export const MAP_TYPE_FILTERS: MapTypeFilter[] = [
+  { id: 'ipsec', label: 'IPSec', types: ['ipsec'] },
+  { id: 'ssl', label: 'SSL', types: ['ssl'] },
+  { id: 'gre', label: 'GRE', types: ['gre'] },
+  { id: 'tunnel', label: 'Tunnel', types: ['tunnel'] },
+  { id: 'vxlan', label: 'VXLAN', types: ['vxlan'] },
+  { id: 'l3ipvlan', label: 'L3VLAN', types: ['l3ipvlan'] },
+  { id: 'direct', label: 'Direct', types: ['ethernet', 'lag', 'l2vlan', 'bridge'] },
+  { id: 'wan', label: 'WAN', types: ['wan'] },
+  { id: 'offnet', label: 'Off-net', types: ['offnet'] },
+];
+
+/**
+ * The filter a connection type belongs to, or '' when no button covers it.
+ *
+ * A type with no button would be impossible to hide, so the caller keeps it
+ * visible rather than dropping it silently.
+ */
+export function mapTypeFilterFor(type: string | undefined): string {
+  const value = String(type ?? '').trim().toLowerCase();
+  if (!value) return '';
+  for (const filter of MAP_TYPE_FILTERS) {
+    if (filter.types.includes(value)) return filter.id;
+  }
+  return '';
+}
+
+/**
+ * The Internet cloud the off-net peers are drawn against.
+ *
+ * The legacy console draws ONE cloud node and one "N connected" line per
+ * device that has somebody dialled in (diagram-cytoscape.js offnetEdgeData).
+ */
+export const OFFNET_CLOUD_ID = 'cloud-internet';
+
+/**
+ * The off-net line from ONE device to the Internet cloud.
+ *
+ * The status is always "up": the line exists only while somebody is
+ * connected, so it can never be DOWN.
+ */
+export interface OffnetEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: 'tunnel';
+  label: string;
+  status: string;
+  /** The connection type this edge is filtered by on the map. */
+  type: string;
+}
+
+/**
+ * The off-net edges: ONE "N connected" line per device that has a remote
+ * peer actually connected.
+ *
+ * This is the legacy console's rule (diagram-cytoscape.js:80-105,
+ * offnetConnected / offnetEdgeData), and it is the difference between
+ * "somebody is dialled in" and "a config row is sitting there":
+ *
+ *   - the row must NOT be matched to a monitored device (matched_device_id) -
+ *     a matched row is a real tunnel between two devices, not an off-net peer;
+ *   - the row must be UP - an unmatched row that is not up is an idle
+ *     remote-access / dial-up phase 1 (a config row with no SA), or a peer
+ *     that hung up. Nobody is connected, so there is nothing to draw;
+ *   - the row must NOT be status_inferred - a provisioned dial-up phase 1's
+ *     CONFIG row whose "up" was borrowed from its connected instance. It is
+ *     not a connected user, and counting it would add a phantom off-net peer
+ *     whenever the provisioned peer is retired (and so unmatched).
+ *
+ * An idle unmatched row is not a FAILURE either: it draws nothing, so it is
+ * never painted DOWN and never counted in the Down KPI.
+ */
+export function buildOffnetEdges(
+  vpnMap: VpnMapData,
+  deviceById: Map<string, { name: string }>,
+): { edges: OffnetEdge[]; cloud: ExternalPeerNode | null } {
+  const edges: OffnetEdge[] = [];
+  for (const [deviceId, vpn] of Object.entries(vpnMap)) {
+    if (!deviceById.has(deviceId)) continue;
+    const count = offnetConnectedCount(vpn.tunnels);
+    if (count <= 0) continue;
+    edges.push({
+      id: `offnet-${deviceId}`,
+      source: deviceId,
+      target: OFFNET_CLOUD_ID,
+      kind: 'tunnel',
+      label: `${count} connected`,
+      status: 'up',
+      type: 'offnet',
+    });
+  }
+  return {
+    edges,
+    cloud: edges.length
+      ? { id: OFFNET_CLOUD_ID, label: 'Internet', kind: 'external', status: 'up' }
+      : null,
+  };
 }
 
 /**
@@ -281,6 +477,11 @@ export function logicalTunnelStatus(members: Array<Pick<VpnMapTunnel, 'status' |
  *
  * A retired or removed peer is dead — the tunnel can never come up — so its
  * rows draw nothing and are listed instead (once per device and tunnel).
+ *
+ * An UNMATCHED row (a remote user / an unmonitored peer) draws nothing here
+ * either: the legacy console draws those as one "N connected" line per device
+ * to the Internet cloud, and only while somebody is connected. See
+ * buildOffnetEdges.
  */
 export function buildTunnelEdges(
   vpnMap: VpnMapData,
@@ -324,6 +525,19 @@ export function buildTunnelEdges(
       const matched = tunnel.matched_name ?? '';
       let targetId = remoteDevice;
       if (!targetId) {
+        // An UNMATCHED row (no matched_device_id) is an OFF-NET peer: a remote
+        // user, or a peer this system does not monitor. The legacy console
+        // draws those as ONE "N connected" line per device to the Internet
+        // cloud - and only while somebody is actually connected. An idle
+        // dial-up phase 1 is a config row with no SA, so it must not become a
+        // red "remote peer" diamond nor be counted in the Down KPI.
+        //
+        // So the row is not drawn HERE at all: buildOffnetEdges counts the
+        // connected ones per device and draws the cloud line.
+        if (!(tunnel.matched_device_id ?? 0)) continue;
+        // A row whose matched peer is simply not on this map (a retired
+        // device the server has not flagged) keeps its external node: it is a
+        // real tunnel with a real remote address, not an idle phase 1.
         targetId = `ext-${remote || matched || `unknown-${deviceId}-${idx}`}`;
         if (!external.has(targetId)) {
           external.set(targetId, {
@@ -358,6 +572,7 @@ export function buildTunnelEdges(
       kind: 'tunnel',
       label: g.label,
       status: logicalTunnelStatus(g.members),
+      type: tunnelEdgeType(g.members[0]?.tunnel_type),
     });
   }
   return { edges, external: [...external.values()], deadPeers };

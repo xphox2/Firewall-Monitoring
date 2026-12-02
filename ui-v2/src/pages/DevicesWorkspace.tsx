@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useParams, useNavigate, Link } from 'react-router';
+import { useQuery, useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
 import {
   Server,
   Plus,
@@ -24,10 +24,9 @@ import {
 } from 'lucide-react';
 import { apiFetch, type MeResponse } from '@/lib/api';
 import { hasStoredCredential, isMaskedSecret } from '@/lib/device-secrets';
-import { cn, formatBytes, formatRelativeTime } from '@/lib/utils';
+import { cn, formatDateTime, formatRelativeTime } from '@/lib/utils';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { StatusDot } from '@/components/ui/status-dot';
-import { Gauge } from '@/components/ui/gauge';
 import { DeviceCapabilitiesPanel } from '@/components/devices/capability-matrix';
 import type { DeviceCapabilities } from '@/lib/device-capabilities';
 import { SlideOverDrawer, DrawerTab } from '@/components/ui/slide-over-drawer';
@@ -57,7 +56,47 @@ import {
 import { useToast } from '@/components/ui/toast';
 import { PurgeDeviceDialog, type PurgeJob } from '@/components/devices/purge-device-dialog';
 import { AlertConfigDrawer } from '@/components/devices/alert-config-drawer';
-import { PublicInterfaceToggle } from '@/components/devices/public-interface-toggle';
+import { DeviceHeaderStats } from '@/components/devices/device-header-stats';
+import { InterfaceTable } from '@/components/devices/interface-table';
+import { VpnTunnelTable } from '@/components/devices/vpn-tunnel-table';
+import { DeviceLifecycleBanner } from '@/components/devices/device-lifecycle-banner';
+import { DeviceOverviewPanels } from '@/components/devices/device-overview-panels';
+import {
+  NameClashDialog,
+  RenameOnRestoreDialog,
+} from '@/components/devices/device-name-clash-dialogs';
+import { DEVICE_VENDORS, DEFAULT_VENDOR } from '@/lib/device-vendors';
+import {
+  DEFAULT_SNMP_V3_AUTH_PROTOCOL,
+  DEFAULT_SNMP_V3_PRIV_PROTOCOL,
+  DEFAULT_SNMP_VERSION,
+  SNMP_VERSIONS,
+  authProtocolOptions,
+  isSnmpV3,
+  privProtocolOptions,
+} from '@/lib/snmp-options';
+import {
+  defaultRestoreName,
+  isNameInUseConflict,
+  parseRetiredNameClash,
+  type RetiredNameClash,
+} from '@/lib/device-name-clash';
+import {
+  alertIndicator,
+  enrichmentTooltip,
+  parseEnrichments,
+  probeName,
+  siteName,
+  usageTone,
+  type DeviceAlertConfigRow,
+  type DeviceEnrichment,
+} from '@/lib/device-inventory';
+import type {
+  DeviceInterface,
+  DeviceSensor,
+  DeviceSystemStatus,
+  DeviceTunnel,
+} from '@/lib/device-detail';
 import { ColumnDef } from '@tanstack/react-table';
 import { Input, Select } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
@@ -112,6 +151,10 @@ export interface DeviceRecord {
   active_sessions?: number;
   vpn_up?: number;
   vpn_total?: number;
+  /** The collector probe that polls this device (preloaded by the server). */
+  probe?: { id?: number; name?: string } | null;
+  /** The site this device belongs to (preloaded by the server). */
+  site?: { id?: number; name?: string } | null;
 }
 
 /** The secret fields the editor can set. */
@@ -125,6 +168,31 @@ const SECRET_FIELDS = [
 
 /** The server's mask for a stored secret. */
 const SECRET_MASK = '********';
+
+/**
+ * The draft a CREATE starts from.
+ *
+ * The SNMPv3 protocols are set HERE, not only shown by the selects: the
+ * selects displayed "SHA" / "AES" while the state held nothing, so the save
+ * sent no protocol and the collector fell back to its own defaults. The
+ * value the select shows has to be the value the body holds.
+ */
+function newDeviceDraft(): Partial<DeviceRecord> {
+  return {
+    name: '',
+    ip_address: '',
+    vendor: DEFAULT_VENDOR,
+    snmp_version: DEFAULT_SNMP_VERSION,
+    snmp_port: 161,
+    snmp_community: '',
+    snmpv3_username: '',
+    snmpv3_auth_type: DEFAULT_SNMP_V3_AUTH_PROTOCOL,
+    snmpv3_priv_type: DEFAULT_SNMP_V3_PRIV_PROTOCOL,
+    ssh_poll_enabled: false,
+    ssh_port: 22,
+    enabled: true,
+  };
+}
 
 const CHART_RANGES = ['1h', '6h', '12h', '24h', '7d', '30d', '90d', '365d'] as const;
 
@@ -181,6 +249,34 @@ function DeviceInventoryView() {
     queryFn: () => apiFetch<ProbeOption[]>('/admin/api/probes'),
   });
 
+  /**
+   * The live columns of the inventory.
+   *
+   * The device LIST endpoint carries the device's own configuration but not
+   * its telemetry. V1 filled the CPU / memory / session columns from the
+   * dashboard composite (`GET /admin/api/dashboard` — its `enrichments` map
+   * holds one row per device; internal/api/handlers/handlers_dashboard.go,
+   * GetDashboardAll), and the console still exposes it.
+   */
+  const {
+    data: dashboardPayload,
+    error: dashboardError,
+    isLoading: dashboardLoading,
+  } = useQuery({
+    queryKey: ['dashboard'],
+    queryFn: () => apiFetch<unknown>('/admin/api/dashboard'),
+    // The composite aggregates every device's telemetry, so it is refreshed
+    // once a minute (V1 fetched it once per list render) and a remount within
+    // half a minute reuses the cached answer.
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const enrichments = useMemo(() => parseEnrichments(dashboardPayload), [dashboardPayload]);
+  // A failed REFRESH keeps the last good numbers on screen; only a load that
+  // never produced any is an error cell.
+  const liveState: LiveColumnState =
+    dashboardPayload !== undefined ? 'ready' : dashboardLoading ? 'loading' : dashboardError ? 'failed' : 'ready';
+
   const filteredDevices = useMemo(() => {
     const raw = devicesList ?? [];
     return raw.filter((d) => {
@@ -207,20 +303,51 @@ function DeviceInventoryView() {
   });
   const isAdmin = me?.role === 'admin';
 
+  /**
+   * The per-device alert indicator.
+   *
+   * A device with NO alert-config row inherits the global thresholds and
+   * carries no indicator; a row with `alerts_enabled: false` is muted, and
+   * any other row is a custom override (V1:
+   * cmd/api/static/js/admin-main.js:669-694).
+   */
+  const alertConfigQueries = useQueries({
+    queries: filteredDevices
+      .filter((d) => !d.retired_at)
+      .map((d) => ({
+        queryKey: ['device-alert-config', d.id],
+        queryFn: () =>
+          apiFetch<DeviceAlertConfigRow>(`/admin/api/devices/${d.id}/alert-config`),
+        // One small request per listed device, as V1 made. The override
+        // drawer invalidates this key on save, so the answer can stay
+        // cached for a while instead of being re-asked on every visit.
+        staleTime: 5 * 60_000,
+        retry: false,
+      })),
+  });
+  // useQueries returns a NEW array on every render. The indicators are
+  // reduced to a string so the map (and the table columns that depend on
+  // it) only change when an indicator really does.
+  const alertIndicatorKey = alertConfigQueries
+    .map((q) => alertIndicator(q.data) ?? '')
+    .join(',');
+  const alertIndicators = useMemo(() => {
+    const map = new Map<number, 'muted' | 'custom'>();
+    const indicators = alertIndicatorKey.split(',');
+    let idx = 0;
+    for (const device of filteredDevices) {
+      if (device.retired_at) continue;
+      const indicator = indicators[idx];
+      if (indicator === 'muted' || indicator === 'custom') map.set(device.id, indicator);
+      idx += 1;
+    }
+    return map;
+  }, [filteredDevices, alertIndicatorKey]);
+
   // Tabbed Device Editor Drawer State (replaces the 1,599px #device-modal)
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorTab, setEditorTab] = useState<'general' | 'snmp' | 'credentials' | 'test'>('general');
-  const [editingDevice, setEditingDevice] = useState<Partial<DeviceRecord>>({
-    name: '',
-    ip_address: '',
-    vendor: 'generic',
-    snmp_version: '2c',
-    snmp_port: 161,
-    snmp_community: '',
-    ssh_poll_enabled: false,
-    ssh_port: 22,
-    enabled: true,
-  });
+  const [editingDevice, setEditingDevice] = useState<Partial<DeviceRecord>>(newDeviceDraft());
 
   // Step-up secret reveal
   const [revealField, setRevealField] = useState<string | null>(null);
@@ -293,23 +420,24 @@ function DeviceInventoryView() {
   };
   const [testResult, setTestResult] = useState<{ success?: boolean; message?: string } | null>(null);
 
+  // The create whose name a RETIRED device holds: the server answered 409
+  // and named the retired device, so the console offers the choice.
+  const [nameClash, setNameClash] = useState<RetiredNameClash | null>(null);
+  // A restore that was refused because an ACTIVE device holds the name: the
+  // operator is asked for a new one.
+  const [renameRequest, setRenameRequest] = useState<{
+    deviceId: number;
+    body: Record<string, unknown>;
+    name: string;
+  } | null>(null);
+
   const setEditorOpenState = (open: boolean) => {
     if (!open) resetSecretState();
     setEditorOpen(open);
   };
 
   const openCreateDrawer = () => {
-    setEditingDevice({
-      name: '',
-      ip_address: '',
-      vendor: 'generic',
-      snmp_version: '2c',
-      snmp_port: 161,
-      snmp_community: '',
-      ssh_poll_enabled: false,
-      ssh_port: 22,
-      enabled: true,
-    });
+    setEditingDevice(newDeviceDraft());
     setOpenedDevice({});
     resetSecretState();
     setTestResult(null);
@@ -370,16 +498,26 @@ function DeviceInventoryView() {
   };
 
   const saveDeviceMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (variables?: { reuseName?: boolean }) => {
+      const body = buildSaveBody();
       if (editingDevice.id) {
         return apiFetch(`/admin/api/devices/${editingDevice.id}`, {
           method: 'PUT',
-          body: buildSaveBody(),
+          body,
         });
+      }
+      if (variables?.reuseName) {
+        // The create-or-reuse branch of the name-clash choice. The server
+        // skips its retired-namesake advisory when this flag is set, so a
+        // NEW device can take a retired device's name while the retired one
+        // keeps its own history
+        // (internal/api/handlers/handlers_devices.go — CreateDevice,
+        // `reuse_name`).
+        body.reuse_name = true;
       }
       return apiFetch('/admin/api/devices', {
         method: 'POST',
-        body: buildSaveBody(),
+        body,
       });
     },
     onSuccess: () => {
@@ -388,10 +526,79 @@ function DeviceInventoryView() {
         variant: 'success',
       });
       setEditorOpenState(false);
+      setNameClash(null);
       queryClient.invalidateQueries({ queryKey: ['devices'] });
     },
     onError: (err: Error) => {
+      // A create whose name a RETIRED device holds is not a failure the
+      // operator can fix by typing again: the server names the retired
+      // device, and the console has to offer the choice.
+      const clash = parseRetiredNameClash(err);
+      if (clash) {
+        setNameClash(clash);
+        return;
+      }
       toast({ title: 'Failed to save device', description: err.message, variant: 'error' });
+    },
+  });
+
+  /**
+   * The restore of a device whose name clashes.
+   *
+   * It is used by two paths: the "restore the retired device" branch of the
+   * create clash, and the device page's own Restore button. Both can be
+   * refused with a 409 because an ACTIVE device holds the name, and both
+   * then ask for a new name and re-post the restore with it.
+   */
+  const restoreMutation = useMutation({
+    mutationFn: async (variables: {
+      deviceId: number;
+      body?: Record<string, unknown>;
+      name?: string;
+    }) => {
+      const body = variables.body ? { ...variables.body } : undefined;
+      if (body) {
+        // The restore re-enables the device; the server strips `enabled`
+        // from the body, and V1 stripped it client-side too.
+        delete body.enabled;
+      }
+      return apiFetch(`/admin/api/devices/${variables.deviceId}/restore`, {
+        method: 'POST',
+        body,
+      });
+    },
+    onSuccess: () => {
+      toast({ title: 'Device restored', variant: 'success' });
+      setNameClash(null);
+      setRenameRequest(null);
+      setEditorOpenState(false);
+      queryClient.invalidateQueries({ queryKey: ['devices'] });
+    },
+    onError: (err: Error, variables) => {
+      if (isNameInUseConflict(err)) {
+        // The name is held by an ACTIVE device: ask for a new one and
+        // re-post the restore with it.
+        if (renameRequest) {
+          // The dialog is already open: the name just tried is taken too,
+          // and without a message the dialog would only seem to do nothing.
+          toast({
+            title: 'That name is in use as well',
+            description: 'Pick a name no active device has.',
+            variant: 'error',
+          });
+        }
+        setRenameRequest({
+          deviceId: variables.deviceId,
+          body: variables.body ?? {},
+          name: variables.name ?? editingDevice.name ?? '',
+        });
+        return;
+      }
+      toast({
+        title: 'Could not restore the device',
+        description: err.message,
+        variant: 'error',
+      });
     },
   });
 
@@ -407,13 +614,51 @@ function DeviceInventoryView() {
       // A DELETED mask is the same case: the save keeps the stored community
       // (an empty value leaves it in place), but a test needs the value
       // itself, and an empty one is refused as "required".
-      const v3 = editingDevice.snmp_version === '3' || editingDevice.snmp_version === 'v3';
+      const v3 = isSnmpV3(editingDevice.snmp_version);
       if (!v3 && body.snmp_community === '' && hasStoredCredential(openedDevice.snmp_community)) {
         throw new Error('The stored SNMP community is kept, but a test needs its value — reveal it or type it first.');
       }
+      if (!body.ip_address) {
+        throw new Error('Enter the management IP address before testing the connection.');
+      }
+      // The test must dial the device the way the SAVE would configure it.
+      // The protocol the select shows is the protocol the collector uses,
+      // and the server's test treats an EMPTY protocol as "no auth" — so a
+      // form that showed SHA while the state held nothing tested noAuthNoPriv
+      // and failed while the saved device would have worked.
+      const payload: Record<string, unknown> = {
+        ip_address: body.ip_address,
+        snmp_port: body.snmp_port ?? 161,
+        snmp_version: body.snmp_version ?? DEFAULT_SNMP_VERSION,
+        vendor: body.vendor ?? DEFAULT_VENDOR,
+        probe_id: body.probe_id ?? null,
+      };
+      if (isSnmpV3(body.snmp_version)) {
+        payload.snmpv3_username = body.snmpv3_username ?? '';
+        payload.snmpv3_auth_type = body.snmpv3_auth_type ?? DEFAULT_SNMP_V3_AUTH_PROTOCOL;
+        payload.snmpv3_priv_type = body.snmpv3_priv_type ?? DEFAULT_SNMP_V3_PRIV_PROTOCOL;
+        // The v3 passwords are MASKED on read, exactly like the community
+        // string. Dialing the mask would fail for the wrong reason, so the
+        // test refuses until the operator reveals the value (or types a new
+        // one) — the same rule the community string follows.
+        for (const [field, stored] of [
+          ['snmpv3_auth_pass', openedDevice.snmpv3_auth_pass],
+          ['snmpv3_priv_pass', openedDevice.snmpv3_priv_pass],
+        ] as const) {
+          const value = body[field];
+          if (value === SECRET_MASK || (value === '' && hasStoredCredential(stored))) {
+            throw new Error(
+              `Reveal the stored ${field === 'snmpv3_auth_pass' ? 'auth' : 'privacy'} password first — testing with the mask always fails.`,
+            );
+          }
+          payload[field] = value ?? '';
+        }
+      } else {
+        payload.snmp_community = body.snmp_community ?? '';
+      }
       return apiFetch<{ success: boolean; message: string }>('/admin/api/devices/test', {
         method: 'POST',
-        body,
+        body: payload,
       });
     },
     onSuccess: (res) => {
@@ -453,6 +698,26 @@ function DeviceInventoryView() {
                 label={row.original.retired_at ? 'retired' : row.original.status || 'unknown'}
               />
               <span className="font-semibold text-text">{row.original.name}</span>
+              {/*
+                The alert indicator. A device whose alerts are DISABLED has
+                to be spotable from the list, or a silent device looks like a
+                healthy one (V1: cmd/api/static/js/admin-main.js:669-694).
+              */}
+              {alertIndicators.get(row.original.id) === 'muted' ? (
+                <span
+                  className="h-2 w-2 rounded-full bg-bg-panel ring-1 ring-border"
+                  role="img"
+                  title="Alerts are disabled for this device"
+                  aria-label="Alerts disabled"
+                />
+              ) : alertIndicators.get(row.original.id) === 'custom' ? (
+                <span
+                  className="h-2 w-2 rounded-full bg-accent"
+                  role="img"
+                  title="This device has its own alert thresholds"
+                  aria-label="Custom alert thresholds"
+                />
+              ) : null}
               {row.original.retired_at && (
                 <span className="rounded bg-bg-panel px-1.5 py-0.5 text-[10px] uppercase text-text-faint">
                   Retired
@@ -463,6 +728,62 @@ function DeviceInventoryView() {
               {row.original.ip_address} {row.original.vendor ? `• ${row.original.vendor}` : ''}
             </div>
           </div>
+        ),
+      },
+      {
+        id: 'probe',
+        header: 'Probe',
+        cell: ({ row }) => {
+          const probe = probeName(row.original);
+          return (
+            <span className="text-xs text-text-dim">
+              {probe ?? <span className="text-text-faint">—</span>}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'site',
+        header: 'Site',
+        cell: ({ row }) => {
+          const site = siteName(row.original);
+          return (
+            <span className="text-xs text-text-dim">
+              {site ?? <span className="text-text-faint">—</span>}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'cpu',
+        header: 'CPU',
+        cell: ({ row }) => (
+          <UsageCell
+            enrichment={enrichments[String(row.original.id)]}
+            kind="cpu"
+            state={row.original.retired_at ? 'retired' : liveState}
+          />
+        ),
+      },
+      {
+        id: 'memory',
+        header: 'Memory',
+        cell: ({ row }) => (
+          <UsageCell
+            enrichment={enrichments[String(row.original.id)]}
+            kind="memory"
+            state={row.original.retired_at ? 'retired' : liveState}
+          />
+        ),
+      },
+      {
+        id: 'sessions',
+        header: 'Sessions',
+        cell: ({ row }) => (
+          <SessionCell
+            enrichment={enrichments[String(row.original.id)]}
+            state={row.original.retired_at ? 'retired' : liveState}
+          />
         ),
       },
       {
@@ -527,7 +848,7 @@ function DeviceInventoryView() {
         ),
       },
     ],
-    [navigate]
+    [navigate, enrichments, alertIndicators, liveState]
   );
 
   const drawerTabs: DrawerTab[] = [
@@ -704,20 +1025,23 @@ function DeviceInventoryView() {
               <div>
                 <Field label="Vendor Profile">
                   <Select
-                    value={editingDevice.vendor ?? 'generic'}
+                    value={editingDevice.vendor ?? DEFAULT_VENDOR}
                     onChange={(e) => setEditingDevice((p) => ({ ...p, vendor: e.target.value }))}
                    
                   >
-                    <option value="generic">Generic / Auto-Detect (RFC1213)</option>
-                    <option value="fortigate">Fortinet FortiGate</option>
-                    <option value="paloalto">Palo Alto PAN-OS</option>
-                    <option value="cisco_asa">Cisco ASA / Firepower</option>
-                    <option value="pfsense">pfSense</option>
-                    <option value="opnsense">OPNsense</option>
-                    <option value="vyos">VyOS</option>
-                    <option value="juniper_srx">Juniper SRX</option>
-                    <option value="sonicwall">SonicWall</option>
-                    <option value="checkpoint">Check Point</option>
+                    {/*
+                      The vendors the SERVER accepts, and no others: the API
+                      validates the vendor against an allow-list and answers
+                      400 for anything outside it (internal/api/handlers/
+                      handlers.go — validVendors / isValidVendor, ~:399-418).
+                      The list lives in one place, pinned to the Go map by
+                      ui-v2/src/lib/device-vendors.test.ts.
+                    */}
+                    {DEVICE_VENDORS.map((v) => (
+                      <option key={v.value} value={v.value}>
+                        {v.label}
+                      </option>
+                    ))}
                   </Select>
                 </Field>
               </div>
@@ -754,7 +1078,16 @@ function DeviceInventoryView() {
                     }
                    
                   >
-                    <option value="">Direct (Primary Server)</option>
+                    {/*
+                      NOT "Direct (Primary Server)". The primary server has
+                      not polled devices since v0.11.74
+                      (cmd/poller/main.go:1323-1327): a device with no probe
+                      has NO collector assigned and is not monitored
+                      (:1360-1368). V1's option was plain "None"
+                      (cmd/api/static/js/admin-main.js:755), and the label
+                      here says what the choice really means.
+                    */}
+                    <option value="">None — not monitored (assign a collector)</option>
                     {(probesList ?? []).map((pr) => (
                       <option key={pr.id} value={pr.id}>
                         {pr.name}
@@ -764,6 +1097,22 @@ function DeviceInventoryView() {
                 </Field>
               </div>
             </div>
+
+            {/*
+              The warning for a device that is saved without a collector.
+              It is not monitored, and the operator has to be told that
+              before the save, not after the first empty dashboard.
+            */}
+            {!editingDevice.probe_id ? (
+              <div
+                role="alert"
+                className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 p-3 text-[11px] text-sig-warn-text"
+              >
+                <span className="font-semibold">This device will not be monitored.</span> No
+                collector probe is assigned, and the primary server does not poll devices on its
+                own — assign a probe to collect SNMP telemetry for it.
+              </div>
+            ) : null}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -829,12 +1178,21 @@ function DeviceInventoryView() {
               <div>
                 <Field label="SNMP Version">
                   <Select
-                    value={editingDevice.snmp_version ?? '2c'}
+                    value={editingDevice.snmp_version ?? DEFAULT_SNMP_VERSION}
                     onChange={(e) => setEditingDevice((p) => ({ ...p, snmp_version: e.target.value }))}
                    
                   >
-                    <option value="2c">SNMP v2c</option>
-                    <option value="3">SNMP v3 (AuthPriv)</option>
+                    {/*
+                      The three versions the server accepts: '1', '2c' and
+                      '3' (internal/api/handlers/handlers_devices.go —
+                      prepareDeviceUpdates, ~:325-330). The list lives in
+                      ui-v2/src/lib/snmp-options.ts, pinned to the Go code.
+                    */}
+                    {SNMP_VERSIONS.map((v) => (
+                      <option key={v.value} value={v.value}>
+                        {v.label}
+                      </option>
+                    ))}
                   </Select>
                 </Field>
               </div>
@@ -850,7 +1208,7 @@ function DeviceInventoryView() {
               </div>
             </div>
 
-            {editingDevice.snmp_version !== '3' && editingDevice.snmp_version !== 'v3' ? (
+            {!isSnmpV3(editingDevice.snmp_version) ? (
               <DeviceSecretField
                 label="SNMP v2c Community String"
                 field="snmp_community"
@@ -912,30 +1270,48 @@ function DeviceInventoryView() {
                   <div>
                     <Field label="Auth Protocol">
                       <Select
-                        value={editingDevice.snmpv3_auth_type ?? 'SHA'}
+                        value={editingDevice.snmpv3_auth_type ?? DEFAULT_SNMP_V3_AUTH_PROTOCOL}
                         onChange={(e) =>
                           setEditingDevice((p) => ({ ...p, snmpv3_auth_type: e.target.value }))
                         }
                        
                       >
-                        <option value="SHA">SHA-1</option>
-                        <option value="SHA256">SHA-256</option>
-                        <option value="MD5">MD5</option>
+                        {/*
+                          The protocols the collector accepts: MD5, SHA,
+                          SHA224, SHA256, SHA384, SHA512 and None
+                          (internal/config/config.go — SNMPConfig.V3AuthProto,
+                          ~:995-1013). The list lives in
+                          ui-v2/src/lib/snmp-options.ts, pinned to the Go
+                          code, and a stored protocol the list does not offer
+                          is kept rather than rewritten.
+                        */}
+                        {authProtocolOptions(editingDevice.snmpv3_auth_type).map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
                       </Select>
                     </Field>
                   </div>
                   <div>
                     <Field label="Priv Protocol">
                       <Select
-                        value={editingDevice.snmpv3_priv_type ?? 'AES'}
+                        value={editingDevice.snmpv3_priv_type ?? DEFAULT_SNMP_V3_PRIV_PROTOCOL}
                         onChange={(e) =>
                           setEditingDevice((p) => ({ ...p, snmpv3_priv_type: e.target.value }))
                         }
                        
                       >
-                        <option value="AES">AES-128</option>
-                        <option value="AES256">AES-256</option>
-                        <option value="DES">DES</option>
+                        {/*
+                          DES, AES, AES192, AES256 and None
+                          (internal/config/config.go — SNMPConfig.V3PrivProto,
+                          ~:1015-1027).
+                        */}
+                        {privProtocolOptions(editingDevice.snmpv3_priv_type).map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
                       </Select>
                     </Field>
                   </div>
@@ -1126,6 +1502,13 @@ function DeviceInventoryView() {
         title="Reveal Stored Device Credential"
         description="Decrypting a stored device credential requires admin password verification and is recorded in the audit log."
         confirmLabel="Decrypt & Reveal"
+        // The server re-verifies the CALLER'S OWN password AND, when the
+        // account has 2FA, the authenticator code
+        // (internal/api/handlers/handlers_devices.go — RevealDeviceSecret →
+        // reauthCaller → reauthTOTP). Without this prop the dialog never
+        // showed the code field, so every reveal by a 2FA admin was refused
+        // with a 403.
+        totpEnabled={me?.totp_enabled}
         onConfirm={async ({ password, totp_code }) => {
           if (!editingDevice.id || !revealField) return;
           const res = await apiFetch<{ secret: string }>(
@@ -1155,6 +1538,55 @@ function DeviceInventoryView() {
         confirmLabel="Remove it"
         destructive
         onConfirm={confirmClearSecret}
+      />
+
+      {/*
+        The name clash. A create whose name a RETIRED device holds is
+        refused with a 409 that names the retired device, and the operator
+        chooses: restore it (same id, history reattaches) or create a NEW
+        device that reuses the name (`reuse_name: true`, so the retired one
+        keeps its own history). Cancel leaves the form open.
+      */}
+      <NameClashDialog
+        open={nameClash !== null}
+        onOpenChange={(open) => {
+          if (!open) setNameClash(null);
+        }}
+        clash={nameClash}
+        deviceName={editingDevice.name ?? ''}
+        pending={restoreMutation.isPending || saveDeviceMutation.isPending}
+        onRestore={() => {
+          if (!nameClash) return;
+          restoreMutation.mutate({
+            deviceId: nameClash.retiredDeviceId,
+            body: buildSaveBody(),
+            name: editingDevice.name ?? '',
+          });
+        }}
+        onCreateNew={() => {
+          saveDeviceMutation.mutate({ reuseName: true });
+        }}
+      />
+
+      {/*
+        The rename a restore has to be given when an ACTIVE device holds the
+        name.
+      */}
+      <RenameOnRestoreDialog
+        open={renameRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setRenameRequest(null);
+        }}
+        defaultName={defaultRestoreName(renameRequest?.name)}
+        pending={restoreMutation.isPending}
+        onConfirm={(newName) => {
+          if (!renameRequest) return;
+          restoreMutation.mutate({
+            deviceId: renameRequest.deviceId,
+            body: { ...renameRequest.body, name: newName },
+            name: newName,
+          });
+        }}
       />
     </div>
   );
@@ -1304,6 +1736,96 @@ function PurgeJobPanel({ deviceId, isAdmin }: { deviceId: number; isAdmin: boole
 
 function prevIp(p: Partial<DeviceRecord>, ip: string): Partial<DeviceRecord> {
   return { ...p, ip_address: ip };
+}
+
+/**
+ * The CPU / memory column of the inventory.
+ *
+ * The numbers come from the dashboard composite's enrichment, and a device
+ * with NO telemetry says so — "No data" with the record count in the
+ * tooltip, so "the collector never reported" is distinguishable from "the
+ * device reports 0%" (V1: cmd/api/static/js/admin-main.js:696-732).
+ */
+/**
+ * What a live column can say besides a number: the composite is still
+ * loading, it failed, or the device is retired (the composite lists active
+ * devices only, so a retired one has no row — which is not "no data").
+ */
+type LiveColumnState = 'ready' | 'loading' | 'failed' | 'retired';
+
+function LiveColumnPlaceholder({ state }: { state: LiveColumnState }) {
+  if (state === 'failed') {
+    return (
+      <span className="text-xs text-sig-crit-text" title="The live telemetry could not be loaded">
+        Error
+      </span>
+    );
+  }
+  return (
+    <span
+      className="text-xs text-text-faint"
+      title={state === 'retired' ? 'A retired device is not polled' : 'Loading…'}
+    >
+      {state === 'retired' ? '—' : '…'}
+    </span>
+  );
+}
+
+function UsageCell({
+  enrichment,
+  kind,
+  state,
+}: {
+  enrichment: DeviceEnrichment | undefined;
+  kind: 'cpu' | 'memory';
+  state: LiveColumnState;
+}) {
+  if (state !== 'ready') return <LiveColumnPlaceholder state={state} />;
+  if (!enrichment?.has_status) {
+    return (
+      <span className="text-xs text-text-faint" title={enrichmentTooltip(enrichment)}>
+        No data
+      </span>
+    );
+  }
+  const pct = Number(kind === 'cpu' ? enrichment.cpu_usage : enrichment.memory_usage) || 0;
+  const tone = usageTone(pct);
+  return (
+    <span
+      className={cn(
+        'font-mono text-xs',
+        tone === 'crit' && 'text-sig-crit-text',
+        tone === 'warn' && 'text-sig-warn-text',
+        tone === 'ok' && 'text-sig-ok-text',
+      )}
+      title={enrichmentTooltip(enrichment)}
+    >
+      {pct.toFixed(1)}%
+    </span>
+  );
+}
+
+/** The session count column of the inventory. */
+function SessionCell({
+  enrichment,
+  state,
+}: {
+  enrichment: DeviceEnrichment | undefined;
+  state: LiveColumnState;
+}) {
+  if (state !== 'ready') return <LiveColumnPlaceholder state={state} />;
+  if (!enrichment?.has_status) {
+    return (
+      <span className="text-xs text-text-faint" title={enrichmentTooltip(enrichment)}>
+        No data
+      </span>
+    );
+  }
+  return (
+    <span className="font-mono text-xs text-text" title={enrichmentTooltip(enrichment)}>
+      {(enrichment.session_count ?? 0).toLocaleString()}
+    </span>
+  );
 }
 
 /**
@@ -1465,8 +1987,16 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
   const [activeTab, setActiveTab] = useState<DetailTab>('interfaces');
   const [purgeDialogOpen, setPurgeDialogOpen] = useState(false);
   const [alertConfigOpen, setAlertConfigOpen] = useState(false);
+  // The rename a restore has to be given when an active device holds the
+  // name.
+  const [restoreRenameOpen, setRestoreRenameOpen] = useState(false);
 
-  const { data: detail, isLoading } = useQuery({
+  const {
+    data: detail,
+    isLoading,
+    error: detailError,
+    refetch: refetchDetail,
+  } = useQuery({
     queryKey: ['device-detail', deviceId],
     queryFn: () => apiFetch<Record<string, any>>(`/admin/api/devices/${deviceId}/detail`),
     refetchInterval: 15_000,
@@ -1479,6 +2009,34 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
     queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
   });
   const isAdmin = me?.role === 'admin';
+
+  /**
+   * The purge job running for THIS device.
+   *
+   * The retired banner needs it to offer the escape from a purge that is
+   * already running. The query key is the one PurgeJobPanel uses, so the
+   * two share one request and one cache entry.
+   */
+  const { data: purgeJob } = useQuery({
+    queryKey: ['device-purge-job', deviceId],
+    queryFn: () => apiFetch<PurgeJob>(`/admin/api/devices/${deviceId}/purge`),
+    retry: false,
+    enabled: isAdmin,
+    refetchInterval: (query) => {
+      const status = (query.state.data as PurgeJob | undefined)?.status;
+      return status === 'pending' || status === 'running' ? 3000 : false;
+    },
+  });
+  const cancelPurgeMutation = useMutation({
+    mutationFn: async () =>
+      apiFetch(`/admin/api/devices/${deviceId}/purge/cancel`, { method: 'POST' }),
+    onSuccess: () => {
+      toast({ title: 'Purge cancellation requested', variant: 'info' });
+      queryClient.invalidateQueries({ queryKey: ['device-purge-job', deviceId] });
+    },
+    onError: (err: Error) =>
+      toast({ title: 'Could not cancel the purge', description: err.message, variant: 'error' }),
+  });
 
   // GetDeviceConfigHistory wraps the rows: {revisions, total_all, ...}. Typing
   // this as an array made `.map` throw and (before the ErrorBoundary) blanked
@@ -1667,10 +2225,56 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
     },
   });
 
+  /**
+   * The restore of THIS device.
+   *
+   * A restore whose name an ACTIVE device holds meanwhile is refused with a
+   * 409 "device name already in use"
+   * (internal/api/handlers/handlers_devices.go — RestoreDevice). The
+   * operator is then asked for a new name and the restore is re-posted with
+   * it, so the restore and the rename land in one statement
+   * (V1: cmd/api/static/js/admin-device-detail.js:237-256).
+   */
+  const restoreDeviceMutation = useMutation({
+    mutationFn: async (variables: { name?: string }) =>
+      apiFetch(`/admin/api/devices/${deviceId}/restore`, {
+        method: 'POST',
+        body: variables.name ? { name: variables.name } : undefined,
+      }),
+    onSuccess: (_data, variables) => {
+      toast({
+        title: variables.name ? `Device restored as ${variables.name}` : 'Device restored',
+        variant: 'success',
+      });
+      setRestoreRenameOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['device-detail', deviceId] });
+      queryClient.invalidateQueries({ queryKey: ['devices'] });
+    },
+    onError: (err: Error, variables) => {
+      if (isNameInUseConflict(err)) {
+        if (variables.name) {
+          // The rename dialog is already open and its name is taken too.
+          toast({
+            title: 'That name is in use as well',
+            description: 'Pick a name no active device has.',
+            variant: 'error',
+          });
+        }
+        setRestoreRenameOpen(true);
+        return;
+      }
+      toast({
+        title: 'Could not restore the device',
+        description: err.message,
+        variant: 'error',
+      });
+    },
+  });
+
   const device: DeviceRecord | undefined = detail?.device;
-  const interfaces: any[] = detail?.interfaces ?? [];
-  const vpns: any[] = detail?.vpn_status ?? detail?.vpn_statuses ?? detail?.vpns ?? [];
-  const sensors: any[] = detail?.hardware_sensors ?? [];
+  const vpns: DeviceTunnel[] = detail?.vpn_status ?? detail?.vpn_statuses ?? detail?.vpns ?? [];
+  const sensors: DeviceSensor[] = detail?.hardware_sensors ?? [];
+  const systemStatus: DeviceSystemStatus | null = detail?.system_status ?? null;
   const processorStats: any[] = detail?.processor_stats ?? [];
   const disks: any[] = detail?.disk_usage ?? [];
   const loadAverage: any = detail?.load_average ?? null;
@@ -1680,20 +2284,26 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
   const securityStats: any = detail?.security_stats ?? null;
   const sdwanHealth: any[] = detail?.sdwan_health ?? [];
   const licenceInfo: any[] = detail?.license_info ?? [];
-  const cpuUsage = detail?.system_status?.cpu_usage ?? device?.cpu_usage ?? 0;
-  const memoryUsage = detail?.system_status?.memory_usage ?? device?.memory_usage ?? 0;
+  const interfaces: DeviceInterface[] = detail?.interfaces ?? [];
 
   const [chartRange, setChartRange] = useState<string>('24h');
   const [expandedIface, setExpandedIface] = useState<number | null>(null);
   const [expandedTunnel, setExpandedTunnel] = useState<string | null>(null);
 
-  const { data: statusHistory, isLoading: statusLoading } = useQuery({
+  const {
+    data: statusHistory,
+    isLoading: statusLoading,
+    error: statusError,
+  } = useQuery({
     queryKey: ['device-status-history', deviceId, chartRange],
     queryFn: () =>
       apiFetch<{ buckets?: any[] }>(
         `/admin/api/devices/${deviceId}/status-history?range=${chartRange}`,
       ),
-    enabled: Boolean(deviceId) && activeTab === 'resources',
+    // NOT gated on the Resources tab: the gauges and the three telemetry
+    // charts are part of the device page's header, and they are fetched as
+    // soon as the page opens.
+    enabled: Boolean(deviceId),
   });
   const buckets = statusHistory?.buckets ?? [];
 
@@ -1852,7 +2462,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
   const tabs: { id: DetailTab; label: string; icon: typeof Activity }[] = [
     { id: 'interfaces', label: `Interfaces (${interfaces.length})`, icon: Network },
     { id: 'vpn', label: `VPN Tunnels (${vpns.length})`, icon: Shield },
-    { id: 'resources', label: 'Resources & Sensors', icon: Cpu },
+    { id: 'resources', label: 'CPU, Filesystems & Load', icon: Cpu },
     { id: 'security', label: 'Security, HA & SD-WAN', icon: Shield },
     { id: 'diagnostics', label: 'Diagnostics & Ping', icon: Activity },
     { id: 'config', label: 'Config History & Diff', icon: FileCode2 },
@@ -1895,109 +2505,131 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
           </div>
         </div>
 
-        {/* 7-Tab Bar */}
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-bg-panel p-1 border border-border">
-          {tabs.map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setActiveTab(t.id)}
-                className={cn(
-                  'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                  activeTab === t.id
-                    ? 'bg-bg-card text-text shadow-xs border border-border'
-                    : 'text-text-dim hover:text-text'
-                )}
-              >
-                <Icon className="h-3.5 w-3.5 text-accent" />
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
+        {/*
+          The pivot to the device's full alert history. The Alerts page
+          reads `device_id` out of the URL (V1: cmd/api/static/js/
+          admin-device-detail.js:1562-1565), so the link carries the filter
+          and the page applies it.
+        */}
+        <Link
+          to={`/alerts?device_id=${deviceId}`}
+          className="self-start rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text-dim hover:text-text"
+        >
+          View all alerts for this device
+        </Link>
       </div>
 
       {isLoading ? (
         <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
           Loading device telemetry…
         </div>
+      ) : detailError && !detail ? (
+        // A failed load is an ERROR, not an empty device: the console must
+        // not render a device with no telemetry when the server refused.
+        // Only a load with NOTHING to show lands here — the page refreshes
+        // every 15 s, and one failed refresh must not replace a page the
+        // operator is reading.
+        <div
+          role="alert"
+          className="rounded-xl border border-sig-crit/40 bg-sig-crit/10 p-6 text-center"
+        >
+          <h2 className="text-sm font-semibold text-sig-crit-text">
+            This device could not be loaded
+          </h2>
+          <p className="mt-1 text-xs text-text-dim">
+            {detailError instanceof Error ? detailError.message : 'The request failed.'}
+          </p>
+          <div className="mt-3 flex justify-center gap-2">
+            <Button variant="secondary" onClick={() => void refetchDetail()}>
+              Retry
+            </Button>
+            <Button variant="ghost" onClick={() => navigate('/devices')}>
+              Back to the device list
+            </Button>
+          </div>
+        </div>
       ) : (
         <>
+          {/*
+            The retired banner. It sits at the TOP of a retired device's
+            page and carries the restore, the purge and the escape from a
+            running purge.
+          */}
+          <DeviceLifecycleBanner
+            retiredAt={device?.retired_at ?? null}
+            purgeJob={purgeJob ?? null}
+            isAdmin={isAdmin}
+            restorePending={restoreDeviceMutation.isPending}
+            onRestore={() => restoreDeviceMutation.mutate({})}
+            onPurge={() => setPurgeDialogOpen(true)}
+            onCancelPurge={() => cancelPurgeMutation.mutate()}
+          />
+
+          {/*
+            The device's own numbers, above the tabs: sessions, uptime, the
+            session rates, IPv6 sessions, SSL-VPN, the signature versions and
+            the firmware — each one only when the device reports it.
+          */}
+          <DeviceHeaderStats status={systemStatus} />
+
+          {/* The gauges and the three telemetry charts. */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-text">Telemetry</h2>
+            {chartRangePills}
+          </div>
+          <DeviceOverviewPanels
+            status={systemStatus}
+            sensors={sensors}
+            charts={chartSeries}
+            isLoading={statusLoading}
+            error={statusError instanceof Error ? statusError.message : null}
+          />
+
+          {/* 7-Tab Bar */}
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-bg-panel p-1 border border-border self-start">
+            {tabs.map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  aria-current={activeTab === t.id ? 'page' : undefined}
+                  className={cn(
+                    'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                    activeTab === t.id
+                      ? 'bg-bg-card text-text shadow-xs border border-border'
+                      : 'text-text-dim hover:text-text'
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5 text-accent" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+
           {activeTab === 'interfaces' && (
             <div className="rounded-xl border border-border bg-bg-card p-4">
               <h2 className="text-sm font-semibold text-text mb-3">
                 Physical & Logical Interfaces ({interfaces.length})
               </h2>
-              {interfaces.length === 0 ? (
-                <p className="text-xs text-text-dim">No interfaces reported yet.</p>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                  {interfaces.map((iface: any, idx: number) => (
-                    <div
-                      key={iface.index || iface.name || idx}
-                      className="rounded-lg border border-border bg-bg-panel p-3 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-semibold text-xs text-text">
-                          {iface.name || `ifIndex ${iface.index}`}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedIface(expandedIface === iface.index ? null : iface.index)
-                            }
-                            aria-expanded={expandedIface === iface.index}
-                            className={cn(
-                              'rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase transition-colors',
-                              expandedIface === iface.index
-                                ? 'border-accent/40 bg-accent/15 text-accent-text'
-                                : 'border-border bg-bg-card text-text-dim hover:text-text',
-                            )}
-                          >
-                            Chart
-                          </button>
-                          <span
-                            className={cn(
-                              'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
-                              iface.status === 'up'
-                                ? 'bg-sig-ok/15 text-sig-ok-text'
-                                : 'bg-bg-card text-text-faint'
-                            )}
-                          >
-                            {iface.status || 'down'}
-                          </span>
-                          {/*
-                            The per-interface public-dashboard choice. It is
-                            a DISPLAY SETTING holding the map for every
-                            device, not the device's public_visible flag.
-                          */}
-                          {iface.name ? (
-                            <PublicInterfaceToggle
-                              deviceId={deviceId}
-                              interfaceName={iface.name}
-                              canEdit={isAdmin}
-                            />
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] font-mono text-text-dim">
-                        <span>RX: {formatBytes(iface.in_bytes ?? 0)}</span>
-                        <span>TX: {formatBytes(iface.out_bytes ?? 0)}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <InterfaceTable
+                deviceId={deviceId}
+                interfaces={interfaces}
+                expandedIndex={expandedIface}
+                onToggleExpand={(ifIndex) =>
+                  setExpandedIface(expandedIface === ifIndex ? null : ifIndex)
+                }
+                canEditPublic={isAdmin}
+              />
 
               {expandedIface != null && (
                 <div className="mt-4 rounded-lg border border-border bg-bg-card p-4">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <h3 className="text-xs font-semibold text-text">
-                        {interfaces.find((i: any) => i.index === expandedIface)?.name ||
+                        {interfaces.find((i) => i.index === expandedIface)?.name ||
                           `Interface ${expandedIface}`}{' '}
                         traffic
                       </h3>
@@ -2026,54 +2658,14 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
               <h2 className="text-sm font-semibold text-text mb-3">
                 IPSec & SSL-VPN Tunnels ({vpns.length})
               </h2>
-              {vpns.length === 0 ? (
-                <p className="text-xs text-text-dim">No VPN tunnels reported for this device.</p>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {vpns.map((v: any, idx: number) => (
-                    <div
-                      key={v.tunnel_name || idx}
-                      className="rounded-lg border border-border bg-bg-panel p-3 flex items-center justify-between"
-                    >
-                      <div>
-                        <div className="font-semibold text-xs text-text">{v.tunnel_name}</div>
-                        <div className="font-mono text-[11px] text-text-dim">
-                          Remote: {v.remote_ip || '—'}
-                        </div>
-                      </div>
-                      <div className="flex flex-col items-end gap-1.5">
-                        <span
-                          className={cn(
-                            'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
-                            v.status === 'up'
-                              ? 'bg-sig-ok/15 text-sig-ok-text'
-                              : 'bg-sig-crit/15 text-sig-crit-text'
-                          )}
-                        >
-                          {v.status || 'down'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedTunnel(
-                              expandedTunnel === v.tunnel_name ? null : v.tunnel_name,
-                            )
-                          }
-                          aria-expanded={expandedTunnel === v.tunnel_name}
-                          className={cn(
-                            'rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase transition-colors',
-                            expandedTunnel === v.tunnel_name
-                              ? 'border-accent/40 bg-accent/15 text-accent-text'
-                              : 'border-border bg-bg-card text-text-dim hover:text-text',
-                          )}
-                        >
-                          Chart
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <VpnTunnelTable
+                tunnels={vpns}
+                vendor={device?.vendor}
+                expandedName={expandedTunnel}
+                onToggleExpand={(name) =>
+                  setExpandedTunnel(expandedTunnel === name ? null : name)
+                }
+              />
 
               {expandedTunnel != null && (
                 <div className="mt-4 rounded-lg border border-border bg-bg-card p-4">
@@ -2098,67 +2690,16 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
           {activeTab === 'resources' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-text">Historical Telemetry</h2>
-                {chartRangePills}
+                <h2 className="text-sm font-semibold text-text">
+                  Per-core CPU, filesystems & load
+                </h2>
               </div>
               {/*
-                The gauges. V1 drew a donut for CPU and memory
-                (cmd/api/static/js/admin-device-detail.js:336-337) and V2 had
-                plain numbers.
+                The gauges and the three telemetry charts moved ABOVE the tabs:
+                V1 drew them on the device page itself
+                (web/admin/device-detail.html:111-184), and V2 hid them in
+                this tab and only fetched the history when it opened.
               */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="rounded-xl border border-border bg-bg-card p-4">
-                <div className="text-xs text-text-dim">CPU Utilization</div>
-                <div className="mt-1">
-                  <Gauge value={cpuUsage} max={100} size={72} />
-                </div>
-              </div>
-              <div className="rounded-xl border border-border bg-bg-card p-4">
-                <div className="text-xs text-text-dim">Memory Utilization</div>
-                <div className="mt-1">
-                  <Gauge value={memoryUsage} max={100} size={72} />
-                </div>
-              </div>
-              <div className="rounded-xl border border-border bg-bg-card p-4">
-                <div className="text-xs text-text-dim">Hardware Sensors</div>
-                <div className="text-2xl font-mono font-bold text-text mt-1">{sensors.length}</div>
-              </div>
-              </div>
-
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                <div className="rounded-xl border border-border bg-bg-card p-4">
-                  <TimeSeriesChart
-                    title="System Overview"
-                    timestamps={chartSeries.timestamps}
-                    series={chartSeries.overview}
-                    kind="percent"
-                    isLoading={statusLoading}
-                    emptyMessage="No status history in this range."
-                  />
-                </div>
-                <div className="rounded-xl border border-border bg-bg-card p-4">
-                  <TimeSeriesChart
-                    title="Network Throughput"
-                    timestamps={chartSeries.timestamps}
-                    series={chartSeries.network}
-                    kind="bps"
-                    isLoading={statusLoading}
-                    emptyMessage="No network history in this range."
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-border bg-bg-card p-4">
-                <TimeSeriesChart
-                  title="CPU Breakdown"
-                  timestamps={chartSeries.timestamps}
-                  series={chartSeries.cpu}
-                  kind="percent"
-                  isLoading={statusLoading}
-                  emptyMessage="This device does not report a CPU breakdown."
-                />
-              </div>
-
               {(processorStats.length > 0 || disks.length > 0 || loadAverage) && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <CoreCpuPanel processors={processorStats} />
@@ -2168,6 +2709,11 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                       <LoadAveragePanel load={loadAverage} />
                     </div>
                   )}
+                </div>
+              )}
+              {processorStats.length === 0 && disks.length === 0 && !loadAverage && (
+                <div className="rounded-xl border border-border bg-bg-card p-4 text-xs text-text-dim">
+                  This device does not report per-core CPU, filesystem or load telemetry.
                 </div>
               )}
             </div>
@@ -2345,7 +2891,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                 title={`Configuration revision #${revisionToView ?? ''}`}
                 subtitle={
                   viewedRevision
-                    ? `${new Date(viewedRevision.timestamp).toLocaleString()} · ${viewedRevision.length} bytes`
+                    ? `${formatDateTime(viewedRevision.timestamp)} · ${viewedRevision.length} bytes`
                     : undefined
                 }
                 size="2xl"
@@ -2434,7 +2980,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
 
           {activeTab === 'lifecycle' && (
             <div className="space-y-4">
-              <RecentAlertsPanel alerts={recentAlerts} />
+              <RecentAlertsPanel alerts={recentAlerts} deviceId={deviceId} />
               <PurgeJobPanel deviceId={deviceId} isAdmin={isAdmin} />
               <div className="rounded-xl border border-border bg-bg-card p-5 space-y-4">
               <h2 className="text-sm font-semibold text-text">Device Lifecycle & Permanent Purge</h2>
@@ -2446,8 +2992,9 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                   <>
                     <button
                       type="button"
-                      onClick={() => retireMutation.mutate('restore')}
-                      className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent"
+                      onClick={() => restoreDeviceMutation.mutate({})}
+                      disabled={restoreDeviceMutation.isPending}
+                      className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <RotateCcw className="h-3.5 w-3.5" /> Restore Active Polling
                     </button>
@@ -2503,6 +3050,18 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
         deviceName={detail?.device?.name ?? `device ${deviceId}`}
         totpEnabled={me?.totp_enabled}
         onPurged={() => navigate('/devices')}
+      />
+
+      {/*
+        The rename a restore has to be given when an ACTIVE device holds the
+        name.
+      */}
+      <RenameOnRestoreDialog
+        open={restoreRenameOpen}
+        onOpenChange={(open) => setRestoreRenameOpen(open)}
+        defaultName={defaultRestoreName(device?.name)}
+        pending={restoreDeviceMutation.isPending}
+        onConfirm={(newName) => restoreDeviceMutation.mutate({ name: newName })}
       />
     </div>
   );

@@ -17,9 +17,10 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { apiFetch, ApiError, type MeResponse } from '@/lib/api';
-import { cn, formatBytes, formatNumber, formatRelativeTime } from '@/lib/utils';
+import { cn, formatBytes, formatDateTime, formatNumber } from '@/lib/utils';
 import { StickySaveBar } from '@/components/ui/sticky-save-bar';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -29,6 +30,26 @@ import { useToast } from '@/components/ui/toast';
 import { Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { ArchiveIssueList, type ArchiveIssueJump } from '@/components/storage/archive-issue-list';
+import { ArchiveStreamTable } from '@/components/storage/archive-stream-table';
+import { ArchiveDetails } from '@/components/storage/archive-details';
+import { ArchiveTestResultView } from '@/components/storage/archive-test-result';
+import { FolderPicker } from '@/components/storage/folder-picker';
+import { LiveRelativeTime } from '@/components/storage/archive-details';
+import {
+  archiveStreamRows,
+  formatUtc,
+  type ArchiveParkedChunk,
+  type ArchiveStatusResponse,
+} from '@/lib/archive-status';
+import {
+  archiveChangedDraft,
+  archiveChangedKeys,
+  archiveStreamWarnings,
+  type ArchiveSaveResult,
+  type ArchiveSettingsResponse,
+  type ArchiveTestResult,
+} from '@/lib/archive-settings';
 
 // --- Types matching Go backend ---
 
@@ -39,20 +60,8 @@ interface ArchiveGateStream {
   override_until?: string | null;
 }
 
-interface ArchiveChunkAttention {
-  id: number;
-  table_name: string;
-  seq: number;
-  period_start?: string;
-  period_end?: string;
-  status?: string;
-  attempts?: number;
-  error?: string;
-}
-
 interface ArchiveGateResponse {
   streams?: ArchiveGateStream[];
-  needs_attention?: ArchiveChunkAttention[];
   max_hours?: number;
 }
 
@@ -107,67 +116,6 @@ interface SyslogRetentionResponse {
   projected_syslog_bytes?: number;
   projected_forever?: boolean;
   severities: SyslogSeverityRow[];
-}
-
-interface ArchiveStatusResponse {
-  health?: {
-    verdict: 'healthy' | 'warning' | 'error' | 'disabled' | 'not_configured';
-    summary: string;
-    errors?: number;
-    warnings?: number;
-    last_success_at?: string;
-    backlog_chunks?: number;
-    eta_seconds?: number;
-    verified_through?: string;
-    findings?: Array<{
-      severity: 'error' | 'warning' | 'info';
-      title: string;
-      meaning?: string;
-      risk?: string;
-      action?: string;
-    }>;
-  };
-  config?: {
-    target: 's3' | 'local';
-    bucket?: string;
-    local_dir?: string;
-    prefix?: string;
-    object_lock_mode?: string;
-    object_lock_days?: number;
-  };
-  streams?: Array<{
-    stream: string;
-    state: string;
-    verified_through?: string;
-    backlog_chunks?: number;
-    stored_bytes?: number;
-    raw_bytes?: number;
-    compression_ratio?: number;
-  }>;
-  needs_attention?: Array<{
-    id: number;
-    stream: string;
-    period_start: string;
-    period_end: string;
-    last_error?: string;
-    attempts?: number;
-  }>;
-}
-
-interface ArchiveSettingField {
-  key: string;
-  kind: 'string' | 'int' | 'bool' | 'secret';
-  value: string;
-  source: 'ui' | 'env' | 'default';
-  set?: boolean;
-  hint?: string;
-  location?: boolean;
-}
-
-interface ArchiveSettingsResponse {
-  target: 's3' | 'local';
-  location_locked?: boolean;
-  fields: ArchiveSettingField[];
 }
 
 interface ArchiveRestoreJob {
@@ -321,68 +269,6 @@ const S3_ONLY_RE =
   /^ARCHIVE_(S3_(ENDPOINT|REGION|BUCKET|PATH_STYLE|ACCESS_KEY_ID|SECRET_ACCESS_KEY)|OBJECT_LOCK_|ALLOW_)/;
 
 /**
- * The archived telemetry streams.
- *
- * Read-only, so the columns are at module level. The table used to be a raw
- * `<table>` in a horizontal scroller, so a phone got a sideways scroll for
- * five columns.
- */
-const archivedStreamColumns: ColumnDef<any, any>[] = [
-  {
-    accessorKey: 'stream',
-    header: 'Stream',
-    cell: ({ row }) => (
-      <span className="font-semibold capitalize text-text">{row.original.stream}</span>
-    ),
-  },
-  {
-    accessorKey: 'state',
-    header: 'Status',
-    cell: ({ row }) => (
-      <span
-        className={cn(
-          'inline-flex rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase',
-          row.original.state === 'ok' && 'bg-sig-ok/15 text-sig-ok-text',
-          (row.original.state === 'error' || row.original.state === 'stalled') &&
-            'bg-sig-crit/15 text-sig-crit-text',
-          row.original.state !== 'ok' &&
-            row.original.state !== 'error' &&
-            row.original.state !== 'stalled' &&
-            'bg-bg-panel text-text-dim',
-        )}
-      >
-        {row.original.state}
-      </span>
-    ),
-  },
-  {
-    accessorKey: 'verified_through',
-    header: 'Verified Through',
-    cell: ({ row }) => (
-      <span className="font-mono text-text-dim">
-        {row.original.verified_through
-          ? row.original.verified_through.slice(0, 16).replace('T', ' ') + ' UTC'
-          : '—'}
-      </span>
-    ),
-  },
-  {
-    accessorKey: 'backlog_chunks',
-    header: 'Backlog',
-    cell: ({ row }) => (
-      <span className="font-mono text-text">{row.original.backlog_chunks ?? 0} chunks</span>
-    ),
-  },
-  {
-    accessorKey: 'stored_bytes',
-    header: 'Stored Size',
-    cell: ({ row }) => (
-      <span className="font-mono text-text">{formatBytes(row.original.stored_bytes)}</span>
-    ),
-  },
-];
-
-/**
  * The effective retention window for one syslog severity.
  *
  * The table and the mobile card both show it, so it is computed once.
@@ -428,6 +314,8 @@ export function StorageWorkspace() {
   const {
     data: archiveStatus,
     isLoading: loadingArchStatus,
+    isError: archStatusError,
+    error: archStatusErrorDetail,
     refetch: refetchArchiveStatus,
   } = useQuery({
     queryKey: ['archive-status'],
@@ -443,7 +331,13 @@ export function StorageWorkspace() {
   });
 
   // --- Queries for Sub-Tab 3: Archive Settings ---
-  const { data: archiveSettings, isLoading: loadingArchSettings } = useQuery({
+  const {
+    data: archiveSettings,
+    isLoading: loadingArchSettings,
+    isError: archSettingsError,
+    error: archSettingsErrorDetail,
+    refetch: refetchArchSettings,
+  } = useQuery({
     queryKey: ['archive-settings'],
     queryFn: () => apiFetch<ArchiveSettingsResponse>('/admin/api/archive/settings'),
   });
@@ -827,18 +721,20 @@ export function StorageWorkspace() {
   const [archEdits, setArchEdits] = useState<Record<string, string>>({});
   const [archReverts, setArchReverts] = useState<Record<string, boolean>>({});
   const [testingArchive, setTestingArchive] = useState(false);
-  const [testResult, setTestResult] = useState<{
-    ok: boolean;
-    // TestArchiveSettings answers with `message` (the refusal/failure reason)
-    // and `warnings`; `checks` only exists on the local-target path. Reading
-    // `summary` hid every S3 preflight failure.
-    message?: string;
-    warnings?: string[];
-    checks?: Array<{ name: string; ok: boolean; detail?: string }>;
-  } | null>(null);
+  // TestArchiveSettings answers with `message` (the refusal/failure reason),
+  // `warnings`, the target's `checks` and — the part the V2 console ignored —
+  // `staging`, `staging_ok` and `staging_checks`. A staging directory that
+  // FAILED used to be drawn as a green, passed test.
+  const [testResult, setTestResult] = useState<ArchiveTestResult | null>(null);
+  // ARCHIVE_OBJECT_LOCK_DAYS as it was when the test ran: the checklist must
+  // not change when the field is edited afterwards.
+  const [testLockDays, setTestLockDays] = useState(0);
+  // The server's answer to the save: its message and its warnings (a stream
+  // switched off, …).
+  const [saveResult, setSaveResult] = useState<ArchiveSaveResult | null>(null);
+  // The field the settings form should focus (an issue's "open the setting").
+  const [focusArchField, setFocusArchField] = useState<string | null>(null);
   const [folderPickerKey, setFolderPickerKey] = useState<string | null>(null);
-  const [folderPickerPath, setFolderPickerPath] = useState<string>('');
-  const [folderList, setFolderList] = useState<string[]>([]);
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [stepUpContext, setStepUpContext] = useState<{
     title: string;
@@ -864,49 +760,162 @@ export function StorageWorkspace() {
   const getArchVal = (key: string) =>
     key in archEdits ? archEdits[key] : (archBaseline[key] ?? '');
 
-  const dirtyArchiveKeys = useMemo(() => {
-    const changed = new Set<string>();
-    for (const k of Object.keys(archEdits)) {
-      if ((archEdits[k] ?? '') !== (archBaseline[k] ?? '')) {
-        changed.add(k);
+  /*
+   * The form's edits.
+   *
+   * Every edit clears the save result: the banner describes the
+   * configuration that was SAVED, and once the form differs from it the
+   * banner is stale — it would claim "saved" above a form that no longer
+   * matches what was saved.
+   */
+  const editArchiveField = (key: string, value: string) => {
+    setArchEdits((prev) => ({ ...prev, [key]: value }));
+    // Editing a field after "revert" keeps the edit instead (the V1 console
+    // did the same, admin-archive-settings.js:561-567). The draft sends a
+    // reverted key as a revert only, so without this the typed value stayed
+    // on screen and was silently dropped by the save.
+    setArchReverts((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+    setSaveResult(null);
+  };
+
+  const toggleArchiveRevert = (key: string) => {
+    const reverting = !archReverts[key];
+    setArchReverts((prev) => ({ ...prev, [key]: reverting }));
+    setArchEdits((prev) => {
+      const next = { ...prev };
+      if (reverting) {
+        // The control shows what the revert leaves in effect: the
+        // environment's value. The write-only key is never returned, so its
+        // control is just emptied.
+        const field = (archiveSettings?.fields ?? []).find((f) => f.key === key);
+        next[key] = field && field.kind === 'secret' ? '' : (field?.env_value ?? '');
+      } else {
+        // Un-reverting goes back to the stored value.
+        delete next[key];
       }
-    }
-    for (const [k, rev] of Object.entries(archReverts)) {
-      if (rev) changed.add(k);
-    }
-    return Array.from(changed);
-  }, [archEdits, archReverts, archBaseline]);
+      return next;
+    });
+    setSaveResult(null);
+  };
+
+  /*
+   * The draft the form sends: the keys the operator CHANGED.
+   *
+   * The V1 console sent only those
+   * (cmd/api/static/js/admin-archive-settings.js, `draft()`), and the server
+   * applies them ON TOP of the configuration in effect. Sending every field
+   * is not the same thing: the server refuses a blank bool or int
+   * ("ARCHIVE_MIN_AGE_HOURS needs a value"), so a field nobody touched could
+   * fail the whole request.
+   */
+  const archiveDraft = useMemo(
+    () =>
+      archiveChangedDraft({
+        fields: archiveSettings?.fields ?? [],
+        valueOf: getArchVal,
+        revert: Object.keys(archReverts).filter((k) => archReverts[k]),
+        locked: (archiveSettings?.fields ?? [])
+          .filter((f) => f.location && archiveSettings?.location_locked)
+          .map((f) => f.key),
+      }),
+    // getArchVal closes over archEdits and archBaseline.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [archiveSettings, archEdits, archBaseline, archReverts],
+  );
+
+  const dirtyArchiveKeys = useMemo(() => {
+    /*
+     * The keys the operator CHANGED, from the draft the form sends.
+     *
+     * The draft and this count must agree: the save bar says "N fields
+     * modified" and the request carries the same N keys. A count computed
+     * separately could promise a change the request does not make.
+     */
+    const changed = new Set<string>([
+      ...Object.keys(archiveDraft.set),
+      ...archiveDraft.revert,
+    ]);
+    return Array.from(changed).sort();
+  }, [archiveDraft]);
 
   const currentArchiveTarget = (getArchVal('ARCHIVE_TARGET') || archiveSettings?.target || 's3') as
     | 's3'
     | 'local';
 
+  /*
+   * The per-stream rows.
+   *
+   * They come from `health.streams` — the array that carries the state, the
+   * verified-through, the backlog and the stored figures — joined with the
+   * tables' backlog views for the progress, the rate and the ETA.
+   */
+  const streamRows = useMemo(
+    () => archiveStreamRows(archiveStatus?.health, archiveStatus?.tables),
+    [archiveStatus?.health, archiveStatus?.tables],
+  );
+
+  /*
+   * Focus a setting the status card's issue points at.
+   *
+   * The issue's fix is "open the setting", so the form has to show the field
+   * the issue names — and the field has to be the one the operator's eyes
+   * land on.
+   */
+  useEffect(() => {
+    if (!focusArchField) return;
+    if (activeTab !== 'archive-config') return;
+    const el = document.getElementById(`arch-${focusArchField}`);
+    if (el instanceof HTMLElement) {
+      el.focus();
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    setFocusArchField(null);
+  }, [focusArchField, activeTab]);
+
   const handleTestArchiveConnection = async () => {
     setTestingArchive(true);
     setTestResult(null);
     try {
-      const set: Record<string, string> = {};
-      for (const f of archiveSettings?.fields || []) {
-        const val = getArchVal(f.key);
-        if (f.kind === 'secret' && !val) continue;
-        set[f.key] = val;
-      }
-      const res = await apiFetch<{
-        ok: boolean;
-        message?: string;
-        warnings?: string[];
-        checks?: Array<{ name: string; ok: boolean; detail?: string }>;
-      }>('/admin/api/archive/settings/test', {
+      /*
+       * The draft: the keys the operator CHANGED.
+       *
+       * The V1 console sent only those
+       * (cmd/api/static/js/admin-archive-settings.js, `draft()`), and the
+       * server applies them ON TOP of the configuration in effect. Sending
+       * every field is not the same thing: the server refuses a blank bool
+       * or int ("ARCHIVE_MIN_AGE_HOURS needs a value"), so a field nobody
+       * touched could fail the whole request.
+       */
+      const { set, revert } = archiveDraft;
+      // The retention the test was run with, for the checklist's Object Lock
+      // line: a reverted field falls back to the environment's value.
+      const lockField = (archiveSettings?.fields || []).find(
+        (f) => f.key === 'ARCHIVE_OBJECT_LOCK_DAYS',
+      );
+      const lockDays = Number(
+        (revert.includes('ARCHIVE_OBJECT_LOCK_DAYS')
+          ? lockField?.env_value
+          : set.ARCHIVE_OBJECT_LOCK_DAYS ?? lockField?.value) || 0,
+      );
+      const res = await apiFetch<ArchiveTestResult>('/admin/api/archive/settings/test', {
         method: 'POST',
         // The handler binds `set`, not `values`. With the wrong key the test
         // silently preflighted the SAVED config instead of the typed one.
-        body: { set, revert: Object.keys(archReverts).filter((k) => archReverts[k]) },
+        body: { set, revert },
       });
       setTestResult(res);
-      if (res.ok) {
+      setTestLockDays(lockDays);
+      // The staging directory is part of the test: a failed one is a failed
+      // test, whatever the target answered.
+      if (res.ok && res.staging_ok !== false) {
         toast.success('Archive target preflight passed', res.message || 'All checks succeeded.');
       } else {
-        toast.warning('Archive target preflight reported issues', res.message || 'Check details below.');
+        toast.warning(
+          'Archive target preflight reported issues',
+          res.staging_ok === false
+            ? res.staging || 'The staging directory failed — see the checklist.'
+            : res.message || 'Check details below.',
+        );
       }
     } catch (err) {
       toast.error(
@@ -920,29 +929,41 @@ export function StorageWorkspace() {
 
   const triggerSaveArchiveSettings = () => {
     if (dirtyArchiveKeys.length === 0) return;
+    const { set, revert } = archiveDraft;
+    const keys = archiveChangedKeys(set, revert);
+    // The consequences of switching a stream off are shown BEFORE the save,
+    // not after: switching one off deletes its raw rows without waiting for
+    // the archive.
+    const warnings = archiveStreamWarnings(archiveSettings, set, revert);
+    const description = [
+      `Save ${keys.length} archive setting${keys.length === 1 ? '' : 's'} (${keys.join(', ')})?`,
+      warnings.join(' '),
+      'The poller applies the change within a minute, without a restart.',
+      'Saving requires admin password verification.',
+    ]
+      .filter(Boolean)
+      .join(' ');
     setStepUpContext({
       title: 'Confirm Archive Configuration Change',
-      description: `Saving ${dirtyArchiveKeys.length} archive ${
-        dirtyArchiveKeys.length === 1 ? 'setting' : 'settings'
-      } requires admin password verification.`,
+      description,
       confirmLabel: 'Verify & Save Archive Config',
       action: async (creds) => {
-        const set: Record<string, string> = {};
-        for (const k of dirtyArchiveKeys) {
-          if (!archReverts[k]) {
-            set[k] = getArchVal(k);
-          }
-        }
-        await apiFetch('/admin/api/archive/settings', {
+        // `set` carries the typed secret. The closure holds it until the
+        // step-up context is dropped, which happens when the dialog closes.
+        const res = await apiFetch<ArchiveSaveResult>('/admin/api/archive/settings', {
           method: 'POST',
           body: {
             set,
-            revert: Object.keys(archReverts).filter((k) => archReverts[k]),
+            revert,
             password: creds.password,
             totp_code: creds.totp_code,
           },
         });
-        toast.success('Archive configuration saved');
+        setSaveResult(res ?? null);
+        toast.success(
+          'Archive configuration saved',
+          res?.message || 'The poller applies it within a minute.',
+        );
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['archive-settings'] }),
           queryClient.invalidateQueries({ queryKey: ['archive-status'] }),
@@ -954,21 +975,54 @@ export function StorageWorkspace() {
     setStepUpOpen(true);
   };
 
-  const browseFolders = async (key: string, dirPath = '') => {
+  /*
+   * The issues' fix buttons.
+   *
+   * The status card's issues point at the control that fixes them: Test
+   * connection (the form's own test), a setting (the form's field), a
+   * released gate (re-engage it) and the sections below.
+   */
+  const openArchiveSetting = (key: string) => {
+    setTab('archive-config');
+    setFocusArchField(key || null);
+  };
+
+  const jumpToArchiveSection = (target: ArchiveIssueJump) => {
+    const id =
+      target === 'months'
+        ? 'arch-sec-months'
+        : target === 'parked'
+          ? // The gate panel's list, not the details' one: the issue's fix is
+            // "Review and reset", and Reset is there.
+            'arch-sec-reset'
+          : 'arch-sec-problems';
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const reengageArchiveGate = async (stream: string) => {
+    if (!stream) return;
     try {
-      const q = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
-      const res = await apiFetch<{ path: string; folders: string[] }>(
-        `/admin/api/archive/settings/folders${q}`,
-      );
-      setFolderPickerKey(key);
-      setFolderPickerPath(res.path || '/');
-      setFolderList(res.folders || []);
+      await apiFetch('/admin/api/archive/override', {
+        method: 'POST',
+        body: { stream, hours: 0, reason: 're-engaged from the archive status' },
+      });
+      toast.success(`Re-engaged the ${stream} retention gate`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['archive-gate'] }),
+        queryClient.invalidateQueries({ queryKey: ['archive-status'] }),
+      ]);
     } catch (err) {
       toast.error(
-        'Cannot browse server folders',
-        err instanceof ApiError ? err.message : 'Folder listing failed',
+        'Could not re-engage the gate',
+        err instanceof ApiError ? err.message : undefined,
       );
     }
+  };
+
+  const browseFolders = (key: string) => {
+    setFolderPickerKey(key);
   };
 
   // Filtered retention rows
@@ -1413,11 +1467,37 @@ export function StorageWorkspace() {
        * =================================================================== */}
       {activeTab === 'archive-status' && (
         <div className="space-y-6">
-          <ArchiveGatePanel me={me} />
+          <ArchiveGatePanel
+            me={me}
+            onReengage={reengageArchiveGate}
+            // Unknown until the status is read: a failed request must not
+            // read as "no parked chunks".
+            parked={archiveStatus ? (archiveStatus.needs_attention ?? []) : undefined}
+          />
           {/* Health Verdict Banner */}
           <section className="rounded-lg border border-border bg-bg-card p-5">
             {loadingArchStatus ? (
               <div className="text-xs text-text-faint">Loading archive health status...</div>
+            ) : archStatusError ? (
+              <div role="alert" className="space-y-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-sig-crit-text">
+                  <XCircle className="h-4 w-4" aria-hidden="true" />
+                  The archive status could not be read
+                </div>
+                <p className="text-[11px] text-text-dim">
+                  {archStatusErrorDetail instanceof Error
+                    ? archStatusErrorDetail.message
+                    : 'The request failed.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => refetchArchiveStatus()}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1 text-[11px] text-text-dim hover:text-text"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  Retry
+                </button>
+              </div>
             ) : (
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div className="flex items-start gap-3.5">
@@ -1469,13 +1549,19 @@ export function StorageWorkspace() {
                       <div>
                         <span className="text-text-mute">Last Success: </span>
                         <span className="font-mono text-text">
-                          {formatRelativeTime(archiveStatus?.health?.last_success_at)}
+                          <LiveRelativeTime iso={archiveStatus?.health?.last_success_at} />
                         </span>
                       </div>
                       <div>
-                        <span className="text-text-mute">Backlog: </span>
+                        <span className="text-text-mute">Behind: </span>
                         <span className="font-mono text-text">
-                          {archiveStatus?.health?.backlog_chunks ?? 0} chunks
+                          {(archiveStatus?.health?.backlog_chunks ?? 0) > 0
+                            ? `${archiveStatus?.health?.backlog_chunks} chunks to catch up`
+                            : archiveStatus?.health?.verified_through
+                              ? `Up to date through ${archiveStatus.health.verified_through
+                                  .slice(0, 16)
+                                  .replace('T', ' ')} UTC`
+                              : 'nothing verified yet'}
                         </span>
                       </div>
                       <div>
@@ -1504,48 +1590,35 @@ export function StorageWorkspace() {
             )}
           </section>
 
-          {/* Per-Stream Status Table */}
-          {archiveStatus?.streams && archiveStatus.streams.length > 0 && (
+          {/* Action needed: the server's issues (health.issues). */}
+          {archiveStatus?.health && (
+            <ArchiveIssueList
+              issues={archiveStatus.health.issues ?? []}
+              healthy={archiveStatus.health.verdict === 'healthy'}
+              onTestConnection={() => {
+                setTab('archive-config');
+                void handleTestArchiveConnection();
+              }}
+              onOpenSetting={openArchiveSetting}
+              onReengage={reengageArchiveGate}
+              onJump={jumpToArchiveSection}
+            />
+          )}
+
+          {/* Per-Stream Status Table — the health streams, not the top-level ones. */}
+          {streamRows.length > 0 && (
             <section className="rounded-lg border border-border bg-bg-card overflow-hidden">
               <div className="border-b border-border bg-bg-panel/50 px-4 py-3">
                 <h3 className="font-display text-sm font-bold text-text">
                   Archived Telemetry Streams
                 </h3>
               </div>
-              <ResponsiveDataView
-                data={archiveStatus.streams}
-                columns={archivedStreamColumns}
-                getRowId={(row) => row.stream}
-                renderMobileCard={(st) => (
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold capitalize text-text">{st.stream}</div>
-                    <div
-                      className={cn(
-                        'inline-flex rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase',
-                        st.state === 'ok' && 'bg-sig-ok/15 text-sig-ok-text',
-                        (st.state === 'error' || st.state === 'stalled') &&
-                          'bg-sig-crit/15 text-sig-crit-text',
-                        st.state !== 'ok' &&
-                          st.state !== 'error' &&
-                          st.state !== 'stalled' &&
-                          'bg-bg-panel text-text-dim',
-                      )}
-                    >
-                      {st.state}
-                    </div>
-                    <div className="font-mono text-[11px] text-text-dim">
-                      {st.verified_through
-                        ? st.verified_through.slice(0, 16).replace('T', ' ') + ' UTC'
-                        : '—'}
-                    </div>
-                    <div className="font-mono text-[11px] text-text">
-                      {st.backlog_chunks ?? 0} chunks · {formatBytes(st.stored_bytes)}
-                    </div>
-                  </div>
-                )}
-              />
+              <ArchiveStreamTable rows={streamRows} />
             </section>
           )}
+
+          {/* The details: current activity, retries, months, the stage failures. */}
+          {archiveStatus && <ArchiveDetails status={archiveStatus} />}
 
           {/* Staging Restores Card */}
           <section className="rounded-lg border border-border bg-bg-card overflow-hidden">
@@ -1633,46 +1706,134 @@ export function StorageWorkspace() {
             </div>
           </div>
 
-          {testResult && (
+          {/*
+            The form-level notices.
+
+            The operator must be told that the configuration IN EFFECT is
+            refused, where the directories have to live, and that the staging
+            directory in effect sits outside the allowed root.
+          */}
+          {archiveSettings?.problem ? (
+            <p
+              role="alert"
+              className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-[11px] text-sig-crit-text"
+            >
+              The configuration in effect is refused: {archiveSettings.problem}
+            </p>
+          ) : null}
+          {archiveSettings?.allowed_root_problem ? (
+            <p
+              role="alert"
+              className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-[11px] text-sig-crit-text"
+            >
+              ARCHIVE_ALLOWED_ROOT cannot be used: {archiveSettings.allowed_root_problem}
+            </p>
+          ) : null}
+          <p className="rounded-lg border border-border bg-bg-card px-3 py-2 text-[11px] text-text-faint">
+            Allowed root:{' '}
+            <code className="font-mono text-text-dim">
+              {archiveSettings?.allowed_root || '—'}
+            </code>{' '}
+            (<code className="font-mono">ARCHIVE_ALLOWED_ROOT</code>, set in the environment; it
+            must be a bind mount of the host&rsquo;s archive volume). Database volume:{' '}
+            <code className="font-mono text-text-dim">
+              {archiveSettings?.database_dir || '—'}
+            </code>
+            {archiveSettings?.staging_outside_root ? (
+              <span className="mt-1 block text-sig-warn-text">
+                The staging directory in effect is outside the allowed root: it keeps working, but
+                a new one chosen here must be under it.
+              </span>
+            ) : null}
+            {archiveSettings?.location_locked ? (
+              <span className="mt-1 block">
+                The archive holds chunks, so the target, its directory or endpoint, the bucket and
+                the prefix are fixed here.
+              </span>
+            ) : null}
+          </p>
+
+          {/*
+            The save's result: the server's message and its warnings (a
+            stream switched off deletes its raw rows without waiting for the
+            archive).
+
+            It is DISMISSIBLE and it goes away when the operator edits the
+            form again: the result describes the configuration that was
+            saved, and once the form differs from it the banner is stale —
+            it would claim "saved" above a form that no longer matches what
+            was saved.
+          */}
+          {saveResult && (
             <div
               className={cn(
-                'rounded-lg border p-4 space-y-2',
-                testResult.ok
-                  ? 'border-sig-ok/40 bg-sig-ok/10'
-                  : 'border-sig-warn/40 bg-sig-warn/10',
+                'rounded-lg border p-4 space-y-1.5',
+                (saveResult.warnings ?? []).length > 0
+                  ? 'border-sig-warn/40 bg-sig-warn/10'
+                  : 'border-sig-ok/40 bg-sig-ok/10',
               )}
+              role="status"
             >
-              <div className="flex items-center gap-2 text-xs font-bold text-text">
-                <ShieldCheck
-                  className={cn('h-4 w-4', testResult.ok ? 'text-sig-ok-text' : 'text-sig-warn-text')}
-                />
-                <span>{testResult.message || 'Preflight Check Results'}</span>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-text">
+                  <ShieldCheck
+                    className={cn(
+                      'h-4 w-4 shrink-0',
+                      (saveResult.warnings ?? []).length > 0
+                        ? 'text-sig-warn-text'
+                        : 'text-sig-ok-text',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>{saveResult.message || 'Saved.'}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSaveResult(null)}
+                  aria-label="Dismiss the save result"
+                  className="shrink-0 rounded p-1 text-text-faint hover:text-text"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
-              {testResult.warnings && testResult.warnings.length > 0 && (
-                <ul className="space-y-1 text-xs text-sig-warn-text pl-6 list-disc">
-                  {testResult.warnings.map((w, idx) => (
-                    <li key={idx}>{w}</li>
-                  ))}
-                </ul>
-              )}
-              {testResult.checks && testResult.checks.length > 0 && (
-                <ul className="space-y-1 text-xs text-text-dim pl-6 list-disc">
-                  {testResult.checks.map((c, idx) => (
-                    <li key={idx}>
-                      <strong className={c.ok ? 'text-sig-ok-text' : 'text-sig-crit-text'}>
-                        {c.ok ? 'PASS' : 'FAIL'}
-                      </strong>{' '}
-                      — {c.name}: {c.detail}
-                    </li>
-                  ))}
-                </ul>
-              )}
+              {(saveResult.warnings ?? []).map((w, idx) => (
+                <p key={idx} className="text-[11px] text-sig-warn-text">
+                  {w}
+                </p>
+              ))}
             </div>
+          )}
+
+          {testResult && (
+            <ArchiveTestResultView
+              result={testResult}
+              objectLockDays={testLockDays}
+            />
           )}
 
           {loadingArchSettings ? (
             <div className="p-6 text-center text-xs text-text-faint">
               Loading archive configuration...
+            </div>
+          ) : archSettingsError ? (
+            <div role="alert" className="space-y-2 rounded-lg border border-sig-crit/40 bg-sig-crit/5 p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-sig-crit-text">
+                <XCircle className="h-4 w-4" aria-hidden="true" />
+                The archive settings could not be read
+              </div>
+              <p className="text-[11px] text-text-dim">
+                {archSettingsErrorDetail instanceof Error
+                  ? archSettingsErrorDetail.message
+                  : 'The request failed.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => refetchArchSettings()}
+                className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1 text-[11px] text-text-dim hover:text-text"
+              >
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                Retry
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -1729,12 +1890,7 @@ export function StorageWorkspace() {
                                 {f.source === 'ui' && (
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      setArchReverts((prev) => ({
-                                        ...prev,
-                                        [f.key]: !prev[f.key],
-                                      }))
-                                    }
+                                    onClick={() => toggleArchiveRevert(f.key)}
                                     className={cn(
                                       'rounded px-1.5 py-0.2 font-mono text-[10px]',
                                       archReverts[f.key]
@@ -1756,10 +1912,7 @@ export function StorageWorkspace() {
                                   disabled={locked}
                                   checked={val === 'true'}
                                   onChange={(e) =>
-                                    setArchEdits((prev) => ({
-                                      ...prev,
-                                      [f.key]: String(e.target.checked),
-                                    }))
+                                    editArchiveField(f.key, String(e.target.checked))
                                   }
                                   className="rounded border-border bg-bg-panel"
                                 />
@@ -1770,10 +1923,7 @@ export function StorageWorkspace() {
                                 id={`arch-${f.key}`}
                                 disabled={locked}
                                 value={val || 's3'}
-                                onChange={(e) =>
-                                  setArchEdits((prev) => ({ ...prev, [f.key]: e.target.value }))
-                                }
-                                
+                                onChange={(e) => editArchiveField(f.key, e.target.value)}
                               >
                                 <option value="s3">s3 — S3-Compatible Object Storage</option>
                                 <option value="local">
@@ -1784,10 +1934,7 @@ export function StorageWorkspace() {
                               <Select  className="px-2.5 py-1.5"
                                 id={`arch-${f.key}`}
                                 value={val.toUpperCase()}
-                                onChange={(e) =>
-                                  setArchEdits((prev) => ({ ...prev, [f.key]: e.target.value }))
-                                }
-                                
+                                onChange={(e) => editArchiveField(f.key, e.target.value)}
                               >
                                 <option value="">(none)</option>
                                 <option value="GOVERNANCE">GOVERNANCE (Recommended)</option>
@@ -1806,9 +1953,7 @@ export function StorageWorkspace() {
                                   }
                                   disabled={locked}
                                   value={val}
-                                  onChange={(e) =>
-                                    setArchEdits((prev) => ({ ...prev, [f.key]: e.target.value }))
-                                  }
+                                  onChange={(e) => editArchiveField(f.key, e.target.value)}
                                   placeholder={
                                     f.kind === 'secret'
                                       ? f.set
@@ -1821,7 +1966,7 @@ export function StorageWorkspace() {
                                 {canBrowse && (
                                   <button
                                     type="button"
-                                    onClick={() => browseFolders(f.key, val)}
+                                    onClick={() => browseFolders(f.key)}
                                     className="inline-flex items-center gap-1 rounded-md border border-border bg-bg-panel px-2.5 py-1.5 text-xs text-text-dim hover:text-text"
                                   >
                                     <FolderOpen className="h-3.5 w-3.5 text-accent" />
@@ -1832,50 +1977,16 @@ export function StorageWorkspace() {
                             )}
 
                             {folderPickerKey === f.key && (
-                              <div className="mt-2 rounded-md border border-border bg-bg-panel p-2.5 space-y-2">
-                                <div className="flex items-center justify-between text-xs">
-                                  <code className="font-mono text-accent">{folderPickerPath}</code>
-                                  <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setArchEdits((prev) => ({
-                                          ...prev,
-                                          [f.key]: folderPickerPath,
-                                        }));
-                                        setFolderPickerKey(null);
-                                      }}
-                                      className="rounded bg-accent px-2 py-0.5 text-[11px] font-semibold text-on-accent"
-                                    >
-                                      Use This Folder
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setFolderPickerKey(null)}
-                                      className="text-text-faint hover:text-text text-[11px]"
-                                    >
-                                      Close
-                                    </button>
-                                  </div>
-                                </div>
-                                <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-                                  {folderList.map((sub) => (
-                                    <button
-                                      key={sub}
-                                      type="button"
-                                      onClick={() =>
-                                        browseFolders(
-                                          f.key,
-                                          `${folderPickerPath.replace(/\/$/, '')}/${sub}`,
-                                        )
-                                      }
-                                      className="rounded border border-border bg-bg-card px-2 py-1 font-mono text-[11px] text-text hover:border-accent"
-                                    >
-                                      📁 {sub}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
+                              <FolderPicker
+                                fieldKey={f.key}
+                                initialPath={val}
+                                allowedRoot={archiveSettings?.allowed_root ?? ''}
+                                onChoose={(path) => {
+                                  editArchiveField(f.key, path);
+                                  setFolderPickerKey(null);
+                                }}
+                                onClose={() => setFolderPickerKey(null)}
+                              />
                             )}
 
                             {meta.hint && (
@@ -1908,7 +2019,18 @@ export function StorageWorkspace() {
       {stepUpContext && (
         <StepUpAuthDialog
           open={stepUpOpen}
-          onOpenChange={setStepUpOpen}
+          onOpenChange={(next) => {
+            setStepUpOpen(next);
+            /*
+             * The step-up context holds the action, and the archive save's
+             * action holds the TYPED SECRET: `set` carries it in its
+             * closure. The context is dropped as soon as the dialog
+             * closes — after the save and after a cancel alike — so the
+             * secret does not sit in the component state once the
+             * confirmation is over.
+             */
+            if (!next) setStepUpContext(null);
+          }}
           title={stepUpContext.title}
           description={stepUpContext.description}
           confirmLabel={stepUpContext.confirmLabel}
@@ -1921,7 +2043,27 @@ export function StorageWorkspace() {
   );
 }
 
-function ArchiveGatePanel({ me }: { me?: MeResponse }) {
+function ArchiveGatePanel({
+  me,
+  onReengage,
+  parked,
+}: {
+  me?: MeResponse;
+  /** Re-engage a released gate (the status card's issues use it too). */
+  onReengage?: (stream: string) => void;
+  /**
+   * The parked chunks (the archive status's `needs_attention`).
+   *
+   * The ONE list of parked chunks: the V1 console showed them once, in the
+   * status card, with the mismatch count, the "holds deletes" badge, the
+   * error and the Reset button (admin-archive-status.js:349-353). The V2
+   * console listed them TWICE — here (with the Reset) and in the details
+   * (with the mismatch count) — so a chunk parked on a table with a mismatch
+   * appeared in two places and the operator could not tell which list was
+   * the real one.
+   */
+  parked: ArchiveParkedChunk[] | undefined;
+}) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const { data, refetch, isLoading } = useQuery({
@@ -1933,7 +2075,7 @@ function ArchiveGatePanel({ me }: { me?: MeResponse }) {
   const [release, setRelease] = useState<{ stream: string; hours: string; reason: string } | null>(
     null,
   );
-  const [reset, setReset] = useState<{ chunk: ArchiveChunkAttention; reason: string } | null>(null);
+  const [reset, setReset] = useState<{ chunk: ArchiveParkedChunk; reason: string } | null>(null);
 
   /*
    * The parked chunks.
@@ -1941,29 +2083,30 @@ function ArchiveGatePanel({ me }: { me?: MeResponse }) {
    * The columns close over the reset dialog, so they live inside the
    * component.
    */
-  const parkedChunkColumns: ColumnDef<any, any>[] = useMemo(
+  const parkedChunkColumns: ColumnDef<ArchiveParkedChunk, any>[] = useMemo(
     () => [
       {
         accessorKey: 'id',
         header: 'Chunk',
-        cell: ({ row }) => <span className="font-mono">#{row.original.id}</span>,
+        cell: ({ row }) => (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-[11px] text-text">
+              #{row.original.id} · {row.original.table} seq {row.original.seq}
+            </span>
+            {row.original.holds_gate ? (
+              <span className="rounded bg-sig-warn/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-sig-warn-text">
+                holds deletes
+              </span>
+            ) : null}
+          </div>
+        ),
       },
       {
-        accessorKey: 'table_name',
-        header: 'Stream',
-        cell: ({ row }) => <span className="font-mono text-text-dim">{row.original.table_name}</span>,
-      },
-      {
-        id: 'period',
+        accessorKey: 'period_start',
         header: 'Period',
         cell: ({ row }) => (
-          <span className="font-mono text-text-dim">
-            {row.original.period_start
-              ? new Date(row.original.period_start).toLocaleString()
-              : '—'}
-            {row.original.period_end
-              ? ` → ${new Date(row.original.period_end).toLocaleString()}`
-              : ''}
+          <span className="font-mono text-[11px] text-text-dim">
+            {formatUtc(row.original.period_start)}
           </span>
         ),
       },
@@ -1975,13 +2118,26 @@ function ArchiveGatePanel({ me }: { me?: MeResponse }) {
         ),
       },
       {
+        accessorKey: 'mismatches',
+        header: 'Mismatches',
+        cell: ({ row }) => (
+          <span className="font-mono text-[11px] text-text">
+            {row.original.mismatches ?? 0}
+          </span>
+        ),
+      },
+      {
         accessorKey: 'error',
         header: 'Error',
         cell: ({ row }) => (
-          <span
-            className="block max-w-[22rem] truncate text-[10px] text-sig-warn-text"
-            title={row.original.error}
-          >
+          /*
+           * The error IN FULL.
+           *
+           * It was truncated with the full text only in a `title`: the reason
+           * a chunk failed is the one thing the operator has to read, and a
+           * hover-only tooltip hides it on a touch screen.
+           */
+          <span className="block max-w-[22rem] whitespace-pre-wrap break-words text-[10px] text-sig-warn-text">
             {row.original.error || '—'}
           </span>
         ),
@@ -2015,6 +2171,10 @@ function ArchiveGatePanel({ me }: { me?: MeResponse }) {
   };
 
   const reengage = async (stream: string) => {
+    if (onReengage) {
+      await onReengage(stream);
+      return;
+    }
     try {
       await apiFetch('/admin/api/archive/override', {
         method: 'POST',
@@ -2078,7 +2238,6 @@ function ArchiveGatePanel({ me }: { me?: MeResponse }) {
   };
 
   const streams = data?.streams ?? [];
-  const parked = data?.needs_attention ?? [];
   const maxHours = data?.max_hours ?? 24;
 
   return (
@@ -2121,9 +2280,7 @@ function ArchiveGatePanel({ me }: { me?: MeResponse }) {
                   {stream.override_active ? (
                     <span className="text-sig-warn-text">
                       released until{' '}
-                      {stream.override_until
-                        ? new Date(stream.override_until).toLocaleString()
-                        : 'unknown'}
+                      {stream.override_until ? formatDateTime(stream.override_until) : 'unknown'}
                     </span>
                   ) : (
                     <span className="text-text-dim">
@@ -2157,15 +2314,22 @@ function ArchiveGatePanel({ me }: { me?: MeResponse }) {
         )}
       </section>
 
-      <section className="rounded-lg border border-border bg-bg-card p-4">
+      <section
+        id="arch-sec-reset"
+        className="scroll-mt-20 rounded-lg border border-border bg-bg-card p-4"
+      >
         <h2 className="text-sm font-semibold text-text">
-          Chunks needing attention ({parked.length})
+          Chunks needing attention{parked ? ` (${parked.length})` : ''}
         </h2>
         <p className="text-[11px] text-text-faint">
           Parked chunks hold their raw rows in the database. Reset one only after fixing the cause
           in the chunk's error.
         </p>
-        {parked.length === 0 ? (
+        {!parked ? (
+          <p className="mt-2 text-[11px] text-text-faint">
+            Not known: the archive status has not been read.
+          </p>
+        ) : parked.length === 0 ? (
           <p className="mt-2 text-[11px] text-text-faint">No parked chunks.</p>
         ) : (
           <div className="mt-2">
@@ -2176,21 +2340,26 @@ function ArchiveGatePanel({ me }: { me?: MeResponse }) {
               renderMobileCard={(chunk) => (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] text-text">#{chunk.id}</span>
-                    <span className="font-mono text-[11px] text-text-dim">{chunk.table_name}</span>
+                    <span className="font-mono text-[11px] text-text">
+                      #{chunk.id} · {chunk.table} seq {chunk.seq}
+                    </span>
+                    {chunk.holds_gate ? (
+                      <span className="rounded bg-sig-warn/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-sig-warn-text">
+                        holds deletes
+                      </span>
+                    ) : null}
                   </div>
                   <div className="font-mono text-[10px] text-text-dim">
-                    {chunk.period_start ? new Date(chunk.period_start).toLocaleString() : '—'}
-                    {chunk.period_end ? ` → ${new Date(chunk.period_end).toLocaleString()}` : ''}
+                    {/* The count in its own element, so it can be read on its
+                        own (the desktop table's cell holds it alone too). */}
+                    <span>{chunk.mismatches ?? 0}</span> mismatches ·{' '}
+                    {formatUtc(chunk.period_start)}
                   </div>
-                  <div className="font-mono text-[10px] text-sig-warn-text">{chunk.error || '—'}</div>
-                  <button
-                    type="button"
-                    onClick={() => setReset({ chunk, reason: '' })}
-                    className="rounded border border-border bg-bg-panel px-2.5 py-1 text-[10px] font-semibold uppercase text-text hover:bg-bg-hover"
-                  >
-                    Reset…
-                  </button>
+                  <div className="whitespace-pre-wrap break-words font-mono text-[10px] text-sig-warn-text">
+                    {chunk.error || '—'}
+                  </div>
+                  {/* No Reset here: the data view carries the actions column
+                      into the card, and a second button would duplicate it. */}
                 </div>
               )}
             />

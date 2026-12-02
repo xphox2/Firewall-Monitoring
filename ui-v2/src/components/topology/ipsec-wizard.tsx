@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Check, Loader2, TriangleAlert, X } from 'lucide-react';
-import { apiFetch } from '@/lib/api';
+import { ApiError, apiFetch } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { useToast } from '@/components/ui/toast';
@@ -9,6 +9,7 @@ import {
   PSK_MASK,
   buildIntent,
   changeCustomCrypto,
+  duplicateTunnelPartners,
   findingScope,
   isAeadCipher,
   identityError,
@@ -22,6 +23,7 @@ import {
   type Finding,
   type IntentForm,
   type IpsecHints,
+  type IpsecTunnelEndpoints,
   type PreviewResponse,
   type PreviewResponseWire,
   type ProfileName,
@@ -41,6 +43,12 @@ export interface IpsecWizardProps {
   tunnelId?: number | null;
   /** The devices to pick the two ends from. */
   devices: WizardDevice[];
+  /**
+   * The tunnels that already exist, so a second tunnel between the same two
+   * devices can be flagged as a possible duplicate. It is a WARNING, never a
+   * block: a second tunnel between the same pair is legitimate.
+   */
+  existingTunnels?: IpsecTunnelEndpoints[];
   onSaved?: () => void;
 }
 
@@ -77,6 +85,7 @@ export function IpsecWizard({
   onOpenChange,
   tunnelId,
   devices,
+  existingTunnels,
   onSaved,
 }: IpsecWizardProps) {
   const { toast } = useToast();
@@ -192,6 +201,67 @@ export function IpsecWizard({
       cancelled = true;
     };
   }, [open, tunnelId]);
+
+  // --- the vendors the server can actually provision ---------------------------
+  //
+  // The capabilities endpoint is the authority: a vendor with no provisioning
+  // driver answers 400 ("Unknown or unsupported vendor"), so the console asks
+  // it once per vendor the fleet has and drops the ones it refuses. The answer
+  // is cached per vendor set, so reopening the wizard does not ask again. A
+  // vendor whose probe fails for any OTHER reason (the network, a 5xx) is NOT
+  // dropped - the endpoint did not answer, so it did not say no.
+  const fleetVendors = useMemo(() => {
+    const seen = new Set<string>();
+    for (const device of devices) {
+      const vendor = (device.vendor ?? '').trim();
+      if (vendor) seen.add(vendor);
+    }
+    return Array.from(seen).sort();
+  }, [devices]);
+
+  const { data: unsupportedVendors } = useQuery({
+    queryKey: ['ipsec-unsupported-vendors', fleetVendors.join(',')],
+    queryFn: async () => {
+      const refused = await Promise.all(
+        fleetVendors.map(async (vendor) => {
+          try {
+            await apiFetch(
+              `/admin/api/ipsec/capabilities?a=${encodeURIComponent(vendor)}&b=${encodeURIComponent(vendor)}`,
+            );
+            return false;
+          } catch (err) {
+            return err instanceof ApiError && err.status === 400;
+          }
+        }),
+      );
+      return fleetVendors.filter((_, i) => refused[i]);
+    },
+    enabled: open && fleetVendors.length > 0,
+    staleTime: 5 * 60_000,
+  });
+
+  // Only ACTIVE devices of a supported vendor can be picked. A retired device
+  // is not a valid endpoint, and a vendor with no driver can never be
+  // provisioned. A device with NO vendor has no driver either (the legacy
+  // console reads it as "generic"), so it needs no probe to be left out.
+  const eligibleDevices = useMemo(() => {
+    const unsupported = new Set(unsupportedVendors ?? []);
+    return devices.filter((device) => {
+      const vendor = (device.vendor ?? '').trim();
+      return !device.retired_at && vendor !== '' && !unsupported.has(vendor);
+    });
+  }, [devices, unsupportedVendors]);
+
+  // A stored tunnel may bind a device that is now retired; it has to stay
+  // selectable so the edit form can show it.
+  const selectableDevices = useMemo(() => {
+    const out = [...eligibleDevices];
+    for (const end of form.ends) {
+      const device = devices.find((candidate) => candidate.id === end.deviceId);
+      if (device && !out.some((candidate) => candidate.id === device.id)) out.push(device);
+    }
+    return out;
+  }, [eligibleDevices, devices, form.ends]);
 
   // --- the devices' hints ------------------------------------------------------
   const loadHints = useCallback(async (deviceId: number) => {
@@ -407,6 +477,19 @@ export function IpsecWizard({
     form.ends[0].deviceId !== form.ends[1].deviceId &&
     !identityErrors.some(Boolean);
 
+  // The tunnels that already join the same two devices. A WARNING, never a
+  // block: a second tunnel between the same pair is legitimate.
+  const duplicatePartners = useMemo(
+    () =>
+      duplicateTunnelPartners(
+        existingTunnels,
+        form.ends[0].deviceId,
+        form.ends[1].deviceId,
+        tunnelId,
+      ),
+    [existingTunnels, form.ends[0].deviceId, form.ends[1].deviceId, tunnelId],
+  );
+
   const findingTone = (f: Finding) =>
     f.severity === 'block'
       ? 'border-sig-crit/40 bg-sig-crit/10 text-sig-crit-text'
@@ -494,12 +577,22 @@ export function IpsecWizard({
 
       {phase === 'design' && (
         <div className="space-y-4">
+          {duplicatePartners.length > 0 ? (
+            <p className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text">
+              These two already have {duplicatePartners.length} tunnel
+              {duplicatePartners.length === 1 ? '' : 's'}:{' '}
+              {duplicatePartners
+                .map((tunnel) => tunnel.name || `#${tunnel.id}`)
+                .join(', ')}
+              . A second one is allowed, but check this is not a duplicate.
+            </p>
+          ) : null}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <IpsecEndForm
               label="A"
               value={form.ends[0]}
               onChange={(next) => setEnd(0, next)}
-              devices={devices}
+              devices={selectableDevices}
               hints={hints[form.ends[0].deviceId]}
               idTypes={caps?.allowed?.id_types ?? []}
               otherDeviceId={form.ends[1].deviceId || null}
@@ -508,7 +601,7 @@ export function IpsecWizard({
               label="B"
               value={form.ends[1]}
               onChange={(next) => setEnd(1, next)}
-              devices={devices}
+              devices={selectableDevices}
               hints={hints[form.ends[1].deviceId]}
               idTypes={caps?.allowed?.id_types ?? []}
               otherDeviceId={form.ends[0].deviceId || null}

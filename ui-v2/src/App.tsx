@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router';
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router';
 import { useSyncExternalStore } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@/lib/theme';
@@ -20,6 +20,31 @@ import { SyslogWorkspace } from '@/pages/SyslogWorkspace';
 import { TrapsWorkspace } from '@/pages/TrapsWorkspace';
 import { AlertsWorkspace } from '@/pages/AlertsWorkspace';
 import { ThreatIntelWorkspace } from '@/pages/ThreatIntelWorkspace';
+
+/**
+ * The `/connections/<id>` alias.
+ *
+ * The classic console linked straight to one connection (`/admin/connections/
+ * <id>`), and the link is still in the wild: a bookmark, a chat message, a
+ * ticket. The alias used to drop the id on the floor and land on the
+ * connections TAB, so the operator had to hunt for the connection they were
+ * looking at.
+ *
+ * The topology page opens a connection from `?conn=<id>`
+ * (TopologyWorkspace.tsx:471), so the id is carried over instead of being
+ * discarded.
+ */
+function ConnectionsAlias() {
+  const params = useParams();
+  // The splat is the id (or empty for the bare `/connections` path).
+  const id = params['*'];
+  return (
+    <Navigate
+      to={id ? `/topology?tab=connections&conn=${encodeURIComponent(id)}` : '/topology?tab=connections'}
+      replace
+    />
+  );
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -81,7 +106,7 @@ export function App() {
                 <Route path="event-rules" element={<Navigate to="/configuration/alerting?tab=event-rules" replace />} />
                 <Route path="probes" element={<Navigate to="/collectors?tab=probes" replace />} />
                 <Route path="sites" element={<Navigate to="/collectors?tab=sites" replace />} />
-                <Route path="connections/*" element={<Navigate to="/topology?tab=connections" replace />} />
+                <Route path="connections/*" element={<ConnectionsAlias />} />
                 <Route path="ipsec" element={<Navigate to="/topology?tab=ipsec" replace />} />
                 <Route path="irc" element={<Navigate to="/configuration/integrations?tab=irc" replace />} />
                 <Route path="profile" element={<Navigate to="/configuration/system?tab=profile" replace />} />

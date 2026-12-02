@@ -1,6 +1,89 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.476] - 2026-12-02
+
+### Changed — V2 console: the gaps a full re-audit against the classic console found
+
+A unit-by-unit comparison of the classic console with V2 found that V2 was not
+at parity, although `docs/V2-PARITY.md` said it was. This release closes the
+gaps that cost an operator an ability, lost data or showed false information.
+The classic console is unchanged and still the default at `/admin`.
+
+**Behaviour changes to know about**
+
+- **Notification links** (email, Slack, Discord, Teams, webhook, incident
+  channels) now point at `/admin/v2/alerts?alert=<id>`. V2 opens that alert in
+  its drawer on any tab; an old `#alert/<id>` link opened under `/admin/v2/` is
+  rewritten to the new form.
+- **Acknowledging an alert never rewrites an acknowledged one.** The single,
+  bulk and by-filter acknowledge routes now only touch open alerts, and empty
+  notes no longer blank stored notes. The bulk responses' `acknowledged` count
+  is the number of alerts that actually changed, so it can be lower than
+  `requested`. Before, V2 offered checkboxes on acknowledged alerts and a bulk
+  acknowledge blanked their notes and reset their acknowledge time.
+- **Topology map, dial-up tunnels:** an unmatched tunnel is drawn only while it
+  is up and observed, as one "N connected" line per device (the classic
+  console's rule). An idle remote-access phase 1 is no longer a red "down" link
+  to a phantom peer and no longer counts as down. The map no longer shows each
+  remote address; the device page's tunnel table does.
+- **Device page, tunnel uptime:** a duration is shown only for OPNsense. Other
+  vendors' `tunnel_uptime` is not an age and is no longer displayed as one.
+
+**Fixed — V2 showed false or blank information**
+
+- Overview said "All monitored firewalls reachable" with 0 / 0 devices before
+  the first health snapshot and when the first load failed. It now shows
+  computing, error-with-Retry and stale states.
+- The display timezone was applied only after an admin opened System → Display.
+  It is now loaded for every role from `/admin/api/display-settings`.
+- Raw archive status: the "Action needed" list never rendered (V2 read
+  `findings`, the server sends `issues`); the per-stream table was blank with a
+  false "0 chunks" backlog; "Test connection" showed a pass when the staging
+  directory failed; the folder picker never listed subdirectories.
+- "Regenerate Key" on a collector rotated the key and discarded the new one.
+  The key now stays on screen until Done, after a confirmation.
+- The Connections list showed "Dev #N" instead of device names; editing a
+  `stale` link failed with "Invalid status value"; map traffic particles never
+  drew.
+- Reports "Send Now" always sent the daily report.
+- Saving a notification profile no longer writes a rule row for every alert
+  type (a row's existence opts the profile into info and notice traps).
+
+**Added to V2 — abilities the classic console had**
+
+- Alerts: incident detail with member alerts and an incident chip on alerts;
+  events analytics scoped to a device or site; traps beyond the first 100 rows.
+- Notification profiles: per-alert-type rules, escalation steps, simple
+  escalation, default flag, Slack / Discord / webhook URL overrides, Opsgenie.
+- Event rules: per-profile rules view, profile column and filter, hit counts,
+  per-source field hints; a rule with no conditions is refused and a suppress
+  rule asks for confirmation.
+- Devices: session count, uptime, session rates, IPv6 sessions, SSL-VPN, AV and
+  IPS versions; interface alias, speed, admin status, errors and detail; tunnel
+  subnets, byte counters and "last up"; sensor readings; the HA primary;
+  Probe / Site / CPU / Memory / Sessions columns in the inventory.
+- Device editor: Firewalla, UniFi and Meraki (and no vendors the server
+  rejects); SNMP v1 and the full SNMPv3 protocol lists; secret reveal with a
+  2FA code; reuse or restore of a retired device's name.
+- Topology: per-connection flow analysis, events and paired tunnel paths; all
+  ten traffic ranges; Reset on a tunnel at `error` / `rollback_failed`; map
+  type filters, Hide DOWN and fullscreen; an Endpoints column; a
+  duplicate-tunnel warning.
+- Collectors: edit a probe, including its TFTP server address; status tabs,
+  data totals, version, delete; role-gated actions; a confirmation before
+  decommissioning.
+- Profile: new-passkey notices with dismiss; confirm-new-password; 2FA recovery
+  codes cannot be dismissed before they are saved.
+- System: the flow-classification "networks in effect" list.
+
+**Not in this release:** the remaining lower-severity differences, the switch of
+`/admin` to V2 and the removal of the classic console.
+
+**Tests:** new unit tests for every new parser and rule, Go tests for the
+acknowledge routes (they fail on the old code), and end-to-end specs for the
+archive tabs and collector actions.
+
 ## [0.11.475] - 2026-12-01
 
 ### Fixed — a wizard-built IPsec tunnel dropped an hour after coming up and stayed down

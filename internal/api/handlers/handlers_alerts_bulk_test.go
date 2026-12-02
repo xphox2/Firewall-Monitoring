@@ -89,17 +89,17 @@ func TestBulkAcknowledgeAlerts_AllUnacked_AcksAll(t *testing.T) {
 }
 
 func TestBulkAcknowledgeAlerts_MixedUnackedAndAlreadyAcked(t *testing.T) {
-	// Pre-acked rows in the IN list should still succeed (no error). Their
-	// notes get rewritten — that's the documented behavior.
+	// Pre-acked rows in the IN list succeed (no error) but are SKIPPED: their
+	// notes and ack time stand. Only the open rows take the new notes.
 	h, db := setupTestHandler(t)
 	_, device := setupProbeAndDevice(t, db)
 	ids := seedAlerts(t, h, device.ID, 4)
 
-	// Pre-ack the first two.
-	now := time.Now()
+	// Pre-ack the first two, an hour ago.
+	earlier := time.Now().Add(-time.Hour).Truncate(time.Second)
 	db.Gorm().Model(&models.Alert{}).Where("id IN ?", ids[:2]).Updates(map[string]interface{}{
 		"acknowledged":    true,
-		"acknowledged_at": now,
+		"acknowledged_at": earlier,
 		"notes":           "earlier notes",
 	})
 
@@ -110,6 +110,19 @@ func TestBulkAcknowledgeAlerts_MixedUnackedAndAlreadyAcked(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d (body=%s), want 200", w.Code, w.Body.String())
 	}
+	var resp struct {
+		Data struct {
+			Acknowledged int64 `json:"acknowledged"`
+			Requested    int   `json:"requested"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Data.Acknowledged != 2 || resp.Data.Requested != 4 {
+		t.Errorf("acknowledged/requested = %d/%d, want 2/4 (only the open rows transition)",
+			resp.Data.Acknowledged, resp.Data.Requested)
+	}
 
 	var count int64
 	db.Gorm().Model(&models.Alert{}).Where("acknowledged = true").Count(&count)
@@ -117,12 +130,20 @@ func TestBulkAcknowledgeAlerts_MixedUnackedAndAlreadyAcked(t *testing.T) {
 		t.Errorf("expected 4 acked, got %d", count)
 	}
 
-	// All four should now have the new notes (caller signaled they want this).
-	var acked []models.Alert
-	db.Gorm().Where("acknowledged = true").Find(&acked)
-	for _, a := range acked {
-		if a.Notes != "second-pass notes" {
-			t.Errorf("alert %d notes = %q, want %q", a.ID, a.Notes, "second-pass notes")
+	for i, id := range ids {
+		var a models.Alert
+		if err := db.Gorm().First(&a, id).Error; err != nil {
+			t.Fatalf("load alert %d: %v", id, err)
+		}
+		if i < 2 {
+			if a.Notes != "earlier notes" {
+				t.Errorf("already-acked alert %d notes = %q, want them untouched", id, a.Notes)
+			}
+			if a.AcknowledgedAt == nil || !a.AcknowledgedAt.Equal(earlier) {
+				t.Errorf("already-acked alert %d acknowledged_at = %v, want the original %v", id, a.AcknowledgedAt, earlier)
+			}
+		} else if a.Notes != "second-pass notes" {
+			t.Errorf("open alert %d notes = %q, want %q", id, a.Notes, "second-pass notes")
 		}
 	}
 }

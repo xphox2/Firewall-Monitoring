@@ -110,6 +110,7 @@ export function IpsecEndForm({
           {devices.map((d) => (
             <option key={d.id} value={d.id} disabled={d.id === otherDeviceId}>
               {d.name}
+              {d.vendor ? ` (${d.vendor})` : ''}
               {d.retired_at ? ' (retired)' : ''}
             </option>
           ))}

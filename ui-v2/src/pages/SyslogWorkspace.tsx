@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ScrollText } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { cn, formatDateTime, formatRelativeTime } from '@/lib/utils';
 import { timeBucketSeries } from '@/lib/events';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { RefreshButton } from '@/components/ui/refresh-button';
@@ -376,7 +376,7 @@ export function SyslogWorkspace() {
             <DetailSection
               title="Message"
               fields={[
-                ['When', detail.timestamp ? new Date(detail.timestamp).toLocaleString() : '—'],
+                ['When', detail.timestamp ? formatDateTime(detail.timestamp) : '—'],
                 ['Hostname', detail.hostname],
                 ['Source IP', detail.source_ip],
                 ['Device', detail.device_id ? `#${detail.device_id}` : ''],

@@ -339,6 +339,94 @@ export function defaultIdentity(
 }
 
 /**
+ * Whether a character is a hexadecimal digit.
+ *
+ * Written out rather than tested with a regular expression: this file's
+ * regex-literal count is PINNED by the guardrail
+ * (test/guardrails/ts_comment_stripper_test.go reads it through the comment
+ * scanner), so a new literal here would break the pin.
+ */
+function isHexDigit(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 97 && code <= 102) || // a-f
+    (code >= 65 && code <= 70) // A-F
+  );
+}
+
+/** Whether a string is 1-3 decimal digits with no leading zero, at most 255. */
+function isIPv4Octet(part: string): boolean {
+  if (part.length < 1 || part.length > 3) return false;
+  if (part.length > 1 && part[0] === '0') return false;
+  for (const ch of part) {
+    const code = ch.charCodeAt(0);
+    if (code < 48 || code > 57) return false;
+  }
+  return Number(part) <= 255;
+}
+
+/**
+ * Whether a value is an IPv6 address.
+ *
+ * The legacy console accepted an IPv6 address for an `ip`-type IKE identity
+ * (admin-ipsec.js:761-762 - `isIPv4(val) || looksIPv6(val)`), and the server
+ * does too (internal/ipsec/validation.go validateIdentity, net.ParseIP). The
+ * V2 console accepted a dotted quad only, so a tunnel with an IPv6 identity
+ * could not be authored from it at all.
+ *
+ * An identity error blocks the wizard, so this must not refuse what the
+ * server takes. It follows net.ParseIP:
+ *   - eight groups of 1-4 hex digits, or fewer with ONE "::" (which must
+ *     stand for at least one group, so at most seven are written out);
+ *   - the last 32 bits may be a dotted quad ("::ffff:192.0.2.1");
+ *   - no zone identifier ("fe80::1%eth0"), no stray leading/trailing ":".
+ */
+export function looksLikeIPv6(value: string): boolean {
+  const text = String(value ?? '').trim();
+  if (!text.includes(':')) return false;
+  if (text.includes('%')) return false;
+  const halves = text.split('::');
+  if (halves.length > 2) return false;
+  const compressed = halves.length === 2;
+  let groups = 0;
+  for (const [h, half] of halves.entries()) {
+    if (half === '') continue;
+    const parts = half.split(':');
+    for (const [p, part] of parts.entries()) {
+      const last = h === halves.length - 1 && p === parts.length - 1;
+      if (last && part.includes('.')) {
+        const octets = part.split('.');
+        if (octets.length !== 4 || !octets.every(isIPv4Octet)) return false;
+        groups += 2;
+        continue;
+      }
+      if (part === '' || part.length > 4) return false;
+      for (const ch of part) {
+        if (!isHexDigit(ch)) return false;
+      }
+      groups += 1;
+    }
+  }
+  return compressed ? groups <= 7 : groups === 8;
+}
+
+/**
+ * Whether a value is an IPv4 address, the way Go's net.ParseIP reads one.
+ *
+ * The server validates an ip identity with `net.ParseIP`
+ * (internal/ipsec/validation.go, validateIdentity), and Go refuses two
+ * forms a naive dotted-quad test accepts: an octet above 255
+ * ("256.1.1.1") and a LEADING ZERO ("010.1.1.1" — Go has read it as an
+ * octal prefix since 1.17). A value the console accepted and the server
+ * refused cost the operator a round trip and a blocking finding.
+ */
+export function isIPv4Address(value: string): boolean {
+  const parts = value.split('.');
+  return parts.length === 4 && parts.every(isIPv4Octet);
+}
+
+/**
  * The client's own check of an identity, mirroring the server's.
  *
  * The server blocks an empty identity and normalises the type, so catching it
@@ -347,13 +435,56 @@ export function defaultIdentity(
 export function identityError(identity: LocalId): string | null {
   const value = String(identity?.value ?? '').trim();
   if (!value) return 'The local identity is required.';
-  if (identity.type === 'ip' && !/^\d+\.\d+\.\d+\.\d+$/.test(value)) {
-    return 'An ip identity must be a dotted-quad address.';
+  if (identity.type === 'ip') {
+    // A dotted quad is an IPv4 address only if every octet is one the
+    // server would accept; anything else with no colon is not an address.
+    const dottedQuad = /^\d+\.\d+\.\d+\.\d+$/.test(value);
+    const valid = dottedQuad ? isIPv4Address(value) : looksLikeIPv6(value);
+    if (!valid) return 'An ip identity must be a valid IPv4 or IPv6 address.';
   }
   if ((identity.type === 'fqdn' || identity.type === 'keyid') && /\s/.test(value)) {
     return 'A name identity cannot contain spaces.';
   }
   return null;
+}
+
+/** One tunnel intent's endpoints, as the list endpoint promotes them. */
+export interface IpsecTunnelEndpoints {
+  id: number;
+  name?: string;
+  a_device_id?: number;
+  b_device_id?: number;
+}
+
+/**
+ * The tunnels that ALREADY join the same two devices.
+ *
+ * A/B is an authoring choice: the same pair picked the other way round is
+ * the same pair, so the comparison is on the SORTED ids.
+ *
+ * A second tunnel between the same pair is allowed - the legacy console says
+ * so ("A second one is allowed, but check this is not a duplicate") - so this
+ * is a WARNING, never a block.
+ */
+export function duplicateTunnelPartners(
+  tunnels: IpsecTunnelEndpoints[] | undefined | null,
+  aDeviceId: number,
+  bDeviceId: number,
+  editingId?: number | null,
+): IpsecTunnelEndpoints[] {
+  if (!aDeviceId || !bDeviceId || aDeviceId === bDeviceId) return [];
+  const key = (x: number, y: number) =>
+    [x, y]
+      .sort((p, q) => p - q)
+      .join('|');
+  const wanted = key(aDeviceId, bDeviceId);
+  return (tunnels ?? []).filter((tunnel) => {
+    if (editingId && tunnel.id === editingId) return false;
+    const a = tunnel.a_device_id ?? 0;
+    const b = tunnel.b_device_id ?? 0;
+    if (!a || !b) return false;
+    return key(a, b) === wanted;
+  });
 }
 
 /**

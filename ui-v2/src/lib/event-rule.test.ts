@@ -6,6 +6,7 @@ import {
   buildRulePayload,
   draftError,
   draftFromRule,
+  emptyMatchError,
   parseMatch,
   type Draft,
   type EventRuleRecord,
@@ -203,5 +204,44 @@ describe('draftFromRule', () => {
 
   it('falls back to the default profile for an unset profile_id', () => {
     expect(draftFromRule({ ...rule, profile_id: 0 }, '5').profileId).toBe('5');
+  });
+});
+
+describe('emptyMatchError', () => {
+  const refusal = /no conditions matches everything/;
+
+  it('refuses a rule with only blank condition rows', () => {
+    expect(emptyMatchError(draft())).toMatch(refusal);
+    expect(
+      emptyMatchError(draft({ rows: [{ field: '  ', op: 'contains', value: 'deny' }] })),
+    ).toMatch(refusal);
+    expect(emptyMatchError(draft({ rows: [] }))).toMatch(refusal);
+  });
+
+  it('refuses a rule that only sets a group-by field', () => {
+    expect(emptyMatchError(draft({ groupBy: 'srcip' }))).toMatch(refusal);
+  });
+
+  it('accepts one filled condition, including exists', () => {
+    expect(
+      emptyMatchError(draft({ rows: [{ field: 'action', op: 'contains', value: 'deny' }] })),
+    ).toBeNull();
+    expect(emptyMatchError(draft({ rows: [{ field: 'user', op: 'exists', value: '' }] }))).toBeNull();
+  });
+
+  it('refuses an empty AND group in advanced mode, which also matches everything', () => {
+    expect(
+      emptyMatchError(draft({ advanced: true, rawMatch: '{"op":"and","conditions":[]}' })),
+    ).toMatch(refusal);
+    expect(
+      emptyMatchError(
+        draft({ advanced: true, rawMatch: '{"op":"eq","field":"action","value":"deny"}' }),
+      ),
+    ).toBeNull();
+  });
+
+  it('leaves the empty advanced expression to draftError', () => {
+    const blank = draft({ advanced: true, rawMatch: '   ' });
+    expect(draftError(blank)).toMatch(/needs a match expression/);
   });
 });

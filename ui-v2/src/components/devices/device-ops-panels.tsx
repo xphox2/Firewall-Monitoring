@@ -1,6 +1,10 @@
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
+import { Link } from 'react-router';
 import { cn, formatBytes, formatRelativeTime } from '@/lib/utils';
 import { licenceState, syncTone } from '@/lib/device-status';
+import { isHaPrimary } from '@/lib/device-detail';
+import { FilterBar, FilterButton, FilterSearch } from '@/components/ui/filter-bar';
 
 function Card({
   title,
@@ -198,6 +202,14 @@ export function HAPanel({ rows }: { rows: any[] }) {
               <th scope="col" className="px-2 py-1.5 text-right">CPU</th>
               <th scope="col" className="px-2 py-1.5 text-right">Mem</th>
               <th scope="col" className="px-2 py-1.5 text-right">Sessions</th>
+              {/*
+                Which member is the PRIMARY one. The server reports the
+                primary's serial in `master_serial` on EVERY member row
+                (internal/models/models.go:318), so the primary is the row
+                whose member_serial equals it (V1:
+                cmd/api/static/js/admin-device-detail.js:1623, 1633).
+              */}
+              <th scope="col" className="px-2 py-1.5">Role</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60 font-mono text-[11px]">
@@ -229,6 +241,21 @@ export function HAPanel({ rows }: { rows: any[] }) {
                 <td className="px-2 py-1.5 text-right">{Math.round(ha.cpu_usage ?? 0)}%</td>
                 <td className="px-2 py-1.5 text-right">{Math.round(ha.memory_usage ?? 0)}%</td>
                 <td className="px-2 py-1.5 text-right">{ha.session_count ?? 0}</td>
+                <td className="px-2 py-1.5">
+                  {isHaPrimary(ha) ? (
+                    <span className="rounded bg-sig-ok/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sig-ok-text">
+                      Primary
+                    </span>
+                  ) : (ha.master_serial ?? '').trim() ? (
+                    <span className="rounded bg-bg-panel px-1.5 py-0.5 text-[10px] font-semibold uppercase text-text-faint">
+                      Secondary
+                    </span>
+                  ) : (
+                    // No primary reported: "Secondary" on every row would
+                    // claim a role nobody observed.
+                    <span className="text-text-faint">—</span>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -330,50 +357,136 @@ export function PingSlaPanel({ rows }: { rows: any[] }) {
   );
 }
 
-export function RecentAlertsPanel({ alerts }: { alerts: any[] }) {
-  const rows = (alerts ?? []).slice(0, 10);
-  if (rows.length === 0) return null;
+/**
+ * The recent alerts of one device.
+ *
+ * The server returns the twenty most recent alerts
+ * (internal/api/handlers/handlers_devices.go — GetDeviceDetail, the
+ * `recent_alerts` block, which limits to 20) and V1 showed all of them
+ * (cmd/api/static/js/admin-device-detail.js:1521-1556). V2 showed the first
+ * TEN, so half the history was dropped.
+ *
+ * The severity filter and the search box are V1's too, and the "view all
+ * alerts" link is the pivot to the device's full history.
+ */
+export function RecentAlertsPanel({
+  alerts,
+  deviceId,
+}: {
+  alerts: any[];
+  /** The device, for the "view all alerts" pivot. */
+  deviceId?: number;
+}) {
+  const [severity, setSeverity] = useState('all');
+  const [search, setSearch] = useState('');
+
+  const all = alerts ?? [];
+  const filtered = useMemo(() => {
+    let rows = all;
+    if (severity !== 'all') {
+      rows = rows.filter((a) => (a?.severity ?? '').toLowerCase() === severity);
+    }
+    const q = search.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(
+      (a) =>
+        (a?.message ?? '').toLowerCase().includes(q) ||
+        (a?.alert_type ?? '').toLowerCase().includes(q),
+    );
+  }, [all, severity, search]);
+
+  if (all.length === 0) return null;
+
+  const severities = [...new Set(all.map((a) => (a?.severity ?? 'info').toLowerCase()))].sort();
+
   return (
-    <Card title="Recent Alerts" subtitle="The ten most recent alerts for this device">
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="border-b border-border text-[10px] uppercase tracking-wider text-text-faint">
-              <th scope="col" className="px-2 py-1.5">When</th>
-              <th scope="col" className="px-2 py-1.5">Severity</th>
-              <th scope="col" className="px-2 py-1.5">Type</th>
-              <th scope="col" className="px-2 py-1.5">Message</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border/60">
-            {rows.map((alert, idx) => (
-              <tr key={alert.id ?? idx}>
-                <td className="px-2 py-1.5 font-mono text-[11px] text-text-dim">
-                  {formatRelativeTime(alert.timestamp)}
-                </td>
-                <td className="px-2 py-1.5">
-                  <span
-                    className={cn(
-                      'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
-                      alert.severity === 'critical'
-                        ? 'bg-sig-crit/15 text-sig-crit-text'
-                        : alert.severity === 'warning'
-                          ? 'bg-sig-warn/15 text-sig-warn-text'
-                          : 'bg-accent/15 text-accent-text',
-                    )}
-                  >
-                    {alert.severity || 'info'}
-                  </span>
-                </td>
-                <td className="px-2 py-1.5 font-mono text-[11px] text-text-dim">
-                  {alert.alert_type || '—'}
-                </td>
-                <td className="px-2 py-1.5 text-[11px] text-text">{alert.message || '—'}</td>
+    <Card
+      title={`Recent alerts (${all.length})`}
+      subtitle={`The ${all.length} most recent alerts for this device`}
+    >
+      <FilterBar testId="device-alert-filters" className="mb-3">
+        <FilterButton
+          aria-pressed={severity === 'all'}
+          onClick={() => setSeverity('all')}
+          className={cn(severity === 'all' && 'border-accent/50 bg-accent/15 text-accent-text')}
+        >
+          All
+          <span className="font-mono text-[10px] text-text-faint">{all.length}</span>
+        </FilterButton>
+        {severities.map((sev) => (
+          <FilterButton
+            key={sev}
+            aria-pressed={severity === sev}
+            onClick={() => setSeverity(sev)}
+            className={cn(severity === sev && 'border-accent/50 bg-accent/15 text-accent-text')}
+          >
+            {sev}
+            <span className="font-mono text-[10px] text-text-faint">
+              {all.filter((a) => (a?.severity ?? 'info').toLowerCase() === sev).length}
+            </span>
+          </FilterButton>
+        ))}
+        <FilterSearch
+          value={search}
+          onChange={setSearch}
+          placeholder="Filter alerts..."
+          ariaLabel="Filter this device's alerts by message or type"
+          type="search"
+        />
+      </FilterBar>
+
+      {filtered.length === 0 ? (
+        <p className="text-xs text-text-dim">No alert matches the filter.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-border text-[10px] uppercase tracking-wider text-text-faint">
+                <th scope="col" className="px-2 py-1.5">When</th>
+                <th scope="col" className="px-2 py-1.5">Severity</th>
+                <th scope="col" className="px-2 py-1.5">Type</th>
+                <th scope="col" className="px-2 py-1.5">Message</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-border/60">
+              {filtered.map((alert, idx) => (
+                <tr key={alert.id ?? idx}>
+                  <td className="px-2 py-1.5 font-mono text-[11px] text-text-dim">
+                    {formatRelativeTime(alert.timestamp)}
+                  </td>
+                  <td className="px-2 py-1.5">
+                    <span
+                      className={cn(
+                        'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
+                        alert.severity === 'critical'
+                          ? 'bg-sig-crit/15 text-sig-crit-text'
+                          : alert.severity === 'warning'
+                            ? 'bg-sig-warn/15 text-sig-warn-text'
+                            : 'bg-accent/15 text-accent-text',
+                      )}
+                    >
+                      {alert.severity || 'info'}
+                    </span>
+                  </td>
+                  <td className="px-2 py-1.5 font-mono text-[11px] text-text-dim">
+                    {alert.alert_type || '—'}
+                  </td>
+                  <td className="px-2 py-1.5 text-[11px] text-text">{alert.message || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {deviceId != null ? (
+        <Link
+          to={`/alerts?device_id=${deviceId}`}
+          className="mt-3 inline-block text-[11px] font-medium text-accent-text hover:underline"
+        >
+          View all alerts for this device
+        </Link>
+      ) : null}
     </Card>
   );
 }

@@ -4,6 +4,7 @@ import {
   SECRET_MASK,
   buildProbeEnv,
   isRealRegistrationKey,
+  issuedKeyForProbe,
 } from './probe-deploy';
 
 describe('isRealRegistrationKey', () => {
@@ -53,6 +54,30 @@ describe('buildProbeEnv', () => {
   it('writes 0 for a probe with no site', () => {
     const env = buildProbeEnv({ name: 'p', site_id: null }, 'https://x');
     expect(env).toContain('PROBE_SITE_ID=0');
+  });
+});
+
+describe('issuedKeyForProbe', () => {
+  it('shows the key while the drawer is pointed at its collector', () => {
+    expect(issuedKeyForProbe({ probeId: 5, key: 'the-key' }, 5)).toBe('the-key');
+  });
+
+  it('never shows a key under another collector', () => {
+    // The drawer is reused for every probe: a key issued for probe 5 must
+    // not render under probe 6 — that would hand out a key that does not
+    // work for the collector on screen.
+    expect(issuedKeyForProbe({ probeId: 5, key: 'the-key' }, 6)).toBeNull();
+  });
+
+  it('shows no key when no collector is on screen', () => {
+    expect(issuedKeyForProbe({ probeId: 5, key: 'the-key' }, null)).toBeNull();
+    expect(issuedKeyForProbe({ probeId: 5, key: 'the-key' }, undefined)).toBeNull();
+  });
+
+  it('shows no key when nothing was issued', () => {
+    expect(issuedKeyForProbe(null, 5)).toBeNull();
+    expect(issuedKeyForProbe(undefined, 5)).toBeNull();
+    expect(issuedKeyForProbe({ probeId: 5, key: '' }, 5)).toBeNull();
   });
 });
 
