@@ -452,3 +452,161 @@ test('the parked chunks are listed once, with the mismatch count', async ({ page
   // ONE list: the details section does not list them a second time.
   await expect(page.getByRole('heading', { name: 'Needs attention' })).toHaveCount(0);
 });
+
+// Restores to staging: one job per state, with exactly the actions the
+// server accepts for that state — and one Drop per job, on a phone too (the
+// card used to render its own Drop next to the one carried from the table).
+const RESTORE_JOBS = [
+  {
+    id: 3,
+    stream: 'syslog',
+    from_day: '2026-10-02',
+    to_day: '2026-10-03',
+    status: 'running',
+    objects_total: 4,
+    objects_done: 1,
+    rows_loaded: 1200,
+    created_at: '2026-10-04T07:00:00Z',
+    staging_bytes: 4096,
+  },
+  {
+    id: 2,
+    stream: 'sflow',
+    from_day: '2026-10-01',
+    to_day: '2026-10-01',
+    status: 'failed',
+    error: 'object read failed',
+    objects_total: 2,
+    objects_done: 1,
+    rows_loaded: 10,
+    created_at: '2026-10-03T07:00:00Z',
+    staging_bytes: 1024,
+  },
+  {
+    id: 1,
+    stream: 'syslog',
+    from_day: '2026-09-30',
+    to_day: '2026-09-30',
+    status: 'done',
+    objects_total: 1,
+    objects_done: 1,
+    rows_loaded: 3,
+    created_at: '2026-10-02T07:00:00Z',
+    staging_bytes: 512,
+  },
+];
+
+test('a restore offers exactly the actions its state allows, and one Drop each', async ({
+  page,
+}) => {
+  const cancels: string[] = [];
+  await installApiMocks(page, [
+    {
+      match: (url: URL) => url.pathname === '/admin/api/archive/restores',
+      method: 'GET',
+      body: RESTORE_JOBS,
+    },
+    {
+      match: (url: URL) => url.pathname === '/admin/api/archive/restores/3/cancel',
+      method: 'POST',
+      onRequest: () => {
+        cancels.push('3');
+        return { id: 3, status: 'cancelling' };
+      },
+    },
+    ...archiveMocks(),
+  ]);
+
+  await page.goto('/admin/v2/configuration/storage?tab=archive-status');
+
+  const view = (id: number) => page.getByRole('button', { name: `Drop restore #${id}` });
+  // running: Cancel only.
+  await expect(page.getByRole('button', { name: 'Cancel restore #3' }).locator('visible=true')).toHaveCount(1);
+  await expect(view(3)).toHaveCount(0);
+  // failed: Resume and Drop.
+  await expect(page.getByRole('button', { name: 'Resume restore #2' }).locator('visible=true')).toHaveCount(1);
+  await expect(view(2).locator('visible=true')).toHaveCount(1);
+  // done: Drop only — once.
+  await expect(view(1).locator('visible=true')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Resume restore #1' })).toHaveCount(0);
+  // The failure's reason is on the page, not in a tooltip.
+  await expect(page.getByText('Error: object read failed').locator('visible=true')).toHaveCount(1);
+
+  // The cancel asks first.
+  await page.getByRole('button', { name: 'Cancel restore #3' }).locator('visible=true').click();
+  expect(cancels).toEqual([]);
+  await page.getByRole('button', { name: 'Cancel restore', exact: true }).click();
+  await expect.poll(() => cancels).toEqual(['3']);
+});
+
+test('a new restore sends the handler field names, and a disk refusal shows the estimate', async ({
+  page,
+}) => {
+  const bodies: Array<Record<string, unknown>> = [];
+  await installApiMocks(page, [
+    {
+      match: (url: URL) => url.pathname === '/admin/api/archive/restores',
+      method: 'POST',
+      raw: (request) => {
+        const body = request.postDataJSON() as Record<string, unknown>;
+        bodies.push(body);
+        if (!body.force) {
+          return {
+            status: 409,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              error: 'not enough free space on the database volume for the staged rows',
+              estimate: {
+                rows: 3,
+                bytes: 2048,
+                normalized_bytes: 0,
+                free_bytes: 1000,
+                free_known: true,
+                enough: false,
+              },
+            }),
+          };
+        }
+        return {
+          status: 202,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: { id: 9, status: 'pending' } }),
+        };
+      },
+    },
+    ...archiveMocks(),
+  ]);
+
+  await page.goto('/admin/v2/configuration/storage?tab=archive-status');
+  await page.getByRole('button', { name: 'New restore' }).click();
+
+  const start = page.getByRole('button', { name: 'Start restore…' });
+  // Nothing can be started before the days are chosen.
+  await expect(start).toBeDisabled();
+  await page.getByLabel('First day (UTC)').fill('2026-10-02');
+  await page.getByLabel('Last day (UTC)').fill('2026-10-03');
+  await expect(start).toBeEnabled();
+
+  await start.click();
+  await page.getByLabel(/password/i).first().fill('example-password');
+  await page.getByRole('button', { name: 'Start restore', exact: true }).click();
+  await expect
+    .poll(() => bodies[0])
+    .toMatchObject({
+      stream: 'syslog',
+      from: '2026-10-02',
+      to: '2026-10-03',
+      renormalize: false,
+      replace: false,
+      from_bucket: false,
+      force: false,
+      password: 'example-password',
+    });
+
+  // The refusal is about the request, so the estimate is shown in the form.
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('The server refused this restore')).toBeVisible();
+  await expect(page.getByText('Disk estimate')).toBeVisible();
+  await expect(page.getByLabel(/Start anyway/)).not.toBeChecked();
+});

@@ -27,6 +27,10 @@ export interface EventPagerProps {
    *
    * Left undefined, the pager keeps its older behaviour: "Next" is always
    * offered on a page beyond the first.
+   *
+   * It also matters with a CAPPED total: the count stops at the cap, so the
+   * last counted page is not the last page. While full pages keep coming
+   * back, "Next" stays enabled past it.
    */
   hasMore?: boolean;
 }
@@ -50,7 +54,11 @@ export function EventPager({
   const pageCount = hasTotal ? Math.max(1, Math.ceil((total as number) / pageSize)) : 0;
   const lastPage = pageCount > 0 ? pageCount - 1 : 0;
   const canPrev = page > 0;
-  const canNext = hasTotal ? page < lastPage : hasMore === undefined ? true : hasMore;
+  const canNext = hasTotal
+    ? page < lastPage || (capped && hasMore === true)
+    : hasMore === undefined
+      ? true
+      : hasMore;
 
   // With no total there is nothing to show on the first page — unless the
   // page came back full, which means there may be more rows past it.
@@ -63,7 +71,9 @@ export function EventPager({
           <>
             {page * pageSize + 1}
             {'–'}
-            {Math.min((page + 1) * pageSize, total as number)}
+            {capped
+              ? (page + 1) * pageSize
+              : Math.min((page + 1) * pageSize, total as number)}
             {' of '}
             {capped ? 'at least ' : ''}
             {(total as number).toLocaleString()}
@@ -84,7 +94,7 @@ export function EventPager({
           Previous
         </button>
         <span className="font-mono">
-          {pageCount > 0 ? `${page + 1} / ${pageCount}` : page + 1}
+          {pageCount > 0 ? `${page + 1} / ${pageCount}${capped ? '+' : ''}` : page + 1}
         </span>
         <button
           type="button"

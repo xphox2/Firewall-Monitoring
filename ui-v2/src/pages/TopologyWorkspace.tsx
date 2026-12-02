@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useMemo } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Network,
@@ -10,12 +10,13 @@ import {
   Trash2,
   Eye,
   CheckCircle2,
-  ArrowRight,
   Undo2,
   Search,
   Activity,
+  ShieldCheck,
 } from 'lucide-react';
-import { apiFetch, type MeResponse } from '@/lib/api';
+import { ApiError, apiFetch } from '@/lib/api';
+import { useRoleGate, useSession } from '@/lib/role-gate';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { SlideOverDrawer, DrawerTab } from '@/components/ui/slide-over-drawer';
@@ -26,8 +27,11 @@ import {
   type IpsecPreview,
 } from '@/components/topology/ipsec-preview';
 import {
+  CONNECTION_REFRESH_MS,
   ConnectionEvidence,
   ConnectionEvents,
+  ConnectionInterfaces,
+  ConnectionOverlays,
   ConnectionOverview,
   ConnectionTraffic,
   ConnectionTunnelFamilies,
@@ -38,10 +42,23 @@ import {
   activeTopologyDevices,
   buildOffnetEdges,
   buildTunnelEdges,
+  deviceVpnBadge,
+  isStaleLink,
   linkState,
+  parseMapFocus,
   type VpnMapData,
 } from '@/lib/topology';
-import { connectionDeviceName, type ConnectionListRow } from '@/lib/connections';
+import {
+  DISCOVERY_LABEL,
+  connectionDetailTabs,
+  connectionDeviceName,
+  discoveryKind,
+  isArpInferred,
+  resolveDetailTab,
+  type ConnectionDetailTab,
+  type ConnectionListRow,
+} from '@/lib/connections';
+import { MapVpnPanel, type MapPanelMode } from '@/components/topology/map-vpn-panel';
 import { IpsecWizard, type WizardDevice } from '@/components/topology/ipsec-wizard';
 import { IpsecOperationPanel } from '@/components/topology/ipsec-operation-panel';
 import {
@@ -77,6 +94,8 @@ interface TopologyDevice {
   ip_address?: string;
   site_id?: number | null;
   status?: string;
+  // Decides whether a tunnel's uptime can be shown as an age at all.
+  vendor?: string;
   // Retirement is a soft delete: the row survives, but the device is no longer
   // polled and must not be drawn on the map. /admin/api/devices is unscoped,
   // so the filter is applied by activeTopologyDevices().
@@ -148,13 +167,38 @@ export function TopologyWorkspace() {
     setSearchParams({ tab }, { replace: true });
   };
 
+  // The open connection lives in the URL (`?conn=<id>`), so the drawer can be
+  // reloaded, bookmarked and shared, and so the classic `/connections/<id>`
+  // links land on it. It is independent of the tab: opening a link from the
+  // map keeps the map mounted underneath, with its zoom and expanded bundles.
+  //
   // Stable identity: the map's Cytoscape init effect depends on this callback
   // and must not tear down the graph when the page re-renders.
   const openConnection = useCallback(
     (connectionId: number) =>
-      setSearchParams({ tab: 'connections', conn: String(connectionId) }, { replace: true }),
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set('conn', String(connectionId));
+          return next;
+        },
+        { replace: true },
+      ),
     [setSearchParams],
   );
+  const closeConnection = useCallback(
+    () =>
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('conn');
+          return next;
+        },
+        { replace: true },
+      ),
+    [setSearchParams],
+  );
+  const connParam = searchParams.get('conn');
 
   return (
     <div className="space-y-5">
@@ -216,8 +260,20 @@ export function TopologyWorkspace() {
       </div>
 
       {activeTab === 'map' && <NetworkMapSubTab onOpenConnection={openConnection} />}
-      {activeTab === 'connections' && <ConnectionsSubTab />}
+      {activeTab === 'connections' && (
+        <ConnectionsSubTab
+          openConnectionId={connParam === null ? null : Number(connParam)}
+          onOpenConnection={openConnection}
+          onCloseConnection={closeConnection}
+        />
+      )}
       {activeTab === 'ipsec' && <IpsecTunnelsSubTab />}
+
+      {connParam !== null && (
+        // Keyed by the connection: opening another one starts on its own
+        // first tab instead of inheriting the tab the last one was left on.
+        <ConnectionDetailDrawer key={connParam} rawId={connParam} onClose={closeConnection} />
+      )}
     </div>
   );
 }
@@ -230,13 +286,40 @@ function NetworkMapSubTab({
 }: {
   onOpenConnection?: (connectionId: number) => void;
 }) {
-  const navigate = useNavigate();
-  const { data: mapData, isLoading } = useQuery({
+  const [searchParams, setSearchParams] = useSearchParams();
+  // `?focus=site:<id>` / `?focus=device:<id>` / `?focus=site:unassigned`: the
+  // NOC (and a bookmarked or typed URL) points the map at one site or device.
+  const focusParam = searchParams.get('focus');
+  const focus = useMemo(() => parseMapFocus(focusParam), [focusParam]);
+  const clearFocus = useCallback(
+    () =>
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete('focus');
+          return next;
+        },
+        { replace: true },
+      ),
+    [setSearchParams],
+  );
+
+  const {
+    data: mapData,
+    isLoading,
+    isError: mapError,
+    refetch: refetchMap,
+  } = useQuery({
     queryKey: ['vpn-map-data'],
-    queryFn: () => apiFetch<any>('/admin/api/connections/vpn-map'),
+    queryFn: () => apiFetch<VpnMapData | null>('/admin/api/connections/vpn-map'),
     refetchInterval: 20_000,
   });
-  const { data: deviceList, isLoading: devicesLoading } = useQuery({
+  const {
+    data: deviceList,
+    isLoading: devicesLoading,
+    isError: devicesError,
+    refetch: refetchDevices,
+  } = useQuery({
     queryKey: ['devices-for-topology'],
     queryFn: () => apiFetch<TopologyDevice[]>('/admin/api/devices'),
     refetchInterval: 30_000,
@@ -245,7 +328,12 @@ function NetworkMapSubTab({
     queryKey: ['sites-for-topology'],
     queryFn: () => apiFetch<TopologySite[]>('/admin/api/sites'),
   });
-  const { data: connList, isLoading: connsLoading } = useQuery({
+  const {
+    data: connList,
+    isLoading: connsLoading,
+    isError: connsError,
+    refetch: refetchConns,
+  } = useQuery({
     queryKey: ['device-connections'],
     queryFn: () => apiFetch<ConnectionRecord[]>('/admin/api/connections'),
     refetchInterval: 30_000,
@@ -271,9 +359,18 @@ function NetworkMapSubTab({
     return { severityByDevice: map, severitySignature: signature };
   }, [statusSummary]);
 
+  // The tunnel panel under the map. Selecting a device or an "N connected"
+  // line opens it IN PLACE: navigating away would throw away the zoom, the
+  // expanded bundles and the positions the operator arranged. The device page
+  // and its open alerts are one click further, from the panel.
+  const [panel, setPanel] = useState<{ deviceId: number; mode: MapPanelMode } | null>(null);
   const openDevice = useCallback(
-    (deviceId: number) => navigate(`/devices/${deviceId}`),
-    [navigate],
+    (deviceId: number) => setPanel({ deviceId, mode: 'device' }),
+    [],
+  );
+  const openOffnet = useCallback(
+    (deviceId: number) => setPanel({ deviceId, mode: 'offnet' }),
+    [],
   );
 
   // Rebuild the graph only when the underlying data changes: a refetch that
@@ -297,16 +394,21 @@ function NetworkMapSubTab({
     const deviceById = new Map(devices.map((device) => [String(device.id), device]));
 
     const siteNodes: MapSite[] = sites.map((site) => ({ id: site.id, name: site.name }));
-    const deviceNodes: MapNode[] = devices.map((device) => ({
-      id: String(device.id),
-      deviceId: device.id,
-      label: device.name,
-      kind: 'device',
-      siteId: device.site_id ?? null,
-      siteName: device.site_id ? siteName.get(device.site_id) : undefined,
-      status: device.status,
-      ip: device.ip_address,
-    }));
+    const deviceNodes: MapNode[] = devices.map((device) => {
+      const badge = deviceVpnBadge(vpnMap[String(device.id)]?.tunnels);
+      return {
+        id: String(device.id),
+        deviceId: device.id,
+        label: device.name,
+        kind: 'device',
+        siteId: device.site_id ?? null,
+        siteName: device.site_id ? siteName.get(device.site_id) : undefined,
+        status: device.status,
+        ip: device.ip_address,
+        vpnUp: badge.up,
+        vpnTotal: badge.total,
+      };
+    });
 
     const links: MapEdge[] = [];
 
@@ -328,6 +430,8 @@ function NetworkMapSubTab({
         // The map's per-type filter works on the connection type, which is
         // the server's own allowlist.
         type: connection.connection_type,
+        // Confidence as line style: a link inferred from ARP alone is dashed.
+        inferred: isArpInferred(connection),
       });
     }
 
@@ -359,6 +463,12 @@ function NetworkMapSubTab({
 
   const upLinks = edges.filter((edge) => linkState(edge.status) === 'up').length;
   const downLinks = edges.filter((edge) => linkState(edge.status) === 'down').length;
+  const staleLinks = edges.filter((edge) => isStaleLink(edge.status)).length;
+
+  const panelDevice = panel
+    ? (deviceList ?? []).find((device) => device.id === panel.deviceId)
+    : undefined;
+  const loadFailed = mapError || devicesError || connsError;
   // The link counters are only meaningful once both link sources have
   // answered: before that they are a rendered ZERO, which reads as "no links
   // are down" rather than "not known yet".
@@ -392,6 +502,11 @@ function NetworkMapSubTab({
             <SkeletonValue loading={linksLoading} width="w-10" />
             {linksLoading ? null : downLinks}
           </div>
+          {!linksLoading && staleLinks > 0 && (
+            <div className="mt-0.5 text-[10px] text-sig-warn-text">
+              {staleLinks} with stale evidence
+            </div>
+          )}
         </div>
         <div className="rounded-xl border border-border bg-bg-card p-3.5">
           <div className="text-[11px] uppercase text-text-faint">Links & Tunnels</div>
@@ -401,6 +516,42 @@ function NetworkMapSubTab({
           </div>
         </div>
       </div>
+
+      {/*
+        A failed read is said out loud: a map drawn from the two answers that
+        did arrive looks complete and is not.
+      */}
+      {loadFailed && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>
+            Could not load{' '}
+            {[mapError && 'the tunnels', devicesError && 'the devices', connsError && 'the connections']
+              .filter(Boolean)
+              .join(', ')}
+            . The map below is incomplete.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (mapError) void refetchMap();
+              if (devicesError) void refetchDevices();
+              if (connsError) void refetchConns();
+            }}
+            className="rounded border border-sig-crit/40 px-2 py-1 text-[11px] font-semibold hover:bg-sig-crit/10"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {focusParam && !focus && (
+        <p className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text">
+          The focus in this link is not one the map understands, so the whole map is shown.
+        </p>
+      )}
 
       {isLoading ? (
         <div className="rounded-xl border border-border bg-bg-card p-10 text-center text-xs text-text-dim">
@@ -422,8 +573,22 @@ function NetworkMapSubTab({
             severitySignature={severitySignature}
             onSelectDevice={openDevice}
             onSelectConnection={onOpenConnection}
+            onSelectOffnet={openOffnet}
+            focus={focus}
+            onClearFocus={clearFocus}
           />
         </Suspense>
+      )}
+
+      {panel && panelDevice && (
+        <MapVpnPanel
+          key={`${panel.deviceId}-${panel.mode}`}
+          device={panelDevice}
+          vpn={(mapData ?? {})[String(panel.deviceId)]}
+          mode={panel.mode}
+          loadError={mapError ? (mapData ? 'stale' : 'no-copy') : null}
+          onClose={() => setPanel(null)}
+        />
       )}
 
       {deadPeers.length > 0 && (
@@ -452,8 +617,9 @@ function NetworkMapSubTab({
         Links come from declared inter-device connections and live IPSec tunnels. Drag nodes to
         arrange the map, then use Save layout to keep those positions in this browser (Reset restores
         the automatic layout). Parallel links and tunnels collapse into bundles — click one to expand
-        its members; click a link to open its detail, where the Link Evidence tab lists the member
-        ports and VLANs.
+        its members; click a link to open its detail without leaving the map. Click a device, a
+        tunnel or an “N connected” line to list that device’s tunnels and the peers connected to it
+        under the map.
       </p>
     </div>
   );
@@ -462,69 +628,73 @@ function NetworkMapSubTab({
 // ============================================================================
 // SUB-TAB 2: CONNECTIONS + 5-TAB CONNECTION DETAIL DRAWER
 // ============================================================================
-function ConnectionsSubTab() {
+/** The colour of a connection's status: stale and unknown are not failures. */
+function connectionStatusClass(status: string | undefined): string {
+  const state = linkState(status);
+  if (state === 'up') return 'bg-sig-ok/15 text-sig-ok-text';
+  if (state === 'down') return 'bg-sig-crit/15 text-sig-crit-text';
+  if (isStaleLink(status)) return 'bg-sig-warn/15 text-sig-warn-text';
+  return 'bg-bg-panel text-text-faint';
+}
+
+const DISCOVERY_CLASS = {
+  manual: 'text-text-faint',
+  direct: 'bg-sig-ok/15 text-sig-ok-text',
+  indirect: 'bg-sig-warn/15 text-sig-warn-text',
+} as const;
+
+function ConnectionsSubTab({
+  openConnectionId,
+  onOpenConnection,
+  onCloseConnection,
+}: {
+  /** The connection the detail drawer is open on, if any. */
+  openConnectionId: number | null;
+  onOpenConnection: (connectionId: number) => void;
+  onCloseConnection: () => void;
+}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [searchParams, setSearchParams] = useSearchParams();
+  // Creating, editing and deleting a connection are operator actions; a
+  // viewer's buttons would only answer 403.
+  const operatorGate = useRoleGate('operator');
 
-  const { data: connList, isLoading } = useQuery({
+  const {
+    data: connList,
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
     queryKey: ['device-connections'],
-    queryFn: () => apiFetch<ConnectionRecord[]>('/admin/api/connections'),
+    queryFn: () => apiFetch<ConnectionRecord[] | null>('/admin/api/connections'),
+    // The statuses are the poller's and change under the operator: the list
+    // re-reads every 15 s while the page is visible.
+    refetchInterval: 15_000,
   });
 
   // The device list, for the connection editor's endpoint pickers.
   const { data: deviceList } = useQuery({
     queryKey: ['devices-for-connections'],
-    queryFn: () => apiFetch<ConnectionDevice[]>('/admin/api/devices'),
+    queryFn: () => apiFetch<ConnectionDevice[] | null>('/admin/api/devices'),
   });
 
   const connections = connList ?? [];
+  // A connection needs two endpoints that can still be picked.
+  const activeDeviceCount = (deviceList ?? []).filter((device) => !device.retired_at).length;
+  const tooFewDevices = deviceList !== undefined && activeDeviceCount < 2;
 
-  const [selectedConn, setSelectedConn] = useState<ConnectionRecord | null>(null);
   // The connection being created or edited in the editor drawer.
   const [connToEdit, setConnToEdit] = useState<ConnectionRecord | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
 
-  // Arriving from the map's edge click: open that connection, then drop the
-  // one-shot query param so closing the drawer doesn't reopen it.
-  const requestedConn = Number(searchParams.get('conn') ?? '');
-  useEffect(() => {
-    if (!requestedConn || !connList) return;
-    const match = connList.find((conn) => conn.id === requestedConn);
-    if (match) setSelectedConn(match);
-    setSearchParams({ tab: 'connections' }, { replace: true });
-  }, [requestedConn, connList, setSearchParams]);
-  const [detailTab, setDetailTab] = useState<
-    'overview' | 'source' | 'dest' | 'families' | 'evidence' | 'traffic' | 'events'
-  >('overview');
-
-  const { data: connDetail, isError: connDetailError } = useQuery({
-    queryKey: ['connection-detail', selectedConn?.id],
-    queryFn: () => apiFetch<ConnectionDetail>(`/admin/api/connections/${selectedConn?.id}/detail`),
-    enabled: Boolean(selectedConn?.id),
-  });
-
-  // The endpoint names, so an event row says which device it came from.
-  const endpointDeviceNames = useMemo(() => {
-    const map = new Map<number, string>();
-    const connection = connDetail?.connection;
-    if (connection?.source_device?.id && connection.source_device.name) {
-      map.set(connection.source_device.id, connection.source_device.name);
-    }
-    if (connection?.dest_device?.id && connection.dest_device.name) {
-      map.set(connection.dest_device.id, connection.dest_device.name);
-    }
-    return map;
-  }, [connDetail]);
-
   const [connToDelete, setConnToDelete] = useState<ConnectionRecord | null>(null);
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => apiFetch(`/admin/api/connections/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
+    onSuccess: (_res, id) => {
       toast({ title: 'Connection deleted', variant: 'info' });
       setConnToDelete(null);
       // The drawer would otherwise keep re-fetching detail for a deleted row.
-      setSelectedConn(null);
+      if (openConnectionId === id) onCloseConnection();
       queryClient.invalidateQueries({ queryKey: ['device-connections'] });
     },
     onError: (err: Error) => {
@@ -538,18 +708,51 @@ function ConnectionsSubTab() {
         accessorKey: 'name',
         header: 'Connection',
         cell: ({ row }) => (
-          <div>
-            <div className="font-semibold text-text">{row.original.name || `Link #${row.original.id}`}</div>
-            <div className="text-[11px] text-text-dim flex items-center gap-1">
-              {/* The endpoint devices come back as NESTED objects
-                  (`source_device` / `dest_device`), so the flat
-                  `source_device_name` the console used to read was undefined
-                  for every row and every link read "Dev #N". */}
-              <span>{connectionDeviceName(row.original, 'source')}</span>
-              <ArrowRight className="h-3 w-3 text-accent" />
-              <span>{connectionDeviceName(row.original, 'destination')}</span>
-            </div>
+          <div className="flex items-center gap-1.5">
+            <span className="font-semibold text-text">
+              {row.original.name || `Link #${row.original.id}`}
+            </span>
+            {row.original.auto_detected && (
+              <span
+                className="rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-accent-text"
+                title="Created by connection detection"
+              >
+                Auto
+              </span>
+            )}
           </div>
+        ),
+      },
+      {
+        // The endpoint devices come back as NESTED objects (`source_device` /
+        // `dest_device`); connectionDeviceName reads those.
+        id: 'source',
+        header: 'Source',
+        accessorFn: (row) => connectionDeviceName(row, 'source'),
+        cell: ({ row }) => (
+          <span onClick={(e) => e.stopPropagation()}>
+            <Link
+              to={`/devices/${row.original.source_device_id}`}
+              className="text-xs text-accent-text hover:underline"
+            >
+              {connectionDeviceName(row.original, 'source')}
+            </Link>
+          </span>
+        ),
+      },
+      {
+        id: 'destination',
+        header: 'Destination',
+        accessorFn: (row) => connectionDeviceName(row, 'destination'),
+        cell: ({ row }) => (
+          <span onClick={(e) => e.stopPropagation()}>
+            <Link
+              to={`/devices/${row.original.dest_device_id}`}
+              className="text-xs text-accent-text hover:underline"
+            >
+              {connectionDeviceName(row.original, 'destination')}
+            </Link>
+          </span>
         ),
       },
       {
@@ -568,12 +771,43 @@ function ConnectionsSubTab() {
           <span
             className={cn(
               'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
-              row.original.status === 'up' || row.original.status === 'online'
-                ? 'bg-sig-ok/15 text-sig-ok-text'
-                : 'bg-sig-crit/15 text-sig-crit-text'
+              connectionStatusClass(row.original.status),
             )}
           >
             {row.original.status || 'unknown'}
+          </span>
+        ),
+      },
+      {
+        // Manual (an operator declared it), Direct (detection matched the two
+        // devices) or Indirect (detection inferred the pair).
+        id: 'discovery',
+        header: 'Discovery',
+        accessorFn: (row) => DISCOVERY_LABEL[discoveryKind(row)],
+        cell: ({ row }) => {
+          const kind = discoveryKind(row.original);
+          return (
+            <span
+              className={cn(
+                'rounded px-1.5 py-0.5 text-[10px] font-semibold',
+                DISCOVERY_CLASS[kind],
+              )}
+            >
+              {DISCOVERY_LABEL[kind]}
+            </span>
+          );
+        },
+      },
+      {
+        // The tunnels (or, for a direct link, the interfaces) the link rides.
+        accessorKey: 'tunnel_names',
+        header: 'Networks',
+        cell: ({ row }) => (
+          <span
+            className="block max-w-[200px] truncate font-mono text-[10px] text-text-faint"
+            title={row.original.tunnel_names || undefined}
+          >
+            {row.original.tunnel_names || '—'}
           </span>
         ),
       },
@@ -584,90 +818,135 @@ function ConnectionsSubTab() {
           <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              onClick={() => {
-                setSelectedConn(row.original);
-                setDetailTab('overview');
-              }}
+              onClick={() => onOpenConnection(row.original.id)}
               className="rounded border border-border bg-bg-panel px-2.5 py-1 text-xs text-text hover:bg-bg-hover"
             >
               Inspect
             </button>
             <button
               type="button"
+              {...operatorGate.props}
               onClick={() => {
                 setConnToEdit(row.original);
                 setEditorOpen(true);
               }}
-              className="rounded border border-border bg-bg-panel px-2.5 py-1 text-xs text-text hover:bg-bg-hover"
+              className="rounded border border-border bg-bg-panel px-2.5 py-1 text-xs text-text hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
               Edit
             </button>
-            <Button  variant="danger-icon"
-              type="button"
-              onClick={() => setConnToDelete(row.original)}
-              
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </Button>
+            {row.original.auto_detected ? (
+              // Detection owns this row: a delete would silently come back on
+              // the next detection pass, so it is not offered.
+              <span
+                className="inline-flex h-7 w-7 items-center justify-center text-text-faint"
+                title="Auto-managed — created and removed by connection detection"
+                role="img"
+                aria-label="Auto-managed connection"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+              </span>
+            ) : (
+              <Button
+                variant="danger-icon"
+                type="button"
+                aria-label={`Delete connection ${row.original.name || `#${row.original.id}`}`}
+                {...operatorGate.props}
+                onClick={() => setConnToDelete(row.original)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            )}
           </div>
         ),
       },
     ],
-    [deleteMutation]
+    [operatorGate.allowed, operatorGate.reason, onOpenConnection],
   );
 
-  const detailTabs: DrawerTab[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'families', label: 'Tunnels' },
-    { id: 'source', label: 'Source Tunnels' },
-    { id: 'dest', label: 'Dest Tunnels' },
-    { id: 'evidence', label: 'Link Evidence' },
-    { id: 'traffic', label: 'Traffic & Flows' },
-    { id: 'events', label: 'Events' },
-  ];
+  const newDisabledReason = !operatorGate.allowed
+    ? operatorGate.reason
+    : tooFewDevices
+      ? 'You need at least 2 active devices to create a connection'
+      : undefined;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-text-dim">
-          Declared links between monitored devices. Auto-detected links appear here
-          too, and every link can be inspected and edited.
+          Declared links between monitored devices. Auto-detected links appear here too: they can be
+          inspected and renamed, but detection creates and removes them, so they have no Delete.
         </p>
         <button
           type="button"
+          disabled={Boolean(newDisabledReason)}
+          title={newDisabledReason}
           onClick={() => {
             setConnToEdit(null);
             setEditorOpen(true);
           }}
-          className="rounded-md border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent-text"
+          className="rounded-md border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent-text disabled:cursor-not-allowed disabled:opacity-50"
         >
           New connection
         </button>
       </div>
 
-      <ResponsiveDataView
-        data={connections}
-        columns={columns}
-        isLoading={isLoading}
-        onRowClick={(row) => {
-          setSelectedConn(row);
-          setDetailTab('overview');
-        }}
-        emptyTitle="No inter-device connections configured."
-        renderMobileCard={(c) => (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-sm text-text">{c.name || `Link #${c.id}`}</span>
-              <span className="rounded bg-bg-panel px-2 py-0.5 text-[10px] uppercase text-text-dim">
-                {c.status || 'unknown'}
-              </span>
+      {tooFewDevices && (
+        <p className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-[11px] text-text-dim">
+          You need at least 2 active devices to create a connection.
+        </p>
+      )}
+
+      {isError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>Could not load the connections.</span>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="rounded border border-sig-crit/40 px-2 py-1 text-[11px] font-semibold hover:bg-sig-crit/10"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <ResponsiveDataView
+          data={connections}
+          columns={columns}
+          isLoading={isLoading}
+          onRowClick={(row) => onOpenConnection(row.id)}
+          emptyTitle="No inter-device connections configured."
+          renderMobileCard={(c) => (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-sm text-text">
+                  {c.name || `Link #${c.id}`}
+                  {c.auto_detected && (
+                    <span className="ml-1.5 rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-accent-text">
+                      Auto
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+                    connectionStatusClass(c.status),
+                  )}
+                >
+                  {c.status || 'unknown'}
+                </span>
+              </div>
+              <div className="text-xs text-text-dim">
+                {connectionDeviceName(c, 'source')} → {connectionDeviceName(c, 'destination')}
+              </div>
+              <div className="text-[11px] text-text-faint">
+                {(c.connection_type || 'ipsec').toUpperCase()} · {DISCOVERY_LABEL[discoveryKind(c)]}
+              </div>
             </div>
-            <div className="text-xs text-text-dim">
-              {connectionDeviceName(c, 'source')} → {connectionDeviceName(c, 'destination')}
-            </div>
-          </div>
-        )}
-      />
+          )}
+        />
+      )}
 
       <ConnectionEditor
         open={editorOpen}
@@ -677,52 +956,9 @@ function ConnectionsSubTab() {
         onSaved={() => {
           queryClient.invalidateQueries({ queryKey: ['device-connections'] });
           queryClient.invalidateQueries({ queryKey: ['vpn-map-data'] });
+          queryClient.invalidateQueries({ queryKey: ['connection-detail'] });
         }}
       />
-
-      <SlideOverDrawer
-        open={Boolean(selectedConn)}
-        onOpenChange={(open) => {
-          if (!open) setSelectedConn(null);
-        }}
-        title={selectedConn?.name || `Connection #${selectedConn?.id}`}
-        subtitle="Connection health, tunnel correlation, sFlow analysis, and L2/L3 link evidence."
-        size="xl"
-        tabs={detailTabs}
-        activeTab={detailTab}
-        onTabChange={(id) => setDetailTab(id as typeof detailTab)}
-      >
-        {connDetailError && (
-          <div className="mb-3 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text" role="alert">
-            Could not load connection detail. It may have been deleted or the endpoint retired.
-          </div>
-        )}
-        {detailTab === 'overview' && <ConnectionOverview detail={connDetail} />}
-        {detailTab === 'families' && (
-          <ConnectionTunnelFamilies detail={connDetail} />
-        )}
-        {detailTab === 'source' && (
-          <ConnectionTunnels tunnels={connDetail?.source_tunnels} side="source" />
-        )}
-        {detailTab === 'dest' && (
-          <ConnectionTunnels tunnels={connDetail?.dest_tunnels} side="destination" />
-        )}
-        {detailTab === 'evidence' && <ConnectionEvidence detail={connDetail} />}
-        {detailTab === 'traffic' && selectedConn && (
-          <ConnectionTraffic
-            key={selectedConn.id}
-            connectionId={selectedConn.id}
-            hasFlowData={connDetail?.has_flow_data}
-          />
-        )}
-        {detailTab === 'events' && selectedConn && (
-          <ConnectionEvents
-            key={`events-${selectedConn.id}`}
-            connectionId={selectedConn.id}
-            deviceNames={endpointDeviceNames}
-          />
-        )}
-      </SlideOverDrawer>
 
       <ConfirmDialog
         open={!!connToDelete}
@@ -730,13 +966,203 @@ function ConnectionsSubTab() {
           if (!open) setConnToDelete(null);
         }}
         title={`Delete connection ${connToDelete?.name || `#${connToDelete?.id ?? ''}`}?`}
-        description="Discovery will re-add this link if the devices still report it. This cannot be undone."
+        description="This removes the declared link and its place on the map. This cannot be undone."
         confirmLabel="Delete connection"
         destructive
         pending={deleteMutation.isPending}
         onConfirm={() => connToDelete && deleteMutation.mutate(connToDelete.id)}
       />
     </div>
+  );
+}
+
+/** A whole positive number, or 0 for anything else a URL might carry. */
+function parseConnectionId(raw: string): number {
+  const text = raw.trim();
+  if (text.length === 0) return 0;
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (code < 48 || code > 57) return 0;
+  }
+  const id = Number(text);
+  return Number.isSafeInteger(id) && id > 0 ? id : 0;
+}
+
+/**
+ * The connection detail drawer, opened from `?conn=<id>`.
+ *
+ * It reads the connection by ID - not from the list - so a link to a
+ * connection works on any tab and for a connection the list has not loaded,
+ * and it says so when the id names nothing (a deleted link, a mistyped URL).
+ * While it is open it re-reads itself every 30 s, like the classic detail
+ * page; the chosen tab, ranges and chart modes are component state and
+ * survive each refresh.
+ */
+function ConnectionDetailDrawer({ rawId, onClose }: { rawId: string; onClose: () => void }) {
+  const connectionId = parseConnectionId(rawId);
+  const [detailTab, setDetailTab] = useState<ConnectionDetailTab>('overview');
+
+  const {
+    data: connDetail,
+    error,
+    isError,
+    refetch,
+  } = useQuery({
+    queryKey: ['connection-detail', connectionId],
+    queryFn: () => apiFetch<ConnectionDetail>(`/admin/api/connections/${connectionId}/detail`),
+    enabled: connectionId > 0,
+    // A connection that does not exist is not re-asked for every 30 s either.
+    refetchInterval: (query) =>
+      query.state.error instanceof ApiError && query.state.error.status === 404
+        ? false
+        : CONNECTION_REFRESH_MS,
+    // A connection that does not exist will not start existing on a retry.
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+  });
+
+  const notFound = connectionId === 0 || (error instanceof ApiError && error.status === 404);
+  const connection = connDetail?.connection;
+  const family = connDetail?.family;
+  const sourceName = connection?.source_device?.name;
+  const destName = connection?.dest_device?.name;
+
+  // A link that is DOWN opens on what happened to it. Once per drawer: the
+  // operator's own tab choice is never overridden by a later refresh.
+  const autoTabDone = useRef(false);
+  useEffect(() => {
+    if (autoTabDone.current || !connection) return;
+    autoTabDone.current = true;
+    if (String(connection.status ?? '').toLowerCase() === 'down') setDetailTab('events');
+  }, [connection]);
+
+  // The browser tab names the connection while its detail is open.
+  useEffect(() => {
+    if (!sourceName && !destName) return;
+    const previous = document.title;
+    document.title = `${sourceName ?? '?'} - ${destName ?? '?'} | Connection Detail`;
+    return () => {
+      document.title = previous;
+    };
+  }, [sourceName, destName]);
+
+  // The endpoint names, so an event row says which device it came from.
+  const endpointDeviceNames = useMemo(() => {
+    const map = new Map<number, string>();
+    if (connection?.source_device?.id && connection.source_device.name) {
+      map.set(connection.source_device.id, connection.source_device.name);
+    }
+    if (connection?.dest_device?.id && connection.dest_device.name) {
+      map.set(connection.dest_device.id, connection.dest_device.name);
+    }
+    return map;
+  }, [connection]);
+
+  // The row names the server paired with the other end, per side.
+  const agreed = useMemo(() => {
+    const source = new Set<string>();
+    const dest = new Set<string>();
+    for (const match of connDetail?.phase2_matches ?? []) {
+      if (match.source_tunnel) source.add(match.source_tunnel);
+      if (match.dest_tunnel) dest.add(match.dest_tunnel);
+    }
+    return { source, dest };
+  }, [connDetail]);
+
+  const tabs: DrawerTab[] = notFound ? [] : connectionDetailTabs(family);
+  // The family decides which tabs exist; a tab the family lacks falls back.
+  const activeTab = resolveDetailTab(detailTab, family);
+
+  return (
+    <SlideOverDrawer
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={
+        notFound
+          ? 'Connection not found'
+          : connection?.name || `Connection #${connectionId}`
+      }
+      subtitle={
+        notFound
+          ? undefined
+          : 'Connection health, tunnel correlation, sFlow analysis, and L2/L3 link evidence.'
+      }
+      size="xl"
+      tabs={tabs.length > 0 ? tabs : undefined}
+      activeTab={activeTab}
+      onTabChange={(id) => setDetailTab(id as ConnectionDetailTab)}
+    >
+      {notFound ? (
+        <div className="rounded-lg border border-border bg-bg-panel px-4 py-6 text-center" role="alert">
+          <p className="text-sm font-semibold text-text">Connection not found</p>
+          <p className="mt-1 text-xs text-text-dim">
+            {connectionId > 0
+              ? `There is no connection #${connectionId}. It may have been deleted, or removed by connection detection when its tunnels went away.`
+              : 'This link does not name a connection.'}
+          </p>
+        </div>
+      ) : (
+        <>
+          {isError && (
+            <div
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+              role="alert"
+            >
+              <span>
+                Could not load the connection detail
+                {connDetail ? ' — showing the last copy that loaded.' : '.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void refetch()}
+                className="rounded border border-sig-crit/40 px-2 py-1 text-[11px] font-semibold hover:bg-sig-crit/10"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {activeTab === 'overview' && (connDetail || !isError) && (
+            <ConnectionOverview detail={connDetail} />
+          )}
+          {activeTab === 'families' && <ConnectionTunnelFamilies detail={connDetail} />}
+          {activeTab === 'source' && (
+            <ConnectionTunnels
+              tunnels={connDetail?.source_tunnels}
+              side="source"
+              deviceId={connection?.source_device_id}
+              deviceName={sourceName}
+              vendor={connection?.source_device?.vendor}
+              agreed={agreed.source}
+              carrier={family === 'overlay'}
+            />
+          )}
+          {activeTab === 'dest' && (
+            <ConnectionTunnels
+              tunnels={connDetail?.dest_tunnels}
+              side="destination"
+              deviceId={connection?.dest_device_id}
+              deviceName={destName}
+              vendor={connection?.dest_device?.vendor}
+              agreed={agreed.dest}
+              carrier={family === 'overlay'}
+            />
+          )}
+          {activeTab === 'interfaces' && <ConnectionInterfaces detail={connDetail} />}
+          {activeTab === 'overlay' && <ConnectionOverlays detail={connDetail} />}
+          {activeTab === 'evidence' && <ConnectionEvidence detail={connDetail} />}
+          {activeTab === 'traffic' && (
+            <ConnectionTraffic
+              connectionId={connectionId}
+              hasFlowData={connDetail?.has_flow_data}
+            />
+          )}
+          {activeTab === 'events' && (
+            <ConnectionEvents connectionId={connectionId} deviceNames={endpointDeviceNames} />
+          )}
+        </>
+      )}
+    </SlideOverDrawer>
   );
 }
 
@@ -864,6 +1290,24 @@ type IPSecDiscoveryReportWire = Omit<IPSecDiscoveryReport, 'found' | 'unresolved
   unresolved?: string[] | null;
 };
 
+// The colour of a tunnel status: working, failed, in flight, or neither.
+function ipsecStatusClass(status: string): string {
+  switch (status) {
+    case 'up':
+    case 'degraded':
+      return 'bg-sig-ok/15 text-sig-ok-text';
+    case 'down':
+    case 'error':
+    case 'rollback_failed':
+      return 'bg-sig-crit/15 text-sig-crit-text';
+    case 'deploying':
+    case 'rolling_back':
+      return 'bg-sig-warn/15 text-sig-warn-text';
+    default:
+      return 'bg-bg-panel text-text-dim';
+  }
+}
+
 function ipsecTunnelStatus(t: IPSecTunnelIntent): string {
   // `status` is the field the server sends. There is no `deploy_state` on the
   // wire — the deploy record is never serialized — so a fallback to it would
@@ -885,33 +1329,49 @@ function IpsecTunnelsSubTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: tunnelsList, isLoading } = useQuery({
+  // EVERY endpoint of this tab is admin-only - the tunnel list included. The
+  // role is read first, so a viewer or an operator is told the tab is not
+  // theirs instead of being shown "no tunnels yet", which would be false.
+  const {
+    data: me,
+    isLoading: sessionLoading,
+    isError: sessionError,
+    refetch: refetchSession,
+  } = useSession();
+  const isAdmin = me?.role === 'admin';
+  // No session answer at all is not "you are not an admin": it is unknown.
+  const sessionUnknown = sessionError && !me;
+
+  const {
+    data: tunnelsList,
+    isLoading,
+    isError: tunnelsError,
+    error: tunnelsFailure,
+    refetch: refetchTunnels,
+  } = useQuery({
     queryKey: ['ipsec-tunnels'],
-    queryFn: () => apiFetch<IPSecTunnelIntent[]>('/admin/api/ipsec/tunnels'),
+    queryFn: () => apiFetch<IPSecTunnelIntent[] | null>('/admin/api/ipsec/tunnels'),
     refetchInterval: 15_000,
+    enabled: isAdmin,
   });
+  // The server's own answer wins over the cached session: a role changed
+  // since the session was read still answers 403.
+  const adminOnly =
+    (!sessionLoading && !sessionUnknown && !isAdmin) ||
+    (tunnelsFailure instanceof ApiError && tunnelsFailure.status === 403);
 
   // The devices the wizard picks its two ends from. The UUID is what the
   // default local identity is derived from (`fwm-<uuid>`), and the vendor
   // decides which crypto options the pair supports.
   const { data: wizardDevices } = useQuery({
     queryKey: ['devices-for-ipsec'],
-    queryFn: () => apiFetch<WizardDevice[]>('/admin/api/devices'),
+    queryFn: () => apiFetch<WizardDevice[] | null>('/admin/api/devices'),
     refetchInterval: 60_000,
+    enabled: isAdmin,
   });
 
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardTunnelId, setWizardTunnelId] = useState<number | null>(null);
-
-  // EVERY endpoint the wizard calls is admin-only - the tunnel list, the
-  // capabilities, the device hints, the preview and the save. The console
-  // therefore needs the operator's role before it offers the action, or a
-  // non-admin is shown a control that can only answer 403.
-  const { data: me } = useQuery({
-    queryKey: ['me'],
-    queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
-  });
-  const isAdmin = me?.role === 'admin';
 
   const tunnels = tunnelsList ?? [];
 
@@ -1187,7 +1647,13 @@ function IpsecTunnelsSubTab() {
         accessorKey: 'status',
         header: 'Deploy Saga State',
         cell: ({ row }) => (
-          <span className="rounded bg-bg-panel px-2 py-0.5 font-mono text-[10px] uppercase text-text-dim">
+          <span
+            className={cn(
+              'rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase',
+              ipsecStatusClass(ipsecTunnelStatus(row.original)),
+            )}
+            title={row.original.last_error || undefined}
+          >
             {ipsecTunnelStatus(row.original)}
           </span>
         ),
@@ -1402,22 +1868,68 @@ function IpsecTunnelsSubTab() {
         }}
       />
 
-      <ResponsiveDataView
-        data={tunnels}
-        columns={columns}
-        isLoading={isLoading}
-        emptyTitle="No IPSec tunnel intents created yet."
-        renderMobileCard={(t) => (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-sm text-text">{t.name}</span>
-              <span className="rounded bg-bg-panel px-2 py-0.5 text-[10px] uppercase text-text-dim">
-                {ipsecTunnelStatus(t)}
-              </span>
+      {sessionUnknown ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>Could not load your session, so the IPSec tunnels cannot be shown.</span>
+          <button
+            type="button"
+            onClick={() => void refetchSession()}
+            className="rounded border border-sig-crit/40 px-2 py-1 text-[11px] font-semibold hover:bg-sig-crit/10"
+          >
+            Retry
+          </button>
+        </div>
+      ) : adminOnly ? (
+        <p className="rounded-lg border border-border bg-bg-panel px-3 py-6 text-center text-xs text-text-dim">
+          IPSec provisioning is admin-only. Ask an administrator to author, deploy or roll back a
+          tunnel.
+        </p>
+      ) : tunnelsError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>
+            Could not load the IPSec tunnels
+            {tunnelsFailure instanceof Error ? `: ${tunnelsFailure.message}` : '.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refetchTunnels()}
+            className="rounded border border-sig-crit/40 px-2 py-1 text-[11px] font-semibold hover:bg-sig-crit/10"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <ResponsiveDataView
+          data={tunnels}
+          columns={columns}
+          isLoading={isLoading || sessionLoading}
+          emptyTitle="No IPSec tunnel intents created yet."
+          renderMobileCard={(t) => (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-sm text-text">{t.name}</span>
+                <span
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+                    ipsecStatusClass(ipsecTunnelStatus(t)),
+                  )}
+                >
+                  {ipsecTunnelStatus(t)}
+                </span>
+              </div>
+              <div className="font-mono text-[10px] text-text-faint">
+                {t.a_vendor || '?'} ↔ {t.b_vendor || '?'}
+              </div>
             </div>
-          </div>
-        )}
-      />
+          )}
+        />
+      )}
 
       {discovery && discovery.found.length > 0 && (
         <div className="rounded-xl border border-border bg-bg-card p-3.5">

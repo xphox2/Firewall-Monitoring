@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Users,
   Key,
@@ -18,8 +18,24 @@ import {
   FileDown,
   Lock,
 } from 'lucide-react';
-import { apiFetch, SystemSetting, type MeResponse } from '@/lib/api';
-import { cn, formatDate, formatRelativeTime } from '@/lib/utils';
+import { apiFetch, ApiError, hasMinRole, setSuppressAuthRedirect, SystemSetting } from '@/lib/api';
+import { cn, formatDate, formatDateTime, formatRelativeTime } from '@/lib/utils';
+import { roleGate, roleRequirement, useSession } from '@/lib/role-gate';
+import { leaveGuardMessage, useLeaveGuard } from '@/lib/leave-guard';
+import { usePasskeyConfig } from '@/lib/passkey-config';
+import { timezoneError, timezoneOptions } from '@/lib/timezones';
+import { flowReclassText } from '@/lib/flow-view';
+import type { FlowReclassStatus } from '@/lib/flows';
+import { useTheme } from '@/lib/theme';
+import {
+  AUDIT_RANGES,
+  DEFAULT_AUDIT_FILTERS,
+  auditFilterChips,
+  parseAuditUrl,
+  writeAuditUrl,
+} from '@/lib/audit-url';
+import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { MIN_PASSWORD_LENGTH } from '@/components/ui/step-up-auth-dialog';
 import { DISPLAY_SETTINGS_QUERY_KEY } from '@/lib/display-timezone';
 import {
   describeFlowSource,
@@ -80,28 +96,73 @@ interface AuditLogEntry {
   user_agent: string;
 }
 
+/**
+ * The lowest role each tab is useful to.
+ *
+ * It mirrors the server's role maps: users, tokens, the settings list and
+ * the flow-classification endpoints are admin-only, so a non-admin opening
+ * those tabs only ever saw errors. Reports (preview, send), the audit log
+ * and the profile are open to the other roles.
+ */
+const TAB_MIN_ROLE: Record<SystemSubTab, 'viewer' | 'admin'> = {
+  users: 'admin',
+  tokens: 'admin',
+  display: 'admin',
+  reports: 'viewer',
+  audit: 'viewer',
+  profile: 'viewer',
+};
+
+const SYSTEM_TABS: { id: SystemSubTab; label: string; icon: typeof Users }[] = [
+  { id: 'users', label: 'Users & RBAC', icon: Users },
+  { id: 'tokens', label: 'API Tokens', icon: Key },
+  { id: 'display', label: 'Display & Flows', icon: Globe },
+  { id: 'reports', label: 'Email Reports', icon: FileText },
+  { id: 'audit', label: 'Audit Log', icon: History },
+  { id: 'profile', label: 'My Profile & 2FA', icon: UserCheck },
+];
+
 export function SystemWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = (searchParams.get('tab') as SystemSubTab) || 'users';
+  const { data: me, isPending: mePending } = useSession();
+  const role = me?.role;
+  const tabs = SYSTEM_TABS.filter((t) => hasMinRole(role, TAB_MIN_ROLE[t.id]));
+  const requested = searchParams.get('tab') as SystemSubTab | null;
+  const requestedKnown = SYSTEM_TABS.some((t) => t.id === requested);
+  /*
+   * The tab on screen.
+   *
+   * A tab the role may not use falls back to the first one it may (a viewer
+   * deep-linking to Users lands on the reports, not on an error page). With
+   * no tab in the URL an admin opens on Users, everyone else on their
+   * profile.
+   */
+  const fallback: SystemSubTab = hasMinRole(role, 'admin') ? 'users' : 'profile';
+  const activeTab: SystemSubTab =
+    requested && requestedKnown && hasMinRole(role, TAB_MIN_ROLE[requested]) ? requested : fallback;
+  // The session is not known yet and the URL asks for an admin tab: wait,
+  // rather than flashing the profile and then jumping.
+  const waitingForSession =
+    !me && mePending && !!requested && requestedKnown && TAB_MIN_ROLE[requested] === 'admin';
 
+  const { toast: guardToast } = useToast();
   const setTab = (tab: SystemSubTab) => {
+    // Switching the tab unmounts the panel on screen. If it is showing a
+    // value the server will not show again (a new API token, recovery
+    // codes), the switch is refused exactly as a shell link would be.
+    const guarded = tab !== activeTab ? leaveGuardMessage() : null;
+    if (guarded) {
+      guardToast({ title: 'Not yet', description: guarded, variant: 'warning' });
+      return;
+    }
     setSearchParams({ tab }, { replace: true });
   };
-
-  const tabs: { id: SystemSubTab; label: string; icon: typeof Users }[] = [
-    { id: 'users', label: 'Users & RBAC', icon: Users },
-    { id: 'tokens', label: 'API Tokens', icon: Key },
-    { id: 'display', label: 'Display & Flows', icon: Globe },
-    { id: 'reports', label: 'Email Reports', icon: FileText },
-    { id: 'audit', label: 'Audit Log', icon: History },
-    { id: 'profile', label: 'My Profile & 2FA', icon: UserCheck },
-  ];
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 border-b border-border pb-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-text">
             <Users className="h-3.5 w-3.5" />
             Configuration / System & Access
           </div>
@@ -120,6 +181,7 @@ export function SystemWorkspace() {
               <button
                 key={t.id}
                 type="button"
+                aria-pressed={activeTab === t.id}
                 onClick={() => setTab(t.id)}
                 className={cn(
                   'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
@@ -136,12 +198,27 @@ export function SystemWorkspace() {
         </div>
       </div>
 
-      {activeTab === 'users' && <UsersRbacSubTab />}
-      {activeTab === 'tokens' && <ApiTokensSubTab />}
-      {activeTab === 'display' && <DisplayAndFlowsSubTab />}
-      {activeTab === 'reports' && <EmailReportsSubTab />}
-      {activeTab === 'audit' && <AuditLogSubTab />}
-      {activeTab === 'profile' && <MyProfileSubTab />}
+      {me && requested && requestedKnown && requested !== activeTab && (
+        <p role="status" className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-[11px] text-text-dim">
+          That section {roleRequirement(TAB_MIN_ROLE[requested]).toLowerCase()}. Showing what your
+          role can open instead.
+        </p>
+      )}
+
+      {waitingForSession ? (
+        <div role="status" className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
+          Loading your session…
+        </div>
+      ) : (
+        <>
+          {activeTab === 'users' && <UsersRbacSubTab />}
+          {activeTab === 'tokens' && <ApiTokensSubTab />}
+          {activeTab === 'display' && <DisplayAndFlowsSubTab />}
+          {activeTab === 'reports' && <EmailReportsSubTab />}
+          {activeTab === 'audit' && <AuditLogSubTab />}
+          {activeTab === 'profile' && <MyProfileSubTab />}
+        </>
+      )}
     </div>
   );
 }
@@ -153,16 +230,23 @@ function UsersRbacSubTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: usersList, isLoading } = useQuery({
+  const {
+    data: usersList,
+    isLoading,
+    isError: usersError,
+    error: usersFailure,
+    refetch: refetchUsers,
+  } = useQuery({
     queryKey: ['admin-users'],
-    queryFn: () => apiFetch<AdminUser[]>('/admin/api/users'),
+    queryFn: () => apiFetch<AdminUser[] | null>('/admin/api/users'),
   });
 
   const users = usersList ?? [];
-  const { data: me } = useQuery({
-    queryKey: ['me'],
-    queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
-  });
+  const { data: me } = useSession();
+  // "Remove passkeys" is only offered when passkeys exist on this server.
+  const { availability: passkeys } = usePasskeyConfig();
+  const [userToResetPassword, setUserToResetPassword] = useState<AdminUser | null>(null);
+  const [userToReset2fa, setUserToReset2fa] = useState<AdminUser | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [newUsername, setNewUsername] = useState('');
@@ -222,6 +306,7 @@ function UsersRbacSubTab() {
     mutationFn: async (id: number) => apiFetch(`/admin/api/users/${id}/reset-2fa`, { method: 'POST' }),
     onSuccess: () => {
       toast({ title: 'User 2FA reset', variant: 'info' });
+      setUserToReset2fa(null);
       queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     },
     onError: (err: Error) => {
@@ -253,6 +338,7 @@ function UsersRbacSubTab() {
         note: 'Password reset. Every session was revoked and all passkeys removed. Copy the temporary password now.',
         title: 'Password reset',
       });
+      setUserToResetPassword(null);
       toast({ title: 'Password reset', variant: 'success' });
       queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     },
@@ -290,7 +376,15 @@ function UsersRbacSubTab() {
         header: 'User',
         cell: ({ row }) => (
           <div>
-            <div className="font-semibold text-text">{row.original.username}</div>
+            <div className="font-semibold text-text">
+              {/* Its own element: the name stays an exact, selectable value next to the marker. */}
+              <span>{row.original.username}</span>
+              {row.original.id === me?.id && (
+                <span className="ml-1.5 rounded bg-accent/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-accent-text">
+                  you
+                </span>
+              )}
+            </div>
             {row.original.email && (
               <div className="text-[11px] text-text-dim">{row.original.email}</div>
             )}
@@ -359,67 +453,85 @@ function UsersRbacSubTab() {
       {
         id: 'actions',
         header: '',
-        cell: ({ row }) => (
-          <div className="flex items-center justify-end gap-1.5">
-            <button
-              type="button"
-              disabled={row.original.id === me?.id}
-              title={row.original.id === me?.id ? 'You cannot disable your own account' : undefined}
-              onClick={() =>
-                toggleDisabledMutation.mutate({
-                  id: row.original.id,
-                  disabled: !row.original.disabled,
-                })
-              }
-              className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:opacity-40"
-            >
-              {row.original.disabled ? 'Enable' : 'Disable'}
-            </button>
-            <button
-              type="button"
-              onClick={() => resetPasswordMutation.mutate(row.original.id)}
-              disabled={resetPasswordMutation.isPending}
-              className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:opacity-40"
-            >
-              Reset password
-            </button>
-            {row.original.totp_enabled && (
+        cell: ({ row }) => {
+          /*
+           * Your own row has no account actions. Resetting your own
+           * password or 2FA from here, or deleting yourself, ends the very
+           * session doing it; the profile tab is where your own credentials
+           * are changed.
+           */
+          if (row.original.id === me?.id) {
+            return (
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <span className="text-[11px] text-text-faint">
+                  Your own account — use My Profile
+                </span>
+                <button
+                  type="button"
+                  disabled
+                  title="You cannot disable your own account"
+                  className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim disabled:opacity-40"
+                >
+                  Disable
+                </button>
+              </div>
+            );
+          }
+          return (
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
               <button
                 type="button"
-                onClick={() => reset2faMutation.mutate(row.original.id)}
-                className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
+                onClick={() =>
+                  toggleDisabledMutation.mutate({
+                    id: row.original.id,
+                    disabled: !row.original.disabled,
+                  })
+                }
+                className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:opacity-40"
               >
-                Reset 2FA
+                {row.original.disabled ? 'Enable' : 'Disable'}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setUserToClearPasskeys(row.original)}
-              className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
-              title="Remove every passkey for this user"
-            >
-              Passkeys
-            </button>
-            <button
-              type="button"
-              onClick={() => setUserToDelete(row.original)}
-              className="rounded border border-sig-crit/30 bg-sig-crit/10 p-1 text-sig-crit-text hover:bg-sig-crit/20"
-              title="Delete user"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ),
+              <button
+                type="button"
+                onClick={() => setUserToResetPassword(row.original)}
+                className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:opacity-40"
+              >
+                Reset password
+              </button>
+              {row.original.totp_enabled && (
+                <button
+                  type="button"
+                  onClick={() => setUserToReset2fa(row.original)}
+                  className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
+                >
+                  Reset 2FA
+                </button>
+              )}
+              {passkeys !== 'disabled' && (
+                <button
+                  type="button"
+                  onClick={() => setUserToClearPasskeys(row.original)}
+                  className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
+                  title="Remove every passkey for this user"
+                >
+                  Remove passkeys
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setUserToDelete(row.original)}
+                className="rounded border border-sig-crit/30 bg-sig-crit/10 p-1 text-sig-crit-text hover:bg-sig-crit/20"
+                aria-label={`Delete user ${row.original.username}`}
+                title="Delete user"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          );
+        },
       },
     ],
-    [
-      updateRoleMutation,
-      reset2faMutation,
-      deleteUserMutation,
-      resetPasswordMutation,
-      toggleDisabledMutation,
-      me?.id,
-    ]
+    [updateRoleMutation, toggleDisabledMutation, me?.id, passkeys]
   );
 
   return (
@@ -445,11 +557,17 @@ function UsersRbacSubTab() {
         data={users}
         columns={columns}
         isLoading={isLoading}
+        isError={usersError}
+        error={usersFailure}
+        onRetry={() => void refetchUsers()}
         emptyTitle="No users found."
         renderMobileCard={(u) => (
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-sm text-text">{u.username}</span>
+              <span className="font-semibold text-sm text-text">
+                <span>{u.username}</span>
+                {u.id === me?.id ? <span className="font-normal text-text-dim"> (you)</span> : null}
+              </span>
               <span className="rounded bg-accent/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-accent-text">
                 {u.role}
               </span>
@@ -475,7 +593,7 @@ function UsersRbacSubTab() {
             </Button>
             <Button  className="px-4"
               type="button"
-              disabled={!newUsername.trim() || createUserMutation.isPending}
+              disabled={newUsername.trim().length < 3 || createUserMutation.isPending}
               onClick={() => createUserMutation.mutate()}
               
             >
@@ -486,7 +604,10 @@ function UsersRbacSubTab() {
       >
         <div className="space-y-4">
           <div>
-            <Field label="Username">
+            <Field
+              label="Username"
+              hint="At least 3 characters. Usernames are permanent — they identify the account in the audit log."
+            >
               <Input
                 type="text"
                 value={newUsername}
@@ -570,6 +691,32 @@ function UsersRbacSubTab() {
       </SlideOverDrawer>
 
       <ConfirmDialog
+        open={!!userToResetPassword}
+        onOpenChange={(open) => {
+          if (!open) setUserToResetPassword(null);
+        }}
+        title={`Reset the password of ${userToResetPassword?.username ?? ''}?`}
+        description="A new temporary password is generated and shown once. Every session of this user is signed out, all their passkeys are removed, and they must change the password at the next sign-in."
+        confirmLabel="Reset password"
+        destructive
+        pending={resetPasswordMutation.isPending}
+        onConfirm={() => userToResetPassword && resetPasswordMutation.mutate(userToResetPassword.id)}
+      />
+
+      <ConfirmDialog
+        open={!!userToReset2fa}
+        onOpenChange={(open) => {
+          if (!open) setUserToReset2fa(null);
+        }}
+        title={`Reset two-factor authentication for ${userToReset2fa?.username ?? ''}?`}
+        description="Their authenticator and recovery codes stop working and the account signs in with the password alone until they enrol again."
+        confirmLabel="Reset 2FA"
+        destructive
+        pending={reset2faMutation.isPending}
+        onConfirm={() => userToReset2fa && reset2faMutation.mutate(userToReset2fa.id)}
+      />
+
+      <ConfirmDialog
         open={!!userToClearPasskeys}
         onOpenChange={(open) => {
           if (!open) setUserToClearPasskeys(null);
@@ -612,10 +759,17 @@ function ApiTokensSubTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: tokensList, isLoading } = useQuery({
+  const {
+    data: tokensList,
+    isLoading,
+    isError: tokensError,
+    error: tokensFailure,
+    refetch: refetchTokens,
+  } = useQuery({
     queryKey: ['api-tokens'],
-    queryFn: () => apiFetch<APITokenRow[]>('/admin/api/tokens'),
+    queryFn: () => apiFetch<APITokenRow[] | null>('/admin/api/tokens'),
   });
+  const [tokenToRevoke, setTokenToRevoke] = useState<APITokenRow | null>(null);
 
   const tokens = tokensList ?? [];
 
@@ -624,6 +778,12 @@ function ApiTokensSubTab() {
   const [tokenExpiryDays, setTokenExpiryDays] = useState('0');
   const [mintedSecret, setMintedSecret] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  // The token is shown exactly once. Until it is dismissed, a reload or a
+  // jump through the command palette would lose it.
+  useLeaveGuard(
+    mintedSecret !== null,
+    'The new API token is shown only once. Copy it, then press "Done" before leaving.',
+  );
 
   const createTokenMutation = useMutation({
     mutationFn: async () =>
@@ -653,6 +813,7 @@ function ApiTokensSubTab() {
     mutationFn: async (id: number) => apiFetch(`/admin/api/tokens/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
       toast({ title: 'API token revoked', variant: 'info' });
+      setTokenToRevoke(null);
       queryClient.invalidateQueries({ queryKey: ['api-tokens'] });
     },
     onError: (err: Error) => {
@@ -744,7 +905,7 @@ function ApiTokensSubTab() {
             {!row.original.revoked_at && (
               <button
                 type="button"
-                onClick={() => revokeMutation.mutate(row.original.id)}
+                onClick={() => setTokenToRevoke(row.original)}
                 className="flex items-center gap-1 rounded border border-sig-crit/30 bg-sig-crit/10 px-2.5 py-1 text-xs font-medium text-sig-crit-text hover:bg-sig-crit/20"
               >
                 <Trash2 className="h-3 w-3" />
@@ -755,7 +916,7 @@ function ApiTokensSubTab() {
         ),
       },
     ],
-    [revokeMutation]
+    []
   );
 
   return (
@@ -768,6 +929,8 @@ function ApiTokensSubTab() {
             type="text"
             value={tokenName}
             onChange={(e) => setTokenName(e.target.value)}
+            aria-label="Token name (at least 3 characters)"
+            minLength={3}
             placeholder="Token description (e.g. Grafana Reader)"
             className="sm:col-span-2 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs text-text"
           />
@@ -783,6 +946,7 @@ function ApiTokensSubTab() {
             className="rounded-md border border-border bg-bg-panel px-3 py-1.5 font-mono text-xs text-text"
           />
           <Select  className="rounded-md px-3 py-1.5"
+            aria-label="Token scope"
             value={tokenScope}
             onChange={(e) => setTokenScope(e.target.value as 'read' | 'write' | 'admin')}
             
@@ -793,7 +957,8 @@ function ApiTokensSubTab() {
           </Select>
           <button
             type="button"
-            disabled={!tokenName.trim() || createTokenMutation.isPending}
+            disabled={tokenName.trim().length < 3 || createTokenMutation.isPending}
+            title={tokenName.trim().length < 3 ? 'Give the token a name of at least 3 characters' : undefined}
             onClick={() => createTokenMutation.mutate()}
             className="flex items-center justify-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
           >
@@ -812,18 +977,42 @@ function ApiTokensSubTab() {
                 {mintedSecret}
               </code>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard.writeText(mintedSecret);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 2000);
-              }}
-              className="flex items-center gap-1.5 rounded-md bg-bg-card px-3 py-1.5 text-xs font-semibold text-text border border-border shrink-0"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-sig-ok-text" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? 'Copied' : 'Copy Token'}
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const done = navigator.clipboard
+                    ? navigator.clipboard.writeText(mintedSecret)
+                    : Promise.reject(new Error('clipboard unavailable'));
+                  void done
+                    .then(() => {
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 2000);
+                    })
+                    .catch(() =>
+                      toast({
+                        title: 'Copy failed',
+                        description: 'Select the token and copy it manually.',
+                        variant: 'error',
+                      }),
+                    );
+                }}
+                className="flex items-center gap-1.5 rounded-md bg-bg-card px-3 py-1.5 text-xs font-semibold text-text border border-border"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-sig-ok-text" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? 'Copied' : 'Copy Token'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMintedSecret(null);
+                  setCopied(false);
+                }}
+                className="rounded-md border border-border bg-bg-card px-3 py-1.5 text-xs font-medium text-text-dim hover:text-text"
+              >
+                Done
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -832,6 +1021,9 @@ function ApiTokensSubTab() {
         data={tokens}
         columns={columns}
         isLoading={isLoading}
+        isError={tokensError}
+        error={tokensFailure}
+        onRetry={() => void refetchTokens()}
         emptyTitle="No active API tokens."
         renderMobileCard={(t) => (
           <div className="space-y-1.5">
@@ -842,8 +1034,33 @@ function ApiTokensSubTab() {
               </span>
             </div>
             <div className="text-xs font-mono text-text-dim">{t.prefix}…</div>
+            {!t.revoked_at && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setTokenToRevoke(t);
+                }}
+                className="rounded border border-sig-crit/30 bg-sig-crit/10 px-2.5 py-1 text-xs font-medium text-sig-crit-text"
+              >
+                Revoke
+              </button>
+            )}
           </div>
         )}
+      />
+
+      <ConfirmDialog
+        open={!!tokenToRevoke}
+        onOpenChange={(open) => {
+          if (!open) setTokenToRevoke(null);
+        }}
+        title={`Revoke the API token "${tokenToRevoke?.name ?? ''}"?`}
+        description="Anything using this token stops working at once. A revoked token cannot be restored; a new one has to be minted and deployed."
+        confirmLabel="Revoke token"
+        destructive
+        pending={revokeMutation.isPending}
+        onConfirm={() => tokenToRevoke && revokeMutation.mutate(tokenToRevoke.id)}
       />
     </div>
   );
@@ -884,20 +1101,37 @@ function DisplayAndFlowsSubTab() {
    * response envelope, so they only arrive because the API client keeps
    * them (see `unwrapEnvelope` in lib/api.ts).
    */
-  const { data: backfillStatus } = useQuery({
+  const {
+    data: backfillStatus,
+    error: backfillFailure,
+    refetch: refetchBackfill,
+  } = useQuery({
     queryKey: ['normalize-backfill'],
     queryFn: () =>
       apiFetch<{
+        id?: number;
         status?: string;
         rows_scanned?: number;
         rows_written?: number;
         error?: string;
         resumable?: boolean;
         hint?: string;
-        history?: Array<{ id?: number; status?: string; finished_at?: string }>;
+        history?: Array<{ id?: number; status?: string; finished_at?: string | null }> | null;
       }>('/admin/api/normalize/backfill/status'),
     refetchInterval: 10_000,
   });
+  // The status answers 404 until a job was ever queued: that is "idle", not
+  // a failure. Any other failure must not read as idle.
+  const backfillNeverRun = backfillFailure instanceof ApiError && backfillFailure.status === 404;
+  const backfillUnavailable = !!backfillFailure && !backfillNeverRun;
+  // The worker's active states (`GetActiveNormalizeBackfillJob`): Cancel
+  // applies to these, and a new start would only be refused while one runs.
+  const backfillActive = ['pending', 'running', 'paused', 'cancelling'].includes(
+    backfillStatus?.status ?? '',
+  );
+  // `cancelling` is already on its way out; asking again would be a 409.
+  const backfillCancellable = backfillActive && backfillStatus?.status !== 'cancelling';
+  const { data: sessionMe } = useSession();
 
   /*
    * The networks that count as INTERNAL right now.
@@ -943,6 +1177,50 @@ function DisplayAndFlowsSubTab() {
 
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [backfillAuthOpen, setBackfillAuthOpen] = useState(false);
+  const [backfillResumeOpen, setBackfillResumeOpen] = useState(false);
+  const [backfillCancelOpen, setBackfillCancelOpen] = useState(false);
+  const [reclassifyConfirmOpen, setReclassifyConfirmOpen] = useState(false);
+
+  const cancelBackfillMutation = useMutation({
+    mutationFn: async () =>
+      apiFetch<{ status?: string }>('/admin/api/normalize/backfill/cancel', { method: 'POST' }),
+    onSuccess: (job) => {
+      setBackfillCancelOpen(false);
+      toast({
+        title: job?.status === 'cancelling' ? 'Backfill stopping' : 'Backfill cancelled',
+        description:
+          job?.status === 'cancelling'
+            ? 'The worker stops after the current batch. The job can be resumed later.'
+            : 'The job can be resumed later.',
+        variant: 'info',
+      });
+      queryClient.invalidateQueries({ queryKey: ['normalize-backfill'] });
+    },
+    onError: (err: Error) => {
+      setBackfillCancelOpen(false);
+      toast({ title: 'Could not cancel the backfill', description: err.message, variant: 'error' });
+      queryClient.invalidateQueries({ queryKey: ['normalize-backfill'] });
+    },
+  });
+
+  /*
+   * Where the history rewrite stands. The status sits next to the setting
+   * it belongs to: without it the operator pressed "Reclassify" and had to
+   * open the Flows page to learn whether anything happened.
+   */
+  const { data: reclassStatus } = useQuery({
+    queryKey: ['flow-reclass-status'],
+    queryFn: () => apiFetch<FlowReclassStatus | null>('/admin/api/flows/reclassify/status'),
+    refetchInterval: 30_000,
+  });
+  const reclassRunning = flowReclassText(reclassStatus);
+  const reclassText =
+    reclassRunning ||
+    (reclassStatus?.phase === 'done'
+      ? reclassStatus.vacuum_hint
+        ? 'Flow history is classified with the current networks. The rewrite left dead rows behind. To reclaim the space, run VACUUM (PARALLEL 0, ANALYZE) flow_rollups with maintenance_work_mem set to 1GB for that session. docs/OPERATIONS.md has the exact command.'
+        : 'Flow history is classified with the current networks.'
+      : '');
 
   useEffect(() => {
     setDraft(serverMap);
@@ -957,11 +1235,22 @@ function DisplayAndFlowsSubTab() {
     return DISPLAY_KEYS.filter((k) => (draft[k] ?? '') !== (serverMap[k] ?? ''));
   }, [draft, serverMap]);
 
+  /*
+   * The timezone is checked BEFORE it is saved. The server stores whatever
+   * it is sent, and the value is then pushed into every console's timestamp
+   * formatting - a typo would be saved and every timestamp would silently
+   * fall back to another zone.
+   */
+  const timezoneDraft = draft.display_timezone ?? '';
+  const timezoneInvalid = dirtyKeys.includes('display_timezone') ? timezoneError(timezoneDraft) : null;
+  const timezoneChoices = useMemo(() => timezoneOptions(timezoneDraft), [timezoneDraft]);
+
   const saveMutation = useMutation({
     mutationFn: async () => {
+      if (timezoneInvalid) throw new Error(timezoneInvalid);
       const payload: SystemSetting[] = dirtyKeys.map((key) => ({
         key,
-        value: draft[key] ?? '',
+        value: (draft[key] ?? '').trim(),
         category: 'display',
       }));
       return apiFetch('/admin/api/settings', { method: 'POST', body: payload });
@@ -987,7 +1276,13 @@ function DisplayAndFlowsSubTab() {
   const reclassifyMutation = useMutation({
     mutationFn: async () => apiFetch('/admin/api/flows/reclassify', { method: 'POST' }),
     onSuccess: () => {
-      toast({ title: 'Historical flow reclassification queued', variant: 'info' });
+      toast({
+        title: 'Reclassification queued',
+        description: 'It starts within 5 minutes.',
+        variant: 'info',
+      });
+      setReclassifyConfirmOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['flow-reclass-status'] });
     },
     onError: (err: Error) => {
       toast({ title: 'Reclassification failed', description: err.message, variant: 'error' });
@@ -1015,18 +1310,33 @@ function DisplayAndFlowsSubTab() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <Field label="Display Timezone">
-              <input
-                type="text"
-                value={draft.display_timezone ?? 'America/New_York'}
+            <Field
+              label="Display Timezone"
+              error={timezoneInvalid}
+              hint={
+                timezoneInvalid
+                  ? undefined
+                  : 'Every timestamp in the console is shown in this zone, for every user.'
+              }
+            >
+              <select
+                value={timezoneDraft}
                 onChange={(e) => setDraft((p) => ({ ...p, display_timezone: e.target.value }))}
-                placeholder="America/New_York"
-                className="w-full rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-mono text-text"
-              />
+                className="w-full rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs text-text"
+              >
+                {timezoneChoices.map((tz) => (
+                  <option key={tz.value} value={tz.value}>
+                    {tz.label}
+                  </option>
+                ))}
+              </select>
             </Field>
           </div>
           <div>
-            <Field label="Health Refresh Interval (15-3600s)">
+            <Field
+              label="Health Refresh Interval (15-3600s)"
+              hint="How often the system-health snapshot is rebuilt in the background (blank = 60 s). It is a multi-second aggregation over the largest tables, so short intervals cost real I/O; it is skipped while nobody has the dashboard open."
+            >
               <input
                 type="number"
                 min={15}
@@ -1092,13 +1402,16 @@ function DisplayAndFlowsSubTab() {
               Internal Network Flow Classification
             </h2>
             <p className="text-xs text-text-dim mt-0.5">
-              Defines which CIDRs are treated as internal for ingress/egress/lateral flow directionality.
+              Flows between one of your networks and the internet are Outbound or Inbound; flows
+              between two of yours are Internal. Private ranges (10/8, 172.16/12, 192.168/16,
+              CGNAT, link-local, ULA) always count as yours. Changes apply to new traffic at once;
+              older history keeps the rule it was recorded under until you reapply.
             </p>
           </div>
           <button
             type="button"
             disabled={reclassifyMutation.isPending}
-            onClick={() => reclassifyMutation.mutate()}
+            onClick={() => setReclassifyConfirmOpen(true)}
             className="flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-2.5 py-1.5 text-xs font-medium text-text hover:bg-bg-hover"
           >
             <RefreshCw className="h-3.5 w-3.5 text-accent" />
@@ -1115,16 +1428,25 @@ function DisplayAndFlowsSubTab() {
             }
             className="h-4 w-4 rounded accent-accent"
           />
-          Auto-include RFC1918 & Device Interface Subnets
+          Also derive your networks from the monitored devices (interface addresses and subnets)
         </label>
 
+        {reclassText && (
+          <p role="status" className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-[11px] text-text-dim">
+            {reclassText}
+          </p>
+        )}
+
         <div>
-          <Field label="Additional Internal CIDRs (comma or newline separated)">
+          <Field
+            label="Your public networks (comma or newline separated)"
+            hint="Private ranges always count, so list your PUBLIC ranges here. IPv6 ranges must be listed by hand."
+          >
             <textarea
               rows={3}
               value={draft.flow_internal_networks ?? ''}
               onChange={(e) => setDraft((p) => ({ ...p, flow_internal_networks: e.target.value }))}
-              placeholder="10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16"
+              placeholder="203.0.113.0/24, 2001:db8:100::/48"
               className="w-full rounded-md border border-border bg-bg-panel p-2.5 text-xs font-mono text-text focus:border-accent focus:outline-hidden"
             />
           </Field>
@@ -1191,7 +1513,19 @@ function DisplayAndFlowsSubTab() {
           <div>
             <div className="text-xs font-semibold text-text">Normalized Event Backfill</div>
             <div className="text-[11px] text-text-dim">
-              Status: <span className="font-mono">{backfillStatus?.status || 'idle'}</span>
+              Status:{' '}
+              <span className="font-mono">
+                {backfillUnavailable ? 'unavailable' : backfillStatus?.status || 'idle'}
+              </span>
+              {backfillUnavailable ? (
+                <button
+                  type="button"
+                  onClick={() => void refetchBackfill()}
+                  className="ml-1.5 rounded border border-border bg-bg-panel px-1.5 py-0.5 text-[10px] font-semibold text-text"
+                >
+                  Retry
+                </button>
+              ) : null}
               {backfillStatus?.rows_scanned != null ? (
                 <span className="font-mono text-text-faint">
                   {' '}
@@ -1206,11 +1540,6 @@ function DisplayAndFlowsSubTab() {
             {backfillStatus?.hint ? (
               <div className="mt-1 text-[11px] text-text-faint">{backfillStatus.hint}</div>
             ) : null}
-            {backfillStatus?.resumable ? (
-              <div className="mt-1 text-[11px] text-sig-warn-text">
-                The job can be resumed from where it stopped.
-              </div>
-            ) : null}
             {backfillStatus?.history && backfillStatus.history.length > 0 ? (
               <div className="mt-1.5">
                 <div className="text-[10px] uppercase tracking-wider text-text-faint">
@@ -1220,21 +1549,45 @@ function DisplayAndFlowsSubTab() {
                   {backfillStatus.history.slice(0, 5).map((h, i) => (
                     <li key={h.id ?? i} className="font-mono text-[10px] text-text-faint">
                       {h.status ?? 'unknown'}
-                      {h.finished_at ? ` · ${h.finished_at.slice(0, 16).replace('T', ' ')}` : ''}
+                      {h.finished_at ? ` · ${formatDateTime(h.finished_at)}` : ''}
                     </li>
                   ))}
                 </ul>
               </div>
             ) : null}
           </div>
-          <button
-            type="button"
-            onClick={() => setBackfillAuthOpen(true)}
-            className="flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-hover"
-          >
-            <Lock className="h-3.5 w-3.5 text-accent" />
-            Start Backfill
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+            {backfillStatus?.resumable ? (
+              <button
+                type="button"
+                onClick={() => setBackfillResumeOpen(true)}
+                title="Continue the stopped job from where it stopped"
+                className="flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-hover"
+              >
+                <Lock className="h-3.5 w-3.5 text-accent" />
+                Resume
+              </button>
+            ) : null}
+            {backfillCancellable ? (
+              <button
+                type="button"
+                onClick={() => setBackfillCancelOpen(true)}
+                className="rounded-md border border-sig-crit/30 bg-sig-crit/10 px-3 py-1.5 text-xs font-medium text-sig-crit-text hover:bg-sig-crit/20"
+              >
+                Cancel backfill
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setBackfillAuthOpen(true)}
+              disabled={backfillActive}
+              title={backfillActive ? 'A backfill job is already active' : undefined}
+              className="flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-hover disabled:opacity-40"
+            >
+              <Lock className="h-3.5 w-3.5 text-accent" />
+              Start Backfill
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1244,6 +1597,8 @@ function DisplayAndFlowsSubTab() {
         title="Start Normalized Event Backfill"
         description="Re-parses historical raw syslog rows into net_events and sec_events. Enter your admin password to confirm."
         confirmLabel="Start Backfill"
+        // The server re-checks the 2FA code too when the account has 2FA.
+        totpEnabled={sessionMe?.totp_enabled}
         onConfirm={async ({ password, totp_code }) => {
           await apiFetch('/admin/api/normalize/backfill', {
             method: 'POST',
@@ -1254,12 +1609,57 @@ function DisplayAndFlowsSubTab() {
         }}
       />
 
+      <StepUpAuthDialog
+        open={backfillResumeOpen}
+        onOpenChange={setBackfillResumeOpen}
+        title="Resume Normalized Event Backfill"
+        description="Continues the stopped job from its cursor. The disk headroom is checked again over what is left. Enter your admin password to confirm."
+        confirmLabel="Resume Backfill"
+        totpEnabled={sessionMe?.totp_enabled}
+        onConfirm={async ({ password, totp_code }) => {
+          try {
+            await apiFetch('/admin/api/normalize/backfill/resume', {
+              method: 'POST',
+              body: { password, totp_code },
+            });
+          } finally {
+            // A refusal (another job active, no longer resumable) changes
+            // what the panel should offer, so the status is re-read either way.
+            queryClient.invalidateQueries({ queryKey: ['normalize-backfill'] });
+          }
+          toast({ title: 'Backfill resumed', variant: 'success' });
+        }}
+      />
+
+      <ConfirmDialog
+        open={backfillCancelOpen}
+        onOpenChange={setBackfillCancelOpen}
+        title="Cancel the backfill?"
+        description="A queued job is cancelled at once; a running or paused job stops after its current batch. The cursor is kept, so the job can be resumed later."
+        confirmLabel="Cancel backfill"
+        cancelLabel="Keep running"
+        destructive
+        pending={cancelBackfillMutation.isPending}
+        onConfirm={() => cancelBackfillMutation.mutate()}
+      />
+
+      <ConfirmDialog
+        open={reclassifyConfirmOpen}
+        onOpenChange={setReclassifyConfirmOpen}
+        title="Reapply the classification to history?"
+        description="Re-classifies all stored flow history with the current networks. This rewrites most flow rows in the background — hours of work on a large database, run a couple of minutes at a time. A run already in progress restarts from the beginning."
+        confirmLabel="Reapply"
+        pending={reclassifyMutation.isPending}
+        onConfirm={() => reclassifyMutation.mutate()}
+      />
+
       <StickySaveBar
         isDirty={dirtyKeys.length > 0}
         dirtyCount={dirtyKeys.length}
         isSaving={saveMutation.isPending}
         onSave={() => saveMutation.mutate()}
         onDiscard={() => setDraft(serverMap)}
+        summaryText={timezoneInvalid ?? undefined}
       />
     </div>
   );
@@ -1282,24 +1682,47 @@ function EmailReportsSubTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: settingsList } = useQuery({
+  const { data: me } = useSession();
+  /*
+   * The schedule lives in the settings list, which is admin-only on the
+   * server. A non-admin does not request it (it would only 403): they keep
+   * the preview, the exports and - for operators - "Send now", and the
+   * schedule is shown disabled.
+   */
+  const scheduleGate = roleGate(me?.role, 'admin');
+  const sendGate = roleGate(me?.role, 'operator');
+  const { theme: appTheme } = useTheme();
+
+  const {
+    data: settingsList,
+    isError: settingsError,
+    refetch: refetchSettings,
+  } = useQuery({
     queryKey: ['settings'],
-    queryFn: () => apiFetch<SystemSetting[]>('/admin/api/settings'),
+    queryFn: () => apiFetch<SystemSetting[] | null>('/admin/api/settings'),
+    enabled: scheduleGate.allowed,
   });
 
   const serverMap = useMemo(() => {
+    /*
+     * What is IN EFFECT when no row is stored - the server's own defaults
+     * (REPORT_DAILY_TIME 07:00, REPORT_TIMEZONE UTC, a missing theme is
+     * light). Only changed keys are saved, so a made-up fallback here would
+     * stay on screen as a time, a zone and a theme that are not in effect.
+     */
     const m: Record<string, string> = {
       report_daily_enabled: 'false',
-      report_daily_time: '08:00',
+      report_daily_time: '07:00',
       report_weekly_enabled: 'false',
       report_weekly_day: 'monday',
       report_recipients: '',
-      report_timezone: 'America/New_York',
-      report_email_theme: 'dark',
+      report_timezone: 'UTC',
+      report_email_theme: 'light',
     };
     for (const s of settingsList ?? []) {
-      if ((REPORT_KEYS as readonly string[]).includes(s.key)) {
-        m[s.key] = s.value ?? '';
+      // A stored BLANK means "use the default", exactly like a missing row.
+      if ((REPORT_KEYS as readonly string[]).includes(s.key) && (s.value ?? '') !== '') {
+        m[s.key] = s.value;
       }
     }
     return m;
@@ -1311,7 +1734,10 @@ function EmailReportsSubTab() {
   // The preview's own parameters. The server takes `period`, `theme` and
   // `layout`; without them the preview is always the daily dark web one.
   const [previewPeriod, setPreviewPeriod] = useState<'daily' | 'weekly'>('daily');
-  const [previewTheme, setPreviewTheme] = useState<'dark' | 'light'>('dark');
+  // The preview follows the console's Day/Night theme until a theme is picked.
+  const [pickedPreviewTheme, setPickedPreviewTheme] = useState<'dark' | 'light' | null>(null);
+  const previewTheme: 'dark' | 'light' = pickedPreviewTheme ?? (appTheme === 'light' ? 'light' : 'dark');
+  const setPreviewTheme = setPickedPreviewTheme;
   const [previewLayout, setPreviewLayout] = useState<'web' | 'email'>('web');
 
   useEffect(() => {
@@ -1321,9 +1747,13 @@ function EmailReportsSubTab() {
   const dirtyKeys = useMemo(() => {
     return REPORT_KEYS.filter((k) => (draft[k] ?? '') !== (serverMap[k] ?? ''));
   }, [draft, serverMap]);
+  const reportTimezoneInvalid = dirtyKeys.includes('report_timezone')
+    ? timezoneError(draft.report_timezone)
+    : null;
 
   const saveMutation = useMutation({
     mutationFn: async () => {
+      if (reportTimezoneInvalid) throw new Error(reportTimezoneInvalid);
       const payload: SystemSetting[] = dirtyKeys.map((key) => ({
         key,
         value: draft[key] ?? '',
@@ -1520,7 +1950,8 @@ function EmailReportsSubTab() {
             </button>
             <button
               type="button"
-              disabled={sendNowMutation.isPending}
+              disabled={sendNowMutation.isPending || !sendGate.allowed}
+              title={sendGate.reason}
               onClick={() => sendNowMutation.mutate(previewPeriod)}
               className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
             >
@@ -1530,6 +1961,32 @@ function EmailReportsSubTab() {
           </div>
         </div>
 
+        {!scheduleGate.allowed && me && (
+          <p className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-[11px] text-text-dim">
+            The report schedule {roleRequirement('admin').toLowerCase()}. You can still preview and
+            export the report{sendGate.allowed ? ', and send it now' : ''}.
+          </p>
+        )}
+        {settingsError && (
+          <p role="alert" className="rounded-lg border border-sig-crit/30 bg-sig-crit/[0.06] px-3 py-2 text-[11px] text-sig-crit-text">
+            Could not load the report schedule, so the values below are the defaults, not the
+            saved ones.{' '}
+            <button
+              type="button"
+              onClick={() => void refetchSettings()}
+              className="rounded border border-sig-crit/40 bg-bg-panel px-1.5 py-0.5 font-semibold"
+            >
+              Retry
+            </button>
+          </p>
+        )}
+
+        <fieldset
+          disabled={!scheduleGate.allowed || settingsError}
+          title={scheduleGate.reason}
+          className="space-y-4 disabled:opacity-60"
+        >
+        <legend className="sr-only">Report schedule</legend>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-lg border border-border bg-bg-panel p-3 space-y-2">
             <label className="flex items-center justify-between text-xs font-semibold text-text">
@@ -1545,7 +2002,8 @@ function EmailReportsSubTab() {
             </label>
             <input
               type="time"
-              value={draft.report_daily_time ?? '08:00'}
+              aria-label="Daily report time"
+              value={draft.report_daily_time ?? '07:00'}
               onChange={(e) => setDraft((p) => ({ ...p, report_daily_time: e.target.value }))}
               className="w-full rounded border border-border bg-bg-card px-2.5 py-1.5 text-xs font-mono text-text"
             />
@@ -1564,6 +2022,7 @@ function EmailReportsSubTab() {
               />
             </label>
             <select
+              aria-label="Weekly report day"
               value={draft.report_weekly_day ?? 'monday'}
               onChange={(e) => setDraft((p) => ({ ...p, report_weekly_day: e.target.value }))}
               className="w-full rounded border border-border bg-bg-card px-2.5 py-1.5 text-xs text-text"
@@ -1577,10 +2036,14 @@ function EmailReportsSubTab() {
           </div>
 
           <div>
-            <Field label="Report Timezone">
+            <Field
+              label="Report Timezone"
+              error={reportTimezoneInvalid}
+              hint={reportTimezoneInvalid ? undefined : 'An IANA name, e.g. UTC or Europe/Berlin.'}
+            >
               <Input mono
                 type="text"
-                value={draft.report_timezone ?? 'America/New_York'}
+                value={draft.report_timezone ?? 'UTC'}
                 onChange={(e) => setDraft((p) => ({ ...p, report_timezone: e.target.value }))}
                
               />
@@ -1590,7 +2053,7 @@ function EmailReportsSubTab() {
           <div>
             <Field label="Email Theme">
               <Select
-                value={draft.report_email_theme ?? 'dark'}
+                value={draft.report_email_theme ?? 'light'}
                 onChange={(e) => setDraft((p) => ({ ...p, report_email_theme: e.target.value }))}
                
               >
@@ -1612,6 +2075,7 @@ function EmailReportsSubTab() {
             />
           </Field>
         </div>
+        </fieldset>
       </div>
 
       <SlideOverDrawer
@@ -1660,11 +2124,12 @@ function EmailReportsSubTab() {
       </SlideOverDrawer>
 
       <StickySaveBar
-        isDirty={dirtyKeys.length > 0}
+        isDirty={scheduleGate.allowed && dirtyKeys.length > 0}
         dirtyCount={dirtyKeys.length}
         isSaving={saveMutation.isPending}
         onSave={() => saveMutation.mutate()}
         onDiscard={() => setDraft(serverMap)}
+        summaryText={reportTimezoneInvalid ?? undefined}
       />
     </div>
   );
@@ -1674,54 +2139,109 @@ function EmailReportsSubTab() {
 // SUB-TAB 5: AUDIT LOG
 // ============================================================================
 const AUDIT_PAGE_SIZE = 50;
-const AUDIT_RANGES = [
-  { value: '1', label: '1h' },
-  { value: '24', label: '24h' },
-  { value: '168', label: '7d' },
-  { value: '720', label: '30d' },
-] as const;
+
+interface AuditResponse {
+  audit_logs?: AuditLogEntry[] | null;
+  total?: number;
+}
 
 function AuditLogSubTab() {
-  const [actorFilter, setActorFilter] = useState('');
-  const [actionFilter, setActionFilter] = useState('');
-  const [rangeHours, setRangeHours] = useState('24');
+  const [searchParams, setSearchParams] = useSearchParams();
+  /*
+   * The filters live in the URL (`?hours=&actor=&action=`), so a filtered
+   * audit view can be bookmarked, shared and reloaded, and Back/Forward
+   * walk the filters. The text boxes are typed into locally and committed
+   * after a pause, so a half-typed name is not a history entry per letter.
+   */
+  const filters = useMemo(() => parseAuditUrl(searchParams), [searchParams]);
+  const [actorText, setActorText] = useState(filters.actor);
+  const [actionText, setActionText] = useState(filters.action);
   const [page, setPage] = useState(0);
   const [selectedEntry, setSelectedEntry] = useState<AuditLogEntry | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+
+  // Back/Forward (or a pasted link) changed the URL: the boxes follow it.
+  useEffect(() => {
+    // Only when the URL really differs from the box: a trailing space typed
+    // mid-word must not be eaten by the committed (trimmed) value.
+    setActorText((text) => (text.trim() === filters.actor ? text : filters.actor));
+    setActionText((text) => (text.trim() === filters.action ? text : filters.action));
+    setPage(0);
+  }, [filters.actor, filters.action, filters.hours]);
+
+  const commit = (next: Partial<typeof filters>) => {
+    setSearchParams((current) => writeAuditUrl(current, { ...parseAuditUrl(current), ...next }), {
+      replace: true,
+    });
+  };
+
+  useEffect(() => {
+    if (actorText.trim() === filters.actor && actionText.trim() === filters.action) return;
+    const timer = window.setTimeout(
+      () => commit({ actor: actorText.trim(), action: actionText.trim() }),
+      400,
+    );
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actorText, actionText]);
 
   const offset = page * AUDIT_PAGE_SIZE;
-  const { data: auditRes, isLoading } = useQuery({
-    queryKey: ['audit-logs', actorFilter, actionFilter, rangeHours, page],
-    queryFn: () => {
+  const queryClient = useQueryClient();
+  const queryKey = ['audit-logs', filters.actor, filters.action, filters.hours, page] as const;
+  const {
+    data: auditRes,
+    isLoading,
+    isError,
+    error,
+    isFetching,
+    isPlaceholderData,
+    refetch,
+  } = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => {
       const params = new URLSearchParams({
         limit: String(AUDIT_PAGE_SIZE),
         offset: String(offset),
-        hours: rangeHours,
+        hours: filters.hours,
       });
-      if (actorFilter.trim()) params.set('actor', actorFilter.trim());
-      if (actionFilter.trim()) params.set('action', actionFilter.trim());
-      return apiFetch<any>(`/admin/api/audit?${params.toString()}`);
+      if (filters.actor) params.set('actor', filters.actor);
+      if (filters.action) params.set('action', filters.action);
+      return apiFetch<AuditResponse | AuditLogEntry[] | null>(
+        `/admin/api/audit?${params.toString()}`,
+        { signal },
+      );
     },
+    // A filter change keeps the previous rows on screen under the overlay
+    // instead of blanking the table.
+    placeholderData: keepPreviousData,
   });
 
   const logs: AuditLogEntry[] = useMemo(() => {
     if (Array.isArray(auditRes)) return auditRes;
-    return auditRes?.audit_logs ?? auditRes?.items ?? auditRes?.data ?? [];
+    return auditRes?.audit_logs ?? [];
   }, [auditRes]);
   const auditTotal: number = Array.isArray(auditRes)
     ? // Bare-array fallback: we cannot know the true total, so advertise one
       // more row when the page is full instead of disabling Next.
       offset + logs.length + (logs.length === AUDIT_PAGE_SIZE ? 1 : 0)
     : Number(auditRes?.total ?? logs.length) || 0;
-  const resetAuditPage = () => setPage(0);
+
+  const loadingNewFilter = isFetching && isPlaceholderData;
+  const chips = auditFilterChips(filters);
+  // A failed reload with rows still on screen: say so, keep the rows.
+  const staleError = isError && logs.length > 0;
 
   const columns = useMemo<ColumnDef<AuditLogEntry, unknown>[]>(
     () => [
       {
         accessorKey: 'created_at',
-        header: 'When',
+        header: 'Time',
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim">
-            {formatRelativeTime(row.original.created_at)}
+          <span
+            className="font-mono text-xs text-text-dim"
+            title={formatRelativeTime(row.original.created_at)}
+          >
+            {formatDateTime(row.original.created_at)}
           </span>
         ),
       },
@@ -1734,14 +2254,19 @@ function AuditLogSubTab() {
       },
       {
         accessorKey: 'action',
-        header: 'Method & Path',
+        header: 'Action',
         cell: ({ row }) => (
           <div className="font-mono text-xs">
-            <span className="font-semibold text-accent">{row.original.method}</span>{' '}
-            <span className="text-text" title={row.original.action}>
-              {row.original.target || row.original.action}
-            </span>
+            <span className="font-semibold text-accent-text">{row.original.method}</span>{' '}
+            <span className="text-text">{row.original.action}</span>
           </div>
+        ),
+      },
+      {
+        accessorKey: 'target',
+        header: 'Target params',
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-text-dim">{row.original.target || '—'}</span>
         ),
       },
       {
@@ -1781,10 +2306,10 @@ function AuditLogSubTab() {
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="search"
-            value={actorFilter}
-            onChange={(e) => {
-              setActorFilter(e.target.value);
-              resetAuditPage();
+            value={actorText}
+            onChange={(e) => setActorText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commit({ actor: actorText.trim(), action: actionText.trim() });
             }}
             placeholder="Filter by username..."
             aria-label="Filter by actor"
@@ -1792,65 +2317,126 @@ function AuditLogSubTab() {
           />
           <input
             type="search"
-            value={actionFilter}
-            onChange={(e) => {
-              setActionFilter(e.target.value);
-              resetAuditPage();
+            value={actionText}
+            onChange={(e) => setActionText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commit({ actor: actorText.trim(), action: actionText.trim() });
             }}
             placeholder="Filter by route..."
             aria-label="Filter by action route"
             className="rounded-md border border-border bg-bg-card px-3 py-1.5 font-mono text-xs text-text"
           />
-          <select
-            value={rangeHours}
-            onChange={(e) => {
-              setRangeHours(e.target.value);
-              resetAuditPage();
-            }}
+          <div
+            role="group"
             aria-label="Audit time range"
-            className="rounded-md border border-border bg-bg-card px-2.5 py-1.5 text-xs text-text"
+            className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1"
           >
             {AUDIT_RANGES.map((r) => (
-              <option key={r.value} value={r.value}>
-                Last {r.label}
-              </option>
+              <button
+                key={r.value}
+                type="button"
+                aria-pressed={filters.hours === r.value}
+                onClick={() => commit({ hours: r.value })}
+                className={cn(
+                  'rounded px-2 py-1 font-mono text-[11px] font-medium',
+                  filters.hours === r.value
+                    ? 'bg-accent text-on-accent'
+                    : 'text-text-dim hover:text-text',
+                )}
+              >
+                {r.label}
+              </button>
             ))}
-          </select>
+          </div>
           <button
             type="button"
-            onClick={() => {
-              setActorFilter('');
-              setActionFilter('');
-              setRangeHours('24');
-              resetAuditPage();
-            }}
-            className="rounded-md border border-border bg-bg-panel px-2.5 py-1.5 text-[11px] text-text-dim hover:text-text"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-bg-panel px-2.5 py-1.5 text-[11px] text-text-dim hover:text-text disabled:opacity-50"
           >
-            Clear
+            <RefreshCw className={cn('h-3 w-3', isFetching && 'animate-spin motion-reduce:animate-none')} />
+            Refresh
           </button>
         </div>
       </div>
 
-      <ResponsiveDataView
-        data={logs}
-        columns={columns}
-        isLoading={isLoading}
-        onRowClick={(row) => setSelectedEntry(row)}
-        emptyTitle="No audit entries matching filter."
-        renderMobileCard={(entry) => (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-xs text-text">{entry.actor}</span>
-              <span className="font-mono text-[11px] text-text-dim">
-                {formatRelativeTime(entry.created_at)}
-              </span>
+      {/* The active filters at a glance, each removable on its own. */}
+      {chips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" aria-label="Active filters">
+          {chips.map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              onClick={() => commit({ [chip.key]: DEFAULT_AUDIT_FILTERS[chip.key] })}
+              aria-label={`Remove filter ${chip.label}`}
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-bg-panel px-2 py-0.5 text-[11px] text-text-dim hover:text-text"
+            >
+              {chip.label}
+              <span aria-hidden="true">×</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => commit(DEFAULT_AUDIT_FILTERS)}
+            className="text-[11px] font-medium text-accent-text underline-offset-2 hover:underline"
+          >
+            Clear all
+          </button>
+        </div>
+      )}
+
+      {staleError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text"
+        >
+          <span className="min-w-0 flex-1">
+            Could not load the audit log — showing the previous results.
+          </span>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="rounded border border-sig-warn/40 bg-bg-panel px-2 py-0.5 font-semibold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="fwmon-load-host" ref={hostRef}>
+        <ResponsiveDataView
+          data={logs}
+          columns={columns}
+          isLoading={isLoading}
+          isError={isError && logs.length === 0}
+          error={error}
+          onRetry={() => void refetch()}
+          onRowClick={(row) => setSelectedEntry(row)}
+          emptyTitle="No audit entries matching filter."
+          renderMobileCard={(entry) => (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-xs text-text">{entry.actor}</span>
+                <span className="font-mono text-[11px] text-text-dim">
+                  {formatDateTime(entry.created_at)}
+                </span>
+              </div>
+              <div className="font-mono text-xs text-accent-text">
+                {entry.method} {entry.action}
+              </div>
+              {entry.target && (
+                <div className="font-mono text-[11px] text-text-dim">{entry.target}</div>
+              )}
             </div>
-            <div className="font-mono text-xs text-accent">
-              {entry.method} {entry.target || entry.action}
-            </div>
-          </div>
-        )}
-      />
+          )}
+        />
+        <LoadingOverlay
+          active={loadingNewFilter}
+          label="Loading audit entries…"
+          hostRef={hostRef}
+          onCancel={() => void queryClient.cancelQueries({ queryKey: ['audit-logs'] })}
+        />
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] text-text-dim">
@@ -1884,16 +2470,21 @@ function AuditLogSubTab() {
           if (!open) setSelectedEntry(null);
         }}
         title="Audit Log Event Inspector"
-        subtitle={
-          selectedEntry ? `${selectedEntry.method} ${selectedEntry.target || selectedEntry.action}` : undefined
-        }
+        subtitle={selectedEntry ? `${selectedEntry.method} ${selectedEntry.action}` : undefined}
       >
         {selectedEntry && (
           <div className="space-y-3 text-xs">
             <div className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-bg-panel p-3">
               <div>
                 <div className="text-text-faint">Actor</div>
-                <div className="font-semibold text-text">{selectedEntry.actor}</div>
+                <div className="font-semibold text-text">
+                  {selectedEntry.actor}
+                  {selectedEntry.actor_id ? (
+                    <span className="ml-1.5 font-mono text-[11px] font-normal text-text-faint">
+                      id {selectedEntry.actor_id}
+                    </span>
+                  ) : null}
+                </div>
               </div>
               <div>
                 <div className="text-text-faint">Source IP</div>
@@ -1901,7 +2492,7 @@ function AuditLogSubTab() {
               </div>
               <div>
                 <div className="text-text-faint">Timestamp</div>
-                <div className="font-mono text-text">{selectedEntry.created_at}</div>
+                <div className="font-mono text-text">{formatDateTime(selectedEntry.created_at)}</div>
               </div>
               <div>
                 <div className="text-text-faint">HTTP Status</div>
@@ -1909,12 +2500,25 @@ function AuditLogSubTab() {
               </div>
             </div>
             <div>
-              <div className="text-xs font-semibold text-text-dim mb-1">Route & User Agent</div>
+              <div className="text-xs font-semibold text-text-dim mb-1">Action</div>
               <pre className="rounded-lg border border-border bg-bg-panel p-3 font-mono text-[11px] text-text overflow-x-auto whitespace-pre-wrap">
-                {selectedEntry.action}
-                {selectedEntry.user_agent ? `\n${selectedEntry.user_agent}` : ''}
+                {selectedEntry.method} {selectedEntry.action}
               </pre>
             </div>
+            <div>
+              <div className="text-xs font-semibold text-text-dim mb-1">Target parameters</div>
+              <pre className="rounded-lg border border-border bg-bg-panel p-3 font-mono text-[11px] text-text overflow-x-auto whitespace-pre-wrap">
+                {selectedEntry.target || '(none)'}
+              </pre>
+            </div>
+            {selectedEntry.user_agent ? (
+              <div>
+                <div className="text-xs font-semibold text-text-dim mb-1">User agent</div>
+                <pre className="rounded-lg border border-border bg-bg-panel p-3 font-mono text-[11px] text-text overflow-x-auto whitespace-pre-wrap">
+                  {selectedEntry.user_agent}
+                </pre>
+              </div>
+            ) : null}
           </div>
         )}
       </SlideOverDrawer>
@@ -1928,10 +2532,18 @@ function AuditLogSubTab() {
 function MyProfileSubTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const { data: me, isPending: mePending, isError: meError } = useQuery({
-    queryKey: ['me'],
-    queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
-  });
+  const { data: me, isPending: mePending, isError: meError } = useSession();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // `?setup=2fa` is how the sign-in offer hands over to the setup wizard.
+  const autoStartMfa = searchParams.get('setup') === '2fa';
+  const { availability: passkeys } = usePasskeyConfig();
+  /*
+   * "Also remove all my passkeys" - ticked by default, as on the server (an
+   * absent flag means remove). After a suspected compromise the password
+   * AND every passkey have to go in one step; an operator who only rotates
+   * the password unticks it. Shown only when passkeys exist on this server.
+   */
+  const [removePasskeys, setRemovePasskeys] = useState(true);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
@@ -1983,23 +2595,42 @@ function MyProfileSubTab() {
         body: {
           current_password: currentPassword,
           new_password: newPassword,
-          // The handler treats an ABSENT remove_passkeys as TRUE. A routine
-          // password rotation must not silently delete every registered
-          // passkey, so be explicit rather than relying on the default.
-          remove_passkeys: false,
+          // The handler treats an ABSENT remove_passkeys as TRUE, so the
+          // choice is always sent explicitly.
+          remove_passkeys: passkeys === 'disabled' ? false : removePasskeys,
         },
       }),
-    onSuccess: () => {
+    onMutate: () => {
+      // The change ends every session, this one included. Hold the automatic
+      // redirect so the result can be READ before the sign-in page loads.
+      setSuppressAuthRedirect(true);
+    },
+    onSuccess: (data) => {
+      const serverMessage =
+        data && typeof data === 'object' && typeof (data as { message?: unknown }).message === 'string'
+          ? (data as { message: string }).message
+          : 'Password changed successfully. Please log in again.';
       toast({
         title: 'Password updated',
-        description: 'Your passkeys were kept.',
+        description: `${serverMessage} ${
+          passkeys === 'disabled'
+            ? ''
+            : removePasskeys
+              ? 'Your passkeys were removed.'
+              : 'Your passkeys were kept.'
+        } Taking you to the sign-in page…`,
         variant: 'success',
+        sticky: true,
       });
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      window.setTimeout(() => {
+        window.location.href = '/admin/login';
+      }, 1800);
     },
     onError: (err: Error) => {
+      setSuppressAuthRedirect(false);
       toast({ title: 'Password change failed', description: err.message, variant: 'error' });
     },
   });
@@ -2030,7 +2661,10 @@ function MyProfileSubTab() {
             <div>
               <Field
                 label="Username"
-                hint={identityHint}
+                hint={
+                  identityHint ??
+                  'Usernames are permanent — they identify you in the audit log.'
+                }
               >
                 <input
                   type="text"
@@ -2103,7 +2737,7 @@ function MyProfileSubTab() {
               </Field>
             </div>
             <div>
-              <Field label="New Password">
+              <Field label="New Password" hint={`At least ${MIN_PASSWORD_LENGTH} characters.`}>
                 <input
                   type="password"
                   value={newPassword}
@@ -2134,12 +2768,29 @@ function MyProfileSubTab() {
               </Field>
             </div>
           </div>
+          {passkeys !== 'disabled' && (
+            <label className="flex items-start gap-2 text-xs text-text">
+              <input
+                type="checkbox"
+                checked={removePasskeys}
+                onChange={(e) => setRemovePasskeys(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded accent-accent"
+              />
+              <span>
+                Also remove all my passkeys
+                <span className="block text-[11px] text-text-faint">
+                  Leave this ticked if the password may have been exposed. Untick it for a routine
+                  rotation to keep signing in with your passkeys.
+                </span>
+              </span>
+            </label>
+          )}
           <div className="flex justify-end">
             <Button  className="px-4"
               type="button"
               disabled={
                 !currentPassword ||
-                newPassword.length < 8 ||
+                newPassword.length < MIN_PASSWORD_LENGTH ||
                 !passwordsMatch ||
                 changePasswordMutation.isPending
               }
@@ -2155,6 +2806,17 @@ function MyProfileSubTab() {
         <TwoFactorCard
           me={me}
           onChanged={() => queryClient.invalidateQueries({ queryKey: ['me'] })}
+          autoStart={autoStartMfa}
+          onAutoStartConsumed={() =>
+            setSearchParams(
+              (current) => {
+                const next = new URLSearchParams(current);
+                next.delete('setup');
+                return next;
+              },
+              { replace: true },
+            )
+          }
         />
         <PasskeyCard
           me={me}

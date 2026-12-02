@@ -43,17 +43,22 @@ export function ProfileAssignmentsDrawer({ open, onOpenChange, profile, onSaved 
     enabled: open && !!profile?.id,
   });
 
-  const { data: allSites = [] } = useQuery({
+  const { data: allSitesData } = useQuery({
     queryKey: ['assign-sites'],
-    queryFn: () => apiFetch<Assignment[]>('/admin/api/sites'),
+    queryFn: () => apiFetch<Assignment[] | null>('/admin/api/sites'),
     enabled: open,
   });
-  const { data: allDevices = [] } = useQuery({
+  const { data: allDevicesData } = useQuery({
     queryKey: ['assign-devices'],
-    queryFn: () => apiFetch<Assignment[]>('/admin/api/devices'),
+    queryFn: () =>
+      apiFetch<Array<Assignment & { retired_at?: string | null }> | null>('/admin/api/devices'),
     enabled: open,
   });
 
+  // Server lists can be JSON null, which a destructuring default misses.
+  const allSites = allSitesData ?? [];
+  const allDevices = allDevicesData ?? [];
+  const retiredDeviceIds = new Set(allDevices.filter((d) => d.retired_at).map((d) => d.id));
   const sites = assignments?.sites ?? [];
   const devices = assignments?.devices ?? [];
 
@@ -104,7 +109,10 @@ export function ProfileAssignmentsDrawer({ open, onOpenChange, profile, onSaved 
   const assignedSiteIds = useMemo(() => new Set(sites.map((s) => s.id)), [sites]);
   const assignedDeviceIds = useMemo(() => new Set(devices.map((d) => d.id)), [devices]);
   const availableSites = allSites.filter((s) => !assignedSiteIds.has(s.id));
-  const availableDevices = allDevices.filter((d) => !assignedDeviceIds.has(d.id));
+  // A retired device is not offered for a new assignment.
+  const availableDevices = allDevices.filter(
+    (d) => !assignedDeviceIds.has(d.id) && !d.retired_at,
+  );
 
   const busy =
     add.isPending || unassignSite.isPending || unassignDevice.isPending;
@@ -200,6 +208,7 @@ export function ProfileAssignmentsDrawer({ open, onOpenChange, profile, onSaved 
                   className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text"
                 >
                   {device.name}
+                  {retiredDeviceIds.has(device.id) ? ' (retired)' : ''}
                   <button
                     type="button"
                     aria-label={`Unassign device ${device.name}`}

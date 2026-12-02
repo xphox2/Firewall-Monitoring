@@ -1,7 +1,8 @@
 import { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, Plus, Trash2, Edit3, AlertCircle } from 'lucide-react';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, ApiError } from '@/lib/api';
+import { useRoleGate } from '@/lib/role-gate';
 import { cn, formatDateTime } from '@/lib/utils';
 import {
   RECUR_RULES,
@@ -49,35 +50,71 @@ export function MaintenanceWorkspace() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: windowsList, isLoading } = useQuery({
+  // Creating, editing and deleting a window are operator-level on the server.
+  const operatorGate = useRoleGate('operator');
+
+  const {
+    data: windowsList,
+    isLoading,
+    isError: windowsFailed,
+    error: windowsError,
+    refetch: refetchWindows,
+  } = useQuery({
     queryKey: ['maintenance-windows'],
-    queryFn: () => apiFetch<MaintenanceWindow[]>('/admin/api/maintenance-windows'),
+    queryFn: () => apiFetch<MaintenanceWindow[] | null>('/admin/api/maintenance-windows'),
   });
 
   const { data: activeList } = useQuery({
     queryKey: ['maintenance-windows-active'],
-    queryFn: () => apiFetch<MaintenanceWindow[]>('/admin/api/maintenance-windows/active'),
+    queryFn: () =>
+      apiFetch<MaintenanceWindow[] | null>('/admin/api/maintenance-windows/active'),
     refetchInterval: 30_000,
   });
 
   const windows = windowsList ?? [];
   const activeWindows = activeList ?? [];
 
-  const { data: devices = [] } = useQuery({
+  // Server lists can be JSON null (a Go nil slice), which a destructuring
+  // default does not catch.
+  const { data: devicesData } = useQuery({
     queryKey: ['maint-devices'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/devices'),
+    queryFn: () =>
+      apiFetch<Array<{
+        id: number;
+        name: string;
+        ip_address?: string;
+        retired_at?: string | null;
+      }> | null>('/admin/api/devices'),
   });
-  const { data: sites = [] } = useQuery({
+  const devices = useMemo(() => devicesData ?? [], [devicesData]);
+  const { data: sitesData } = useQuery({
     queryKey: ['maint-sites'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/sites'),
+    queryFn: () =>
+      apiFetch<Array<{ id: number; name: string; region?: string }> | null>('/admin/api/sites'),
   });
-  const { data: alertTypes = [] } = useQuery({
+  const sites = useMemo(() => sitesData ?? [], [sitesData]);
+  const { data: alertTypesData } = useQuery({
     queryKey: ['alert-types'],
     queryFn: () =>
-      apiFetch<Array<{ type: string; family: string; description: string }>>(
+      apiFetch<Array<{ type: string; family: string; description: string }> | null>(
         '/admin/api/alert-types',
       ),
   });
+  const alertTypes = useMemo(() => alertTypesData ?? [], [alertTypesData]);
+
+  // "name (address)", with the retired marker: two devices can share a name.
+  const deviceLabel = (d: { name: string; ip_address?: string; retired_at?: string | null }) =>
+    `${d.name}${d.retired_at ? ' (retired)' : ''}${d.ip_address ? ` (${d.ip_address})` : ''}`;
+  const scopeLabel = (w: MaintenanceWindow): string => {
+    if (w.device_id) {
+      const device = devices.find((d) => d.id === w.device_id);
+      return device ? deviceLabel(device) : `Device #${w.device_id}`;
+    }
+    if (w.site_id) {
+      return `Site: ${sites.find((s) => s.id === w.site_id)?.name ?? `#${w.site_id}`}`;
+    }
+    return 'All devices & sites';
+  };
   const groupedAlertTypes = useMemo(() => {
     const map = new Map<string, Array<{ type: string; description: string }>>();
     for (const info of alertTypes) {
@@ -237,6 +274,30 @@ export function MaintenanceWorkspace() {
     });
   };
 
+  const openEditor = (w: MaintenanceWindow) => {
+    setScopeMode(w.site_id ? 'site' : w.device_id ? 'device' : 'all');
+    setEditing({
+      ...w,
+      notes: w.notes ?? w.description ?? '',
+      suppress_all: w.suppress_all ?? w.suppress_alerts ?? true,
+      start_time: toLocalInput(w.start_time),
+      end_time: toLocalInput(w.end_time),
+    });
+    setDrawerOpen(true);
+  };
+
+  // The same statuses the badges show, counted (an expired one-off is neither).
+  const windowCounts = useMemo(() => {
+    let active = 0;
+    let scheduled = 0;
+    for (const w of windows) {
+      const status = maintenanceStatus(w);
+      if (status === 'active') active += 1;
+      else if (status === 'scheduled') scheduled += 1;
+    }
+    return { active, scheduled };
+  }, [windows]);
+
   const columns = useMemo<ColumnDef<MaintenanceWindow, unknown>[]>(
     () => [
       {
@@ -318,21 +379,17 @@ export function MaintenanceWorkspace() {
         header: 'Scope',
         cell: ({ row }) => {
           const w = row.original;
-          if (w.device_id) {
-            return (
-              <span className="font-mono text-[11px] text-text">
-                {devices.find((d) => d.id === w.device_id)?.name ?? `Device #${w.device_id}`}
-              </span>
-            );
-          }
-          if (w.site_id) {
-            return (
-              <span className="font-mono text-[11px] text-text">
-                Site: {sites.find((s) => s.id === w.site_id)?.name ?? `#${w.site_id}`}
-              </span>
-            );
-          }
-          return <span className="text-[11px] text-text-dim">All devices & sites</span>;
+          return (
+            <span
+              className={
+                w.device_id || w.site_id
+                  ? 'font-mono text-[11px] text-text'
+                  : 'text-[11px] text-text-dim'
+              }
+            >
+              {scopeLabel(w)}
+            </span>
+          );
         },
       },
       {
@@ -376,25 +433,15 @@ export function MaintenanceWorkspace() {
           <div className="flex items-center justify-end gap-1.5">
             <Button  variant="icon"
               type="button"
-              onClick={() => {
-                setScopeMode(
-                  row.original.site_id ? 'site' : row.original.device_id ? 'device' : 'all',
-                );
-                setEditing({
-                  ...row.original,
-                  notes: row.original.notes ?? row.original.description ?? '',
-                  suppress_all: row.original.suppress_all ?? row.original.suppress_alerts ?? true,
-                  start_time: toLocalInput(row.original.start_time),
-                  end_time: toLocalInput(row.original.end_time),
-                });
-                setDrawerOpen(true);
-              }}
-              
+              {...operatorGate.props}
+              aria-label={`Edit ${row.original.name}`}
+              onClick={() => openEditor(row.original)}
             >
               <Edit3 className="h-3.5 w-3.5" />
             </Button>
             <Button  variant="danger-icon"
               type="button"
+              {...operatorGate.props}
               onClick={() => setPendingDelete(row.original)}
               aria-label={`Delete ${row.original.name}`}
             >
@@ -404,7 +451,7 @@ export function MaintenanceWorkspace() {
         ),
       },
     ],
-    [deleteMutation, devices, sites]
+    [deleteMutation, devices, sites, operatorGate.allowed]
   );
 
   return (
@@ -425,6 +472,7 @@ export function MaintenanceWorkspace() {
 
         <button
           type="button"
+          {...operatorGate.props}
           onClick={() => {
             setScopeMode('all');
             setEditing({
@@ -439,7 +487,7 @@ export function MaintenanceWorkspace() {
             });
             setDrawerOpen(true);
           }}
-          className="flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-xs font-semibold text-on-accent hover:opacity-90 self-start"
+          className="flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-xs font-semibold text-on-accent hover:opacity-90 self-start disabled:opacity-50"
         >
           <Plus className="h-4 w-4" />
           Schedule Window
@@ -455,6 +503,45 @@ export function MaintenanceWorkspace() {
         </div>
       )}
 
+      {!windowsFailed && windowsList !== undefined && (
+        <div className="grid grid-cols-3 gap-3">
+          {(
+            [
+              ['Active now', windowCounts.active],
+              ['Scheduled', windowCounts.scheduled],
+              ['Total', windows.length],
+            ] as const
+          ).map(([label, value]) => (
+            <div key={label} className="rounded-lg border border-border bg-bg-card p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-text-faint">
+                {label}
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-text">
+                {value}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {windowsFailed ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>
+            Could not load the maintenance windows.
+            {windowsError instanceof ApiError ? ` ${windowsError.message}` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refetchWindows()}
+            className="rounded border border-sig-crit/40 px-2 py-0.5 font-semibold"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
       <ResponsiveDataView
         data={windows}
         columns={columns}
@@ -486,17 +573,32 @@ export function MaintenanceWorkspace() {
                   {recurrenceLabel(w.recurring, w.recur_rule, w.recur_days)}
                 </div>
               )}
-              <div className="text-[11px] text-text-faint">
-                {w.device_id
-                  ? devices.find((d) => d.id === w.device_id)?.name ?? `Device #${w.device_id}`
-                  : w.site_id
-                    ? `Site: ${sites.find((s) => s.id === w.site_id)?.name ?? `#${w.site_id}`}`
-                    : 'All devices & sites'}
+              <div className="text-[11px] text-text-faint">{scopeLabel(w)}</div>
+              <div className="flex items-center gap-1.5 pt-1">
+                <Button
+                  variant="icon"
+                  type="button"
+                  {...operatorGate.props}
+                  aria-label={`Edit ${w.name}`}
+                  onClick={() => openEditor(w)}
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="danger-icon"
+                  type="button"
+                  {...operatorGate.props}
+                  aria-label={`Delete ${w.name}`}
+                  onClick={() => setPendingDelete(w)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
               </div>
             </div>
           );
         }}
       />
+      )}
 
       <SlideOverDrawer
         open={drawerOpen}
@@ -513,7 +615,8 @@ export function MaintenanceWorkspace() {
             </Button>
             <Button  className="px-4"
               type="button"
-              disabled={!editing.name?.trim() || saveMutation.isPending}
+              disabled={!editing.name?.trim() || saveMutation.isPending || !operatorGate.allowed}
+              title={operatorGate.reason}
               onClick={() => saveMutation.mutate()}
               
             >
@@ -673,11 +776,15 @@ export function MaintenanceWorkspace() {
                
               >
                 <option value="">Select a device…</option>
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
+                {/* New windows target active devices; a window already bound to
+                    a retired device keeps showing it, labelled as retired. */}
+                {devices
+                  .filter((d) => !d.retired_at || Number(editing.device_id) === d.id)
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {deviceLabel(d)}
+                    </option>
+                  ))}
               </Select>
             )}
             {scopeMode === 'site' && (
@@ -696,6 +803,7 @@ export function MaintenanceWorkspace() {
                 {sites.map((site) => (
                   <option key={site.id} value={site.id}>
                     {site.name}
+                    {site.region ? ` (${site.region})` : ''}
                   </option>
                 ))}
               </Select>

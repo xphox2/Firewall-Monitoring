@@ -78,8 +78,8 @@ export function PolicyRulesEditor({
   if (!types || types.length === 0) {
     return (
       <p className="rounded-md border border-border bg-bg-panel/40 p-4 text-xs text-text-faint">
-        The alert-type registry is unavailable, so the rules table cannot be shown. The stored
-        rules are left untouched — reload the page to edit them.
+        The server returned no alert types, so there is nothing to set a rule for. The stored
+        rules are left untouched.
       </p>
     );
   }
@@ -90,11 +90,13 @@ export function PolicyRulesEditor({
         Per-alert-type overrides for this profile. &ldquo;Inherit&rdquo; uses the profile&rsquo;s
         channel defaults; &ldquo;On&rdquo;/&ldquo;Off&rdquo; override one type only. The threshold
         cells apply to the metric types — the others are states and counts, so a threshold would
-        be a dead knob.
+        be a dead knob. A type marked &ldquo;stored&rdquo; has a rule saved in this profile;
+        &ldquo;Remove&rdquo; deletes that rule on the next save, so the type goes back to the
+        profile&rsquo;s defaults.
       </p>
 
       <div className="overflow-x-auto rounded-md border border-border">
-        <table className="w-full min-w-[900px] border-collapse text-left">
+        <table className="w-full min-w-[1000px] border-collapse text-left">
           <thead className="bg-bg-panel/60">
             <tr>
               {[
@@ -109,6 +111,7 @@ export function PolicyRulesEditor({
                 'Discord',
                 'Webhook',
                 'Cooldown',
+                'Stored rule',
               ].map((label) => (
                 <th
                   key={label}
@@ -125,7 +128,7 @@ export function PolicyRulesEditor({
               <tr>
                 <th
                   scope="colgroup"
-                  colSpan={11}
+                  colSpan={12}
                   className="bg-bg-panel/30 px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wider text-text-faint"
                 >
                   {family}
@@ -137,6 +140,33 @@ export function PolicyRulesEditor({
                 const stored = storedByType.get(info.type);
                 const thresholdApplies = hasThresholdFields(info.type, stored);
                 const stormApplies = hasStormSources(info.type);
+                if (row.removed) {
+                  return (
+                    <tr key={info.type} className="border-t border-border/60 bg-sig-warn/5">
+                      <th
+                        scope="row"
+                        className="whitespace-nowrap px-2 py-1.5 text-left font-mono text-[11px] font-normal text-text-faint line-through"
+                        title={info.description}
+                      >
+                        {info.type}
+                      </th>
+                      <td colSpan={10} className="px-2 py-1.5 text-[11px] text-sig-warn-text">
+                        The stored rule is removed when the profile is saved.
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => update(info.type, { removed: false })}
+                          aria-label={`Keep the stored rule for ${info.type}`}
+                          className="rounded border border-border bg-bg-panel px-2 py-0.5 text-[10px] font-semibold uppercase text-text-dim hover:text-text disabled:opacity-50"
+                        >
+                          Undo
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                }
                 return (
                   <tr key={info.type} className="border-t border-border/60">
                     <th
@@ -280,6 +310,24 @@ export function PolicyRulesEditor({
                           />
                         )}
                       </div>
+                    </td>
+                    <td className="px-2 py-1.5">
+                      {stored ? (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] uppercase text-text-faint">stored</span>
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => update(info.type, { removed: true })}
+                            aria-label={`Remove the stored rule for ${info.type}`}
+                            className="rounded border border-sig-crit/30 bg-sig-crit/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-sig-crit-text disabled:opacity-50"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="px-1 text-[11px] text-text-faint">—</span>
+                      )}
                     </td>
                   </tr>
                 );

@@ -1,0 +1,87 @@
+import { useQuery } from '@tanstack/react-query';
+import { apiFetch } from './api';
+
+/**
+ * Whether passkeys are switched on (`GET /api/auth/passkey/config`).
+ *
+ * The endpoint is public and always answers: `{enabled:false}` when the
+ * server has no passkey configuration, else the relying-party id and the
+ * origins a ceremony may run on. With passkeys off, every other passkey
+ * route answers 404 - so the console asks here FIRST and hides the passkey
+ * controls instead of offering a button that can only fail.
+ */
+export interface PasskeyConfig {
+  enabled?: boolean;
+  rp_id?: string;
+  origins?: string[] | null;
+}
+
+export type PasskeyAvailability = 'unknown' | 'enabled' | 'disabled';
+
+export function passkeyAvailability(
+  config: PasskeyConfig | null | undefined,
+  failed: boolean,
+): PasskeyAvailability {
+  if (config && typeof config === 'object' && typeof config.enabled === 'boolean') {
+    return config.enabled ? 'enabled' : 'disabled';
+  }
+  // No answer (still loading, or the request failed): not known either way.
+  return failed ? 'unknown' : 'unknown';
+}
+
+/**
+ * True when this page's origin is one the server accepts for a ceremony.
+ * An empty or missing list means the server did not say, which is not a
+ * refusal.
+ */
+export function passkeyOriginAllowed(
+  config: PasskeyConfig | null | undefined,
+  origin: string,
+): boolean {
+  const origins = config?.origins ?? [];
+  if (origins.length === 0) return true;
+  const here = origin.replace(/\/+$/, '').toLowerCase();
+  return origins.some((o) => String(o).replace(/\/+$/, '').toLowerCase() === here);
+}
+
+/** What a failed `navigator.credentials.create` means for the operator. */
+export function passkeyCreateError(err: unknown): { silent: boolean; message: string } {
+  const name = err && typeof err === 'object' ? (err as { name?: unknown }).name : undefined;
+  // The operator closed the browser prompt (or it timed out): not a failure.
+  if (name === 'NotAllowedError' || name === 'AbortError') {
+    return { silent: true, message: 'Passkey registration was cancelled.' };
+  }
+  if (name === 'InvalidStateError') {
+    return {
+      silent: false,
+      message: 'This authenticator already holds a passkey for your account.',
+    };
+  }
+  const message =
+    err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string'
+      ? ((err as { message: string }).message)
+      : '';
+  return { silent: false, message: message || 'Passkey registration failed' };
+}
+
+/** `Synced`, `Can sync (not backed up yet)` or `This device only`. */
+export function passkeySyncLabel(passkey: {
+  backup_eligible?: boolean;
+  backup_state?: boolean;
+}): string {
+  if (passkey.backup_eligible && passkey.backup_state) return 'Synced';
+  if (passkey.backup_eligible) return 'Can sync (not backed up yet)';
+  return 'This device only';
+}
+
+export function usePasskeyConfig() {
+  const query = useQuery({
+    queryKey: ['passkey-config'],
+    queryFn: () => apiFetch<PasskeyConfig>('/api/auth/passkey/config'),
+    staleTime: 5 * 60_000,
+  });
+  return {
+    config: query.data,
+    availability: passkeyAvailability(query.data, query.isError),
+  };
+}

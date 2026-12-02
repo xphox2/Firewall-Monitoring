@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Fragment, useEffect, useRef, useState } from 'react';
 import {
   useReactTable,
   getCoreRowModel,
@@ -321,9 +321,11 @@ export function ResponsiveDataView<TData>({
             </div>
             {carriedCells.length > 0 ? (
               <div className="relative z-20 mt-2 flex items-center justify-end gap-2">
-                {carriedCells.map((cell) =>
-                  flexRender(cell.column.columnDef.cell, cell.getContext()),
-                )}
+                {carriedCells.map((cell) => (
+                  <Fragment key={cell.id}>
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </Fragment>
+                ))}
               </div>
             ) : null}
           </div>

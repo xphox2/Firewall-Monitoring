@@ -1,6 +1,98 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.477] - 2026-12-02
+
+### Changed — V2 console: the remaining workflow gaps against the classic console
+
+Second batch of the re-audit against the classic console. This one closes the
+gaps where V2 kept an ability but the workflow was clearly worse, and most of
+the cosmetic ones. The classic console is unchanged and still the default at
+`/admin`.
+
+**Server changes**
+
+- **One default notification profile, enforced by the server.** Making a
+  profile the default clears the flag on every other profile in the same
+  transaction; un-defaulting the only default is refused with a 400; deleting
+  the default stays refused. On PostgreSQL the alert-policy writes are
+  serialised with a transaction-scoped lock, so concurrent saves, promotions
+  and deletes cannot leave zero or two defaults. A `PUT` that omits
+  `is_default` keeps the stored flag (before, it silently un-defaulted the
+  profile). A database that already holds several defaults converges on the
+  first save that names one.
+- **`GET /admin/api/alert-types` is readable by every signed-in role**, like
+  the alert policies it describes. It is a static list of alert type names.
+  Operators can edit notification profiles again from V2.
+
+**Behaviour changes to know about**
+
+- **Error toasts stay until dismissed** and have a Copy button; the same error
+  is shown once and at most five are on screen.
+- **Browser errors are reported to the server log again** (`/api/client-error`),
+  rate-limited and with query strings and secrets removed.
+- **Tapping a device on the topology map opens its tunnel panel** under the
+  map, with links to the device page and its alerts.
+- **Hide DOWN on the map hides a link bundle only when no member is up**, as
+  in the classic console.
+- **A state event rule saved with blank dampening gets 60 min / 1 per day**,
+  as the classic console wrote; before, V2 wrote no daily cap, which the engine
+  reads as "no cap".
+- **"Create rule from alert" and "Suppress source" open the event-rule editor
+  pre-filled for review**; the alert is acknowledged only after the rule is
+  created.
+
+**Fixed — V2 showed false or blank information**
+
+- Security Analytics trend charts were drawn in 1970 (seconds read as
+  milliseconds).
+- List and panel load failures on Alerts, Events, Syslog, Traps, Maintenance,
+  the map's tunnel panel, the backfill status and others showed the empty state
+  instead of an error with Retry.
+- A config diff withheld by the server now says so, with the object-change
+  count, instead of "no line-level differences" or "volatile-only".
+- An old configuration revision with no verification date no longer reads
+  "verified 2000 years ago".
+- The IPsec wizard no longer accepts an identity with leading or trailing
+  spaces, which the server refuses.
+
+**Added to V2 — abilities the classic console had**
+
+- Filters kept in the URL on Syslog, Events and Traps (Alerts had them), so
+  links from other pages land pre-filtered; the incident list pages.
+- Chart time axes follow the display timezone; drag-to-zoom with Reset and the
+  Throughput / Transfer / Combined views on device charts.
+- NOC rows, threat rows, site and device cards are links again (alerts, flow
+  samples, the map); silenced detections are hidden by default.
+- Dashboard: services, last-poll freshness, flow ingestion and per-panel health.
+- Confirmations for reset password, reset 2FA, revoke token, reclassify history,
+  bulk acknowledge, decommission; role-gated controls across the console, and
+  the Alerting and Integrations pages for the roles the server lets use them.
+- System: Resume and Cancel for the normalisation backfill. Starting a backfill
+  now asks for the 2FA code of an admin who has 2FA, which the server requires.
+- Storage: start, cancel, resume and drop archive restores from the console.
+- Collectors: list and cancel queued probe commands; leaving the page while a
+  new registration key is on screen asks first.
+- Integrations: IRC server test without saving, last error, channel state.
+- Devices: SSH launch, tab warning badges, interface and tunnel filters, alert
+  override hints showing the value that will fire, description and UUID fields.
+  The SNMPv3 "None" option is labelled for what the collector does with it
+  ("Default (SHA-1)" / "Default (AES-128)"), and Test Connection tests what the
+  collector would poll with.
+- Topology: map focus on a site or device (`?focus=`), a panel listing the
+  dial-up peers behind an "N connected" line, per-tunnel charts, the wizard's
+  inside-port defaults, dynamic-peer default and Verify traffic matrix.
+
+**Not in this release:** a few cosmetic differences (listed in
+`docs/V2-PARITY.md`), switching `/admin` to V2 and removing the classic
+console.
+
+**Tests:** Go tests for the single-default rule, the omitted-flag update and
+the role change (they fail on the old code); a guardrail that pins the V2
+vendor and SNMP lists to the server's; vitest for every new parser and rule;
+new end-to-end specs for system backfill, IRC, restores, collector actions,
+the device page and the topology map.
+
 ## [0.11.476] - 2026-12-02
 
 ### Changed — V2 console: the gaps a full re-audit against the classic console found

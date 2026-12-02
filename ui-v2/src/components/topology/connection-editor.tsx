@@ -131,7 +131,10 @@ export function ConnectionEditor({
     form.source_device_id !== '' &&
     form.source_device_id === form.dest_device_id;
   const missingEndpoints = form.source_device_id === '' || form.dest_device_id === '';
-  const canSave = !sameDevice && !missingEndpoints && !saving;
+  // A connection is found by its name everywhere it is listed; an empty one
+  // reads "Link #N" and cannot be told from its neighbours.
+  const missingName = form.name.trim() === '';
+  const canSave = !sameDevice && !missingEndpoints && !missingName && !saving;
 
   const save = async () => {
     if (!canSave) return;
@@ -199,15 +202,22 @@ export function ConnectionEditor({
     >
       <div className="space-y-4">
         <label className="block">
-          <span className="mb-1 block text-xs font-medium text-text-dim">Name</span>
+          <span className="mb-1 block text-xs font-medium text-text-dim">Name (required)</span>
           <Input
             type="text"
+            required
+            aria-required="true"
             value={form.name}
             onChange={(e) => set('name', e.target.value)}
             placeholder="e.g. HQ to DR site"
-           
           />
         </label>
+
+        {selectable.length < 2 && (
+          <p className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-[11px] text-text-dim">
+            You need at least 2 active devices to create a connection.
+          </p>
+        )}
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="block">

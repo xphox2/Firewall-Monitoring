@@ -35,8 +35,13 @@ function usageTone(pct: number): string {
 export function CoreCpuPanel({ processors }: { processors: any[] }) {
   if (!processors?.length) return null;
   const cores = [...processors].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  const average =
+    cores.reduce((sum, core) => sum + (Number(core.usage) || 0), 0) / cores.length;
   return (
-    <Card title={`Per-core CPU (${cores.length})`}>
+    <Card
+      title={`Per-core CPU (${cores.length})`}
+      subtitle={`${cores.length} core${cores.length === 1 ? '' : 's'}, avg ${average.toFixed(1)}%`}
+    >
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
         {cores.map((core, idx) => {
           const usage = Math.max(0, Math.min(100, Number(core.usage) || 0));
@@ -107,27 +112,59 @@ export function LoadAveragePanel({ load }: { load: any }) {
 
 export function SecurityStatsPanel({ stats }: { stats: any }) {
   if (!stats) return null;
-  const rows = [
-    ['AV detected', stats.av_detected],
-    ['AV blocked', stats.av_blocked],
-    ['IPS detected', stats.ips_detected],
-    ['IPS blocked', stats.ips_blocked],
-    ['IPS critical', stats.ips_critical],
-    ['IPS high', stats.ips_high],
-    ['Web HTTP blocked', stats.wf_http_blocked],
-    ['Web HTTPS blocked', stats.wf_https_blocked],
-    ['URL blocked', stats.wf_url_blocked],
-  ] as const;
+  // The counters V1 showed, grouped as V1 grouped them
+  // (cmd/api/static/js/admin-device-detail.js:1660-1685). The HTTP / SMTP
+  // antivirus split and the three lower IPS severities were dropped by V2.
+  const groups: Array<{ title: string; rows: Array<[string, unknown, string?]> }> = [
+    {
+      title: 'Antivirus',
+      rows: [
+        ['Detected', stats.av_detected],
+        ['Blocked', stats.av_blocked],
+        ['HTTP detected', stats.av_http_detected],
+        ['SMTP detected', stats.av_smtp_detected],
+      ],
+    },
+    {
+      title: 'Intrusion prevention',
+      rows: [
+        ['Detected', stats.ips_detected],
+        ['Blocked', stats.ips_blocked],
+        ['Critical', stats.ips_critical, 'text-sig-crit-text'],
+        ['High', stats.ips_high, 'text-sig-warn-text'],
+        ['Medium', stats.ips_medium, 'text-sig-warn-text'],
+        ['Low', stats.ips_low, 'text-accent-text'],
+        ['Info', stats.ips_info, 'text-text-faint'],
+      ],
+    },
+    {
+      title: 'Web filter',
+      rows: [
+        ['HTTP blocked', stats.wf_http_blocked],
+        ['HTTPS blocked', stats.wf_https_blocked],
+        ['URL blocked', stats.wf_url_blocked],
+      ],
+    },
+  ];
   return (
     <Card
       title="Security Inspection Counters"
       subtitle={`Latest sample ${formatRelativeTime(stats.timestamp)}`}
     >
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-        {rows.map(([label, value]) => (
-          <div key={label} className="rounded-lg border border-border bg-bg-panel p-2">
-            <div className="text-[10px] uppercase text-text-faint">{label}</div>
-            <div className="font-mono text-base text-text">{Number(value ?? 0)}</div>
+      <div className="space-y-3">
+        {groups.map((group) => (
+          <div key={group.title}>
+            <h3 className="mb-1.5 text-[11px] font-semibold text-text-dim">{group.title}</h3>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {group.rows.map(([label, value, tone]) => (
+                <div key={label} className="rounded-lg border border-border bg-bg-panel p-2">
+                  <div className="text-[10px] uppercase text-text-faint">{label}</div>
+                  <div className={cn('font-mono text-base', tone ?? 'text-text')}>
+                    {(Number(value) || 0).toLocaleString()}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         ))}
       </div>
@@ -201,6 +238,7 @@ export function HAPanel({ rows }: { rows: any[] }) {
               <th scope="col" className="px-2 py-1.5">Sync</th>
               <th scope="col" className="px-2 py-1.5 text-right">CPU</th>
               <th scope="col" className="px-2 py-1.5 text-right">Mem</th>
+              <th scope="col" className="px-2 py-1.5 text-right">Network (kbps)</th>
               <th scope="col" className="px-2 py-1.5 text-right">Sessions</th>
               {/*
                 Which member is the PRIMARY one. The server reports the
@@ -240,7 +278,14 @@ export function HAPanel({ rows }: { rows: any[] }) {
                 </td>
                 <td className="px-2 py-1.5 text-right">{Math.round(ha.cpu_usage ?? 0)}%</td>
                 <td className="px-2 py-1.5 text-right">{Math.round(ha.memory_usage ?? 0)}%</td>
-                <td className="px-2 py-1.5 text-right">{ha.session_count ?? 0}</td>
+                {/* The same conversion V1 made for its "Network (kbps)"
+                    column (cmd/api/static/js/admin-device-detail.js:1630). */}
+                <td className="px-2 py-1.5 text-right">
+                  {ha.network_usage ? (Number(ha.network_usage) / 1000).toFixed(1) : '0'}
+                </td>
+                <td className="px-2 py-1.5 text-right">
+                  {(Number(ha.session_count) || 0).toLocaleString()}
+                </td>
                 <td className="px-2 py-1.5">
                   {isHaPrimary(ha) ? (
                     <span className="rounded bg-sig-ok/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sig-ok-text">
@@ -278,6 +323,8 @@ export function SdwanPanel({ rows }: { rows: any[] }) {
               <th scope="col" className="px-2 py-1.5">State</th>
               <th scope="col" className="px-2 py-1.5 text-right">Latency</th>
               <th scope="col" className="px-2 py-1.5 text-right">Loss</th>
+              <th scope="col" className="px-2 py-1.5 text-right">Sent</th>
+              <th scope="col" className="px-2 py-1.5 text-right">Received</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60 font-mono text-[11px]">
@@ -297,8 +344,41 @@ export function SdwanPanel({ rows }: { rows: any[] }) {
                     {row.state || 'unknown'}
                   </span>
                 </td>
-                <td className="px-2 py-1.5 text-right">{Number(row.latency ?? 0).toFixed(1)} ms</td>
-                <td className="px-2 py-1.5 text-right">{Number(row.packet_loss ?? 0).toFixed(1)}%</td>
+                {/*
+                  A missing measurement is a dash, not "0.0 ms": a member
+                  that reports nothing is not a member with a perfect link.
+                  The thresholds are V1's (latency 100 / 200 ms, loss 1 / 5 %).
+                */}
+                <td
+                  className={cn(
+                    'px-2 py-1.5 text-right',
+                    Number(row.latency) > 200
+                      ? 'text-sig-crit-text'
+                      : Number(row.latency) > 100
+                        ? 'text-sig-warn-text'
+                        : '',
+                  )}
+                >
+                  {row.latency != null ? `${Number(row.latency).toFixed(1)} ms` : '—'}
+                </td>
+                <td
+                  className={cn(
+                    'px-2 py-1.5 text-right',
+                    Number(row.packet_loss) > 5
+                      ? 'text-sig-crit-text'
+                      : Number(row.packet_loss) > 1
+                        ? 'text-sig-warn-text'
+                        : '',
+                  )}
+                >
+                  {row.packet_loss != null ? `${Number(row.packet_loss).toFixed(2)}%` : '—'}
+                </td>
+                <td className="px-2 py-1.5 text-right text-text-dim">
+                  {(Number(row.packet_send) || 0).toLocaleString()}
+                </td>
+                <td className="px-2 py-1.5 text-right text-text-dim">
+                  {(Number(row.packet_recv) || 0).toLocaleString()}
+                </td>
               </tr>
             ))}
           </tbody>

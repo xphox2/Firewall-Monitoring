@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ScrollText } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatDateTime, formatRelativeTime } from '@/lib/utils';
+import { cn, formatDateTime, formatRelativeTime, formatShortDateTime } from '@/lib/utils';
 import { timeBucketSeries } from '@/lib/events';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { RefreshButton } from '@/components/ui/refresh-button';
@@ -16,6 +17,11 @@ import { EventFilterBar } from '@/components/events/event-filter-bar';
 import { EventPager } from '@/components/events/event-pager';
 import { ColumnDef } from '@tanstack/react-table';
 import { FilterSearch, FilterSelect } from '@/components/ui/filter-bar';
+import { ParsedSyslogFields } from '@/components/alerts/parsed-syslog-fields';
+import { parseSyslogKeyValues, syslogTypeTone } from '@/lib/syslog-parse';
+import { parseSyslogUrlFilters, writeSyslogUrlFilters, type SyslogUrlFilters } from '@/lib/syslog-url';
+import { hoursRangeLabel, syslogStatsBasis } from '@/lib/syslog-stats';
+import { useDebouncedText } from '@/lib/use-debounced-text';
 
 interface SyslogRow {
   id: number;
@@ -36,6 +42,10 @@ interface SyslogRow {
 
 interface SyslogStats {
   total?: number;
+  /** Set when the answer comes from the ingest meter (whole UTC hours). */
+  window_from?: string | null;
+  partial?: boolean;
+  coverage_from?: string | null;
   by_severity?: Array<{ key: string; count: number }>;
   over_time?: Array<{ bucket: string; count: number }>;
 }
@@ -80,76 +90,140 @@ const FACILITIES: Record<number, string> = {
 
 const RANGES = [
   { value: '1h', hours: 1 },
+  { value: '6h', hours: 6 },
+  { value: '12h', hours: 12 },
   { value: '24h', hours: 24 },
   { value: '7d', hours: 168 },
   { value: '30d', hours: 720 },
 ] as const;
 
-type Range = (typeof RANGES)[number]['value'];
+const TYPE_TONE: Record<string, string> = {
+  crit: 'bg-sig-crit/15 text-sig-crit-text',
+  warn: 'bg-sig-warn/15 text-sig-warn-text',
+  notice: 'bg-accent/15 text-accent-text',
+  info: 'bg-accent/15 text-accent-text',
+};
+
+/** The opt-in auto-refresh period. */
+const AUTO_REFRESH_MS = 10_000;
+
+interface SyslogListResponse {
+  messages?: SyslogRow[] | null;
+  total?: number;
+  total_capped?: boolean;
+}
 
 export function SyslogWorkspace() {
-  const [severityFilter, setSeverityFilter] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [range, setRange] = useState<Range>('24h');
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [deviceId, setDeviceId] = useState('');
-  const [probeId, setProbeId] = useState('');
-  const [page, setPage] = useState(0);
-  // Full-text search is a LIKE scan over the retention window (the handler says
-  // so itself). Debounce so typing "severity" does not fire eight scans.
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 350);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+  /*
+   * The filters live in the URL (`hours`, `device_id`, `probe_id`,
+   * `severity`, `search` - the legacy keys), so a pivot from another page
+   * ("Related syslog" on an alert, a trap's source address) lands on the
+   * filtered view and a filtered view can be bookmarked.
+   */
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlFilters = useMemo(() => parseSyslogUrlFilters(searchParams), [searchParams]);
+  const { hours, deviceId, probeId, severity: severityFilter, search } = urlFilters;
+  const rangeLabel = hoursRangeLabel(hours);
 
-  const hours = RANGES.find((r) => r.value === range)?.hours ?? 24;
+  const [selected, setSelected] = useState<SyslogRow | null>(null);
+  const [page, setPage] = useState(0);
+  // Auto-refresh is opt-in: a poll re-runs the full-text scan and shifts the
+  // rows under an operator who is reading page 3.
+  const [autoRefresh, setAutoRefresh] = useState(false);
+
+  const updateFilters = (patch: Partial<SyslogUrlFilters>) => {
+    setSearchParams(writeSyslogUrlFilters(searchParams, patch), { replace: true });
+  };
+
+  // Full-text search is a LIKE scan over the window (the handler says so
+  // itself), so it is applied when the operator pauses, not per keystroke.
+  const searchBox = useDebouncedText(search, (next) => updateFilters({ search: next }));
+
+  // Any filter change - from the bar, the Back button or a link - starts
+  // again at the first page. Reset during render so no request goes out
+  // with the new filters and the old offset.
+  const filterKey = [hours, deviceId, probeId, severityFilter, search].join('|');
+  const [seenFilterKey, setSeenFilterKey] = useState(filterKey);
+  if (seenFilterKey !== filterKey) {
+    setSeenFilterKey(filterKey);
+    setPage(0);
+  }
 
   /*
    * The server's filters for `GET /admin/api/syslog`: probe_id, device_id,
-   * severity, search. The console offered only the severity and the search.
+   * severity, search.
    *
    * `severity` is a CEILING here — the server returns everything at or
    * below it — so the label says so.
    */
   const syslogFilters = useMemo<SyslogFilters>(
-    () => ({
-      severity: severityFilter,
-      search: debouncedSearch,
-      deviceId,
-      probeId,
-    }),
-    [severityFilter, debouncedSearch, deviceId, probeId],
+    () => ({ severity: severityFilter, search, deviceId, probeId }),
+    [severityFilter, search, deviceId, probeId],
   );
 
-  const { data: syslogRes, isLoading } = useQuery({
+  const {
+    data: syslogRes,
+    isLoading,
+    isError: listError,
+    error: listErrorValue,
+    refetch: refetchList,
+  } = useQuery({
     queryKey: ['raw-syslog', hours, syslogFilters, page],
     queryFn: () => {
       const params = buildSyslogQuery(syslogFilters, hours, LIST_PAGE_SIZE, page * LIST_PAGE_SIZE);
-      return apiFetch<any>(`/admin/api/syslog?${params.toString()}`);
+      return apiFetch<SyslogListResponse | null>(`/admin/api/syslog?${params.toString()}`);
     },
-    refetchInterval: 15_000,
+    refetchInterval: autoRefresh ? AUTO_REFRESH_MS : false,
   });
 
-  const { data: stats, isError: statsError, isLoading: statsLoading } = useQuery({
+  const {
+    data: stats,
+    isError: statsError,
+    error: statsErrorValue,
+    isLoading: statsLoading,
+    refetch: refetchStats,
+  } = useQuery({
     queryKey: ['syslog-stats', hours],
-    queryFn: () => apiFetch<SyslogStats>(`/admin/api/syslog/stats?hours=${hours}`),
-    refetchInterval: 30_000,
+    queryFn: () => apiFetch<SyslogStats | null>(`/admin/api/syslog/stats?hours=${hours}`),
+    refetchInterval: autoRefresh ? 30_000 : false,
   });
 
-  const { data: detail } = useQuery({
-    queryKey: ['syslog-detail', selectedId],
-    queryFn: () => apiFetch<SyslogRow>(`/admin/api/syslog/${selectedId}`),
-    enabled: Boolean(selectedId),
+  const selectedId = selected?.id ?? null;
+  const {
+    data: detailRes,
+    isError: detailError,
+    error: detailErrorValue,
+    refetch: refetchDetail,
+  } = useQuery({
+    queryKey: ['syslog-detail', selectedId, selected?.timestamp],
+    // The row's own timestamp names the partition, so the lookup is one
+    // single-leaf fetch instead of an index scan per partition.
+    queryFn: () =>
+      apiFetch<SyslogRow>(
+        `/admin/api/syslog/${selectedId}${
+          selected?.timestamp ? `?ts=${encodeURIComponent(selected.timestamp)}` : ''
+        }`,
+      ),
+    enabled: selectedId !== null,
+    retry: false,
   });
+  // The clicked row already holds every field the detail shows, so the
+  // drawer opens at once and survives a failed detail request.
+  const detail: SyslogRow | null = detailRes ?? selected;
 
-  const messages: SyslogRow[] = Array.isArray(syslogRes)
-    ? syslogRes
-    : syslogRes?.messages ?? syslogRes?.items ?? syslogRes?.data ?? [];
+  const messages: SyslogRow[] = syslogRes?.messages ?? [];
   // The server reports the total and whether it was CAPPED (the count stops
   // at 10,000, so a capped total is a lower bound).
-  const syslogTotal: number | undefined = Array.isArray(syslogRes) ? undefined : syslogRes?.total;
-  const syslogCapped: boolean = !Array.isArray(syslogRes) && Boolean(syslogRes?.total_capped);
+  const syslogTotal: number | undefined = syslogRes?.total;
+  const syslogCapped = Boolean(syslogRes?.total_capped);
+
+  const { data: devices } = useQuery({
+    queryKey: ['devices'],
+    queryFn: () => apiFetch<Array<{ id: number; name: string }> | null>('/admin/api/devices'),
+    staleTime: 300_000,
+  });
+  const deviceName = (id?: number) =>
+    id ? ((devices ?? []).find((d) => d.id === id)?.name ?? `DEV-${id}`) : '';
 
   const chart = useMemo(() => timeBucketSeries(stats?.over_time), [stats]);
   // by_severity keys are display names ("Emergency", "Critical", …) from the
@@ -160,58 +234,107 @@ export function SyslogWorkspace() {
   }));
 
   const columns = useMemo<ColumnDef<SyslogRow, unknown>[]>(
-    () => [
-      {
-        accessorKey: 'timestamp',
-        header: 'Time',
-        cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim whitespace-nowrap">
-            {formatRelativeTime(row.original.timestamp)}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'severity',
-        header: 'Severity',
-        cell: ({ row }) => {
-          const sev = SEVERITY_NAMES[row.original.severity] ?? SEVERITY_NAMES[6];
-          return (
+    () => {
+      // A cell that narrows the list to "everything from this source".
+      const pivot = (value: string | undefined) =>
+        value ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSearchParams(
+                (current) => writeSyslogUrlFilters(current, { search: value }),
+                { replace: true },
+              );
+            }}
+            title={`Show all syslog entries from ${value}`}
+            className="font-mono text-xs text-accent-text underline-offset-2 hover:underline"
+          >
+            {value}
+          </button>
+        ) : (
+          <span className="text-text-faint">—</span>
+        );
+      return [
+        {
+          accessorKey: 'timestamp',
+          header: 'Time',
+          cell: ({ row }) => (
             <span
-              className={cn(
-                'rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase',
-                sev.badgeClass,
-              )}
+              className="whitespace-nowrap font-mono text-xs text-text-dim"
+              title={formatRelativeTime(row.original.timestamp)}
             >
-              {sev.label}
+              {formatShortDateTime(row.original.timestamp)}
             </span>
-          );
+          ),
         },
-      },
-      {
-        accessorKey: 'hostname',
-        header: 'Source',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-mono text-xs text-text">
-              {row.original.hostname || row.original.source_ip || `Dev #${row.original.device_id ?? '?'}`}
+        {
+          accessorKey: 'source_ip',
+          header: 'Source IP',
+          cell: ({ row }) => pivot(row.original.source_ip),
+        },
+        {
+          accessorKey: 'hostname',
+          header: 'Hostname',
+          meta: { hideUntil: 'md' },
+          cell: ({ row }) => (
+            <div>
+              {pivot(row.original.hostname)}
+              {row.original.app_name && (
+                <div className="text-[10px] text-text-faint">{row.original.app_name}</div>
+              )}
             </div>
-            {row.original.app_name && (
-              <div className="text-[10px] text-text-faint">{row.original.app_name}</div>
-            )}
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'message',
-        header: 'Raw Syslog Payload',
-        cell: ({ row }) => (
-          <div className="font-mono text-xs text-text truncate max-w-2xl">
-            {row.original.message}
-          </div>
-        ),
-      },
-    ],
-    [],
+          ),
+        },
+        {
+          accessorKey: 'severity',
+          header: 'Severity',
+          cell: ({ row }) => {
+            const sev = SEVERITY_NAMES[row.original.severity] ?? SEVERITY_NAMES[6];
+            return (
+              <span
+                className={cn(
+                  'whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase',
+                  sev.badgeClass,
+                )}
+              >
+                {sev.label}
+              </span>
+            );
+          },
+        },
+        {
+          id: 'type',
+          header: 'Type',
+          meta: { hideUntil: 'lg' },
+          cell: ({ row }) => {
+            // The firewall's own `type=` category (traffic, utm, event …).
+            const type = parseSyslogKeyValues(row.original.message).type;
+            if (!type) return <span className="text-text-faint">—</span>;
+            return (
+              <span
+                className={cn(
+                  'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase',
+                  TYPE_TONE[syslogTypeTone(type)],
+                )}
+              >
+                {type}
+              </span>
+            );
+          },
+        },
+        {
+          accessorKey: 'message',
+          header: 'Raw Syslog Payload',
+          cell: ({ row }) => (
+            <div className="font-mono text-xs text-text truncate max-w-2xl">
+              {row.original.message}
+            </div>
+          ),
+        },
+      ];
+    },
+    [setSearchParams],
   );
 
   return (
@@ -227,15 +350,20 @@ export function SyslogWorkspace() {
           </h1>
         </div>
 
-        <div className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1">
+        <div
+          role="group"
+          aria-label="Time window"
+          className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1"
+        >
           {RANGES.map((r) => (
             <button
               key={r.value}
               type="button"
-              onClick={() => setRange(r.value)}
+              aria-pressed={hours === r.hours}
+              onClick={() => updateFilters({ hours: r.hours })}
               className={cn(
                 'rounded px-2 py-1 font-mono text-[11px] font-medium',
-                range === r.value ? 'bg-accent text-on-accent' : 'text-text-dim hover:text-text',
+                hours === r.hours ? 'bg-accent text-on-accent' : 'text-text-dim hover:text-text',
               )}
             >
               {r.value}
@@ -244,87 +372,123 @@ export function SyslogWorkspace() {
         </div>
       </div>
 
-      {statsError && (
-        <div className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text" role="alert">
-          Could not load syslog statistics.
+      {statsError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>
+            Could not load the syslog statistics:{' '}
+            {statsErrorValue instanceof Error ? statsErrorValue.message : 'request failed'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refetchStats()}
+            className="min-h-6 rounded-md border border-border bg-bg-panel px-2.5 py-0.5 text-xs font-medium text-text hover:bg-bg-hover"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+          <div className="rounded-xl border border-border bg-bg-card p-4 xl:col-span-2">
+            <TimeSeriesChart
+              title={`Syslog volume — ${rangeLabel}`}
+              timestamps={chart.timestamps}
+              series={[{ label: 'Messages', color: 'var(--fwmon-series-1)', values: chart.values }]}
+              kind="count"
+              emptyMessage={
+                statsLoading ? 'Loading…' : 'No syslog messages in this window.'
+              }
+            />
+          </div>
+          <div className="space-y-3">
+            <div className="rounded-xl border border-border bg-bg-card p-3.5">
+              <div className="text-[10px] uppercase text-text-faint">Messages in {rangeLabel}</div>
+              <div className="mt-0.5 font-mono text-lg font-bold text-text">
+                <SkeletonValue loading={statsLoading} width="w-12" height="1.25rem" />
+                {statsLoading ? null : (stats?.total ?? 0).toLocaleString()}
+              </div>
+              {/* Which counter this is: stored rows, or messages received. */}
+              {!statsLoading && (
+                <div className="mt-0.5 text-[10px] text-text-faint">
+                  {syslogStatsBasis(stats, hours, formatShortDateTime)}
+                </div>
+              )}
+            </div>
+            <BarList title="Severity" rows={severityRows} empty="No severity data." />
+          </div>
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <div className="rounded-xl border border-border bg-bg-card p-4 xl:col-span-2">
-          <TimeSeriesChart
-            title={`Syslog volume — ${range}`}
-            timestamps={chart.timestamps}
-            series={[{ label: 'Messages', color: 'var(--fwmon-series-1)', values: chart.values }]}
-            kind="count"
-            emptyMessage="No syslog messages in this window."
-          />
-        </div>
-        <div className="space-y-3">
-          <div className="rounded-xl border border-border bg-bg-card p-3.5">
-            <div className="text-[10px] uppercase text-text-faint">Messages in {range}</div>
-            <div className="mt-0.5 font-mono text-lg font-bold text-text">
-              <SkeletonValue loading={statsLoading} width="w-12" height="1.25rem" />
-              {statsLoading ? null : (stats?.total ?? 0)}
-            </div>
-          </div>
-          <BarList title="Severity" rows={severityRows} empty="No severity data." />
-        </div>
-      </div>
-
       <EventFilterBar
         filters={{ deviceId, probeId }}
-        onChange={(next) => {
-          setDeviceId(next.deviceId ?? '');
-          setProbeId(next.probeId ?? '');
-          setPage(0);
-        }}
-        // The severity and the search live in their own state.
+        onChange={(next) =>
+          updateFilters({ deviceId: next.deviceId ?? '', probeId: next.probeId ?? '' })
+        }
+        // The bar clears its own two fields through onChange; the window is
+        // not a filter and stays.
         onClear={() => {
-          setSeverityFilter('');
-          setSearchQuery('');
-          // Now, not after the debounce: otherwise the cleared page first
-          // runs the old full-text scan again.
-          setDebouncedSearch('');
-          setPage(0);
+          searchBox.setDraft('');
+          updateFilters({ deviceId: '', probeId: '', severity: '', search: '' });
         }}
-        // The typed text, not the debounced one: Clear appears as the
-        // operator types rather than a third of a second later.
-        extraActiveCount={(severityFilter !== '' ? 1 : 0) + (searchQuery.trim() !== '' ? 1 : 0)}
+        // The typed text, not the applied one: Clear appears as the operator
+        // types rather than after the pause.
+        extraActiveCount={
+          (severityFilter !== '' ? 1 : 0) + (searchBox.draft.trim() !== '' ? 1 : 0)
+        }
         testId="syslog-filter-bar"
         search={
-          <FilterSearch
-            type="search"
-            value={searchQuery}
-            onChange={(next) => {
-              setSearchQuery(next);
-              setPage(0);
+          // A real box, sized like the search it holds: an element without one
+          // (display: contents) measures as a line of its own at the top of the page.
+          <div
+            className="flex min-w-[200px] max-w-[360px] flex-1"
+            onBlur={searchBox.flush}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') searchBox.flush();
             }}
-            placeholder="Full-text search raw syslog messages..."
-            ariaLabel="Full-text search raw syslog messages"
-            mono
-          />
+          >
+            <FilterSearch
+              type="search"
+              value={searchBox.draft}
+              onChange={searchBox.setDraft}
+              placeholder="Full-text search raw syslog messages..."
+              ariaLabel="Full-text search raw syslog messages"
+              mono
+            />
+          </div>
         }
         trailing={
-          <RefreshButton
-            queryKeys={[['raw-syslog'], ['syslog-stats']]}
-            label="Refresh"
-            className="h-7 py-0"
-          />
+          <>
+            <label
+              className="inline-flex items-center gap-1.5 text-[11px] text-text-dim"
+              title="Reload the list every 10 seconds while this tab is visible"
+            >
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(e) => setAutoRefresh(e.target.checked)}
+              />
+              Auto-refresh
+            </label>
+            <RefreshButton
+              queryKeys={[['raw-syslog'], ['syslog-stats']]}
+              label="Refresh"
+              className="h-7 py-0"
+            />
+          </>
         }
       >
         <FilterSelect
           value={severityFilter}
-          onChange={(e) => {
-            setSeverityFilter(e.target.value);
-            setPage(0);
-          }}
-          aria-label="Filter by syslog severity"
+          onChange={(e) => updateFilters({ severity: e.target.value })}
+          aria-label="Filter by syslog severity (this level and more severe)"
         >
           <option value="">All Severities (0-7)</option>
           {Object.entries(SEVERITY_NAMES).map(([k, v]) => (
             <option key={k} value={k}>
               {v.label}
+              {k === '0' ? '' : ' or worse'}
             </option>
           ))}
         </FilterSelect>
@@ -334,8 +498,14 @@ export function SyslogWorkspace() {
         data={messages}
         columns={columns}
         isLoading={isLoading}
-        onRowClick={(row) => setSelectedId(row.id)}
-        emptyTitle="No raw syslog messages matching filter."
+        // A failed list must not read as "no messages".
+        isError={listError}
+        error={listErrorValue}
+        onRetry={() => void refetchList()}
+        onRowClick={(row) => setSelected(row)}
+        emptyTitle={
+          page > 0 ? 'No more syslog messages in this window.' : 'No raw syslog messages matching filter.'
+        }
         renderMobileCard={(msg) => (
           <div className="space-y-1">
             <div className="flex items-center justify-between">
@@ -343,7 +513,7 @@ export function SyslogWorkspace() {
                 {msg.hostname || msg.source_ip}
               </span>
               <span className="font-mono text-[11px] text-text-dim">
-                {formatRelativeTime(msg.timestamp)}
+                {formatShortDateTime(msg.timestamp)}
               </span>
             </div>
             <div className="font-mono text-xs text-text line-clamp-2 break-all">{msg.message}</div>
@@ -357,29 +527,57 @@ export function SyslogWorkspace() {
         pageSize={LIST_PAGE_SIZE}
         onChange={setPage}
         capped={syslogCapped}
+        hasMore={messages.length >= LIST_PAGE_SIZE}
       />
 
-
       <SlideOverDrawer
-        open={Boolean(selectedId)}
+        open={selectedId !== null}
         onOpenChange={(open) => {
-          if (!open) setSelectedId(null);
+          if (!open) setSelected(null);
         }}
         title={`Syslog Message #${selectedId ?? ''}`}
-        subtitle="RFC5424/3164 header and the raw payload."
+        subtitle="RFC5424/3164 header, parsed fields and the raw payload."
         size="lg"
       >
         {!detail ? (
           <p className="p-6 text-center text-xs text-text-dim">Loading message…</p>
         ) : (
           <div className="space-y-4">
+            {detailError && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text"
+              >
+                <span>
+                  Could not reload this message (
+                  {detailErrorValue instanceof Error ? detailErrorValue.message : 'request failed'}
+                  ). Showing the row as it was listed.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void refetchDetail()}
+                  className="rounded-md border border-border bg-bg-panel px-2 py-0.5 text-[11px] font-medium text-text hover:bg-bg-hover"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             <DetailSection
               title="Message"
               fields={[
                 ['When', detail.timestamp ? formatDateTime(detail.timestamp) : '—'],
                 ['Hostname', detail.hostname],
                 ['Source IP', detail.source_ip],
-                ['Device', detail.device_id ? `#${detail.device_id}` : ''],
+                [
+                  'Device',
+                  detail.device_id ? (
+                    <Link to={`/devices/${detail.device_id}`} className="text-accent-text underline">
+                      {deviceName(detail.device_id)}
+                    </Link>
+                  ) : (
+                    ''
+                  ),
+                ],
                 ['App', detail.app_name],
                 ['Process', detail.process_id],
                 ['Message ID', detail.message_id],
@@ -407,6 +605,9 @@ export function SyslogWorkspace() {
               title="Structured data"
               fields={[['SD', detail.structured_data]]}
             />
+            {/* The firewall's key=value fields, labelled; nothing for a
+                message that is not in that form. */}
+            <ParsedSyslogFields raw={detail.message} />
             <div>
               <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-faint">
                 Raw payload

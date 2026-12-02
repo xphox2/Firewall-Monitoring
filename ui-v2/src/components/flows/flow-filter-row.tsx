@@ -249,6 +249,7 @@ export function FlowFilterRow({
           {(lookups.devices ?? []).map((dev) => (
             <option key={dev.id} value={String(dev.id)}>
               {dev.name}
+              {dev.retired_at ? ' (retired)' : ''}
             </option>
           ))}
         </Select>

@@ -102,6 +102,10 @@ export const EMPTY_DRAFT: Draft = {
   minThroughput: '',
 };
 
+/** The shipped state-rule dampening: an hour up before a fresh alert, one a day. */
+export const STATE_DEFAULT_MIN_UP_MINUTES = 60;
+export const STATE_DEFAULT_DAILY_CAP = 1;
+
 export function safeParse(json?: string | null): any {
   if (!json || !json.trim()) return null;
   try {
@@ -195,12 +199,20 @@ export function buildDampen(draft: Draft): string {
     return Number.isFinite(n) ? n : undefined;
   };
   if (draft.source === 'state') {
-    const out: Record<string, unknown> = { refire_mode: 'episode' };
+    // Both numbers are always written. With refire_mode set, the engine reads
+    // a MISSING daily_cap as 0 = "no cap" (internal/alerts/staterules.go), so
+    // a blank field left out would quietly turn flap dampening off. A blank or
+    // negative field takes the shipped default instead (60 min / 1 per day).
     const minutes = num(draft.minUpMinutes);
-    if (minutes !== undefined) out.min_up_seconds = Math.round(minutes * 60);
     const cap = num(draft.dailyCap);
-    if (cap !== undefined) out.daily_cap = Math.round(cap);
-    return JSON.stringify(out);
+    return JSON.stringify({
+      refire_mode: 'episode',
+      min_up_seconds:
+        minutes !== undefined && minutes >= 0
+          ? Math.round(minutes * 60)
+          : STATE_DEFAULT_MIN_UP_MINUTES * 60,
+      daily_cap: cap !== undefined && cap >= 0 ? Math.round(cap) : STATE_DEFAULT_DAILY_CAP,
+    });
   }
   if (draft.source === 'metric') {
     const out: Record<string, unknown> = { mode: draft.metricMode || 'static' };
@@ -259,7 +271,15 @@ export function draftFromRule(rule: EventRuleRecord | null, defaultProfileId: st
     rows: match.rows,
     minUpMinutes:
       dampen.min_up_seconds != null ? String(Math.round(Number(dampen.min_up_seconds) / 60)) : '',
-    dailyCap: dampen.daily_cap != null ? String(dampen.daily_cap) : '',
+    // A stored state blob that sets refire_mode without daily_cap runs with NO
+    // cap (the engine's reading of the missing field), so show that 0 rather
+    // than a blank the next save would turn into the default.
+    dailyCap:
+      dampen.daily_cap != null
+        ? String(dampen.daily_cap)
+        : rule.source === 'state' && dampen.refire_mode
+          ? '0'
+          : '',
     metricMode: dampen.mode ?? 'static',
     threshold: dampen.threshold != null ? String(dampen.threshold) : '',
     clearThreshold: dampen.clear_threshold != null ? String(dampen.clear_threshold) : '',
@@ -270,19 +290,57 @@ export function draftFromRule(rule: EventRuleRecord | null, defaultProfileId: st
   };
 }
 
+const LEAF_OPS = ['eq', 'neq', 'contains', 'not_contains', 'regex', 'in', 'gt', 'lt', 'exists'];
+
+/**
+ * The structural check of a raw match tree: every node has a known operator,
+ * a group has a conditions array, and a leaf other than `exists` names a
+ * field. It keeps a rule that can never match out of the raw-JSON path.
+ *
+ * A regex is NOT test-compiled here: the server compiles it with Go's RE2,
+ * whose syntax differs from the browser's (`(?i)foo` is valid there and a
+ * syntax error here), so the server's own 400 is the accurate answer.
+ */
+export function matchNodeError(node: unknown): string | null {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return 'Each node needs an "op"';
+  const n = node as { op?: unknown; field?: unknown; conditions?: unknown };
+  if (typeof n.op !== 'string' || !n.op) return 'Each node needs an "op"';
+  if (n.op === 'and' || n.op === 'or') {
+    if (!Array.isArray(n.conditions)) return `"${n.op}" needs a conditions array`;
+    for (const child of n.conditions) {
+      const problem = matchNodeError(child);
+      if (problem) return problem;
+    }
+    return null;
+  }
+  if (!LEAF_OPS.includes(n.op)) return `Unknown operator "${n.op}"`;
+  if (n.op !== 'exists' && !n.field) return `Operator "${n.op}" needs a field`;
+  return null;
+}
+
 /** Returns a human-readable problem, or null when the draft can be saved. */
 export function draftError(draft: Draft): string | null {
   if (!draft.name.trim()) return 'Rule name is required';
   if (draft.advanced) {
     if (!draft.rawMatch.trim()) return 'Advanced mode needs a match expression';
+    let tree: unknown;
     try {
-      JSON.parse(draft.rawMatch);
+      tree = JSON.parse(draft.rawMatch);
     } catch {
       return 'Match expression is not valid JSON';
     }
+    const nodeProblem = matchNodeError(tree);
+    if (nodeProblem) return nodeProblem;
   } else {
     for (const row of draft.rows) {
       if (!row.field.trim()) continue;
+      if (
+        (row.op === 'gt' || row.op === 'lt') &&
+        row.value.trim() !== '' &&
+        Number.isNaN(parseFloat(row.value))
+      ) {
+        return `Operator "${row.op}" needs a numeric value (field "${row.field.trim()}")`;
+      }
       if (row.op === 'in') {
         const values = row.values ?? row.value.split(',').map((v) => v.trim()).filter(Boolean);
         if (values.length === 0) return `Condition "${row.field}" needs at least one value`;

@@ -55,9 +55,12 @@ function layerLabel(layer: string): string {
 export function EffectiveCoverageDrawer({
   open,
   onOpenChange,
+  onOpenProfile,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Open the profile behind a layer of the chain. */
+  onOpenProfile?: (profileId: number) => void;
 }) {
   const [deviceId, setDeviceId] = useState('');
   const [siteId, setSiteId] = useState('');
@@ -177,7 +180,18 @@ export function EffectiveCoverageDrawer({
                       >
                         {layerLabel(layer.layer)}
                       </span>
-                      <span className="text-xs text-text">{layer.profile_name}</span>
+                      {onOpenProfile && layer.profile_id ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenProfile(layer.profile_id)}
+                          title="Open this profile's toggle matrix"
+                          className="text-xs text-accent underline-offset-2 hover:underline"
+                        >
+                          {layer.profile_name}
+                        </button>
+                      ) : (
+                        <span className="text-xs text-text">{layer.profile_name}</span>
+                      )}
                     </span>
                   ))}
                 </div>

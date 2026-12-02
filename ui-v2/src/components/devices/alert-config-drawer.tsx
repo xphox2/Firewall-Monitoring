@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RotateCcw, Save } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -14,6 +14,16 @@ import {
 } from '@/lib/alert-config';
 import { Input, Select } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { roleGate, useSession } from '@/lib/role-gate';
+import type { EffectiveAlertConfig } from '@/lib/effective-policy';
+import {
+  INHERITANCE_ALERT_TYPES,
+  INHERITANCE_FIELD,
+  effectiveConfigQuery,
+  inheritanceHint,
+  type InheritanceAlertType,
+} from '@/lib/alert-inheritance';
 
 /** The device-level override. `null` means "inherit". */
 export interface DeviceAlertConfig {
@@ -127,6 +137,13 @@ export function AlertConfigDrawer({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [form, setForm] = useState<FormState>(EMPTY);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetPending, setResetPending] = useState(false);
+  // Saving and resetting an override are OPERATOR actions on the server (the
+  // PUT and DELETE are not in the admin-only list, so the default applies:
+  // a mutation needs the operator role). A viewer may read the override.
+  const { data: session } = useSession();
+  const editGate = roleGate(session?.role, 'operator');
 
   const configKey = scope === 'device' ? 'device-alert-config' : 'site-alert-config';
   const url = alertConfigUrl(scope, id);
@@ -148,6 +165,30 @@ export function AlertConfigDrawer({
     queryKey: ['event-rule-profiles'],
     queryFn: () => apiFetch<ProfileOption[]>('/admin/api/event-rule-profiles'),
     enabled: open && canAssignEventProfile,
+  });
+
+  /**
+   * The value that will actually FIRE, per threshold.
+   *
+   * One small request per metric alert type, as V1 made
+   * (GET /admin/api/alert-config/effective). The answer describes the SAVED
+   * state, so it is re-asked after a save or a reset.
+   */
+  const effectiveQueries = useQueries({
+    queries: INHERITANCE_ALERT_TYPES.map((alertType) => ({
+      queryKey: ['alert-config-effective', scope, id, alertType],
+      queryFn: () =>
+        apiFetch<EffectiveAlertConfig>(
+          `/admin/api/alert-config/effective?${effectiveConfigQuery(scope, id, alertType)}`,
+        ),
+      enabled: open,
+      retry: false,
+      staleTime: 30_000,
+    })),
+  });
+  const effectiveByType = new Map<InheritanceAlertType, (typeof effectiveQueries)[number]>();
+  INHERITANCE_ALERT_TYPES.forEach((alertType, idx) => {
+    effectiveByType.set(alertType, effectiveQueries[idx]!);
   });
 
   useEffect(() => {
@@ -201,6 +242,7 @@ export function AlertConfigDrawer({
       });
       queryClient.invalidateQueries({ queryKey: [configKey, id] });
       queryClient.invalidateQueries({ queryKey: ['alert-config-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['alert-config-effective', scope, id] });
       onOpenChange(false);
     } catch (err) {
       toast({
@@ -212,10 +254,14 @@ export function AlertConfigDrawer({
   };
 
   const reset = async () => {
+    setResetPending(true);
     try {
       await apiFetch(url, { method: 'DELETE' });
       toast({ title: 'Override reset to the global defaults', variant: 'info' });
       queryClient.invalidateQueries({ queryKey: [configKey, id] });
+      queryClient.invalidateQueries({ queryKey: ['alert-config-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['alert-config-effective', scope, id] });
+      setResetOpen(false);
       onOpenChange(false);
     } catch (err) {
       toast({
@@ -223,47 +269,97 @@ export function AlertConfigDrawer({
         description: err instanceof Error ? err.message : 'request failed',
         variant: 'error',
       });
+    } finally {
+      setResetPending(false);
     }
+  };
+
+  /** The line under a threshold: the value that fires now, and where from. */
+  const effectiveHint = (
+    key: 'cpu_threshold' | 'memory_threshold' | 'disk_threshold' | 'session_threshold',
+  ) => {
+    const alertType = INHERITANCE_FIELD[key];
+    const query = effectiveByType.get(alertType);
+    if (!query) return null;
+    if (query.isLoading) {
+      return <span className="mt-1 block text-[10px] text-text-faint">…</span>;
+    }
+    if (query.error) {
+      // Not an empty hint: "nothing here" would read as "nothing inherited".
+      return (
+        <span className="mt-1 block text-[10px] text-sig-warn-text">
+          The effective value could not be loaded.
+        </span>
+      );
+    }
+    const hint = inheritanceHint(query.data, scope, alertType);
+    if (!hint) return null;
+    return (
+      <span
+        data-testid={`alert-effective-${key}`}
+        className={cn(
+          'mt-1 block text-[10px]',
+          hint.tone === 'plain' && 'text-text-faint',
+          hint.tone === 'override' && 'text-accent-text',
+          hint.tone === 'rule' && 'text-sig-warn-text',
+          hint.tone === 'disabled' && 'text-sig-crit-text',
+        )}
+      >
+        {hint.text}
+      </span>
+    );
   };
 
   const numberField = (
     label: string,
     key: 'cpu_threshold' | 'memory_threshold' | 'disk_threshold' | 'session_threshold' | 'cooldown_minutes',
     max?: number,
-  ) => (
-    <label className="block">
-      <span className="mb-1 block text-xs font-medium text-text-dim">{label}</span>
-      <input
-        type="number"
-        min={0}
-        max={max}
-        value={form[key]}
-        onChange={(e) => set(key, e.target.value)}
-        placeholder="Inherit"
-        className={cn(
-          'w-full rounded-md border border-border bg-bg-panel px-3 py-2 text-xs font-mono text-text',
-          max != null && !isValidAlertConfig({ ...form, [key]: form[key] }) && 'border-sig-crit',
-        )}
-      />
-      {max != null && !isValidAlertConfig({ ...form, [key]: form[key] }) ? (
-        <span className="mt-1 block text-[10px] text-sig-crit-text">Must be between 0 and 100.</span>
-      ) : null}
-    </label>
-  );
+  ) => {
+    const hintId = `alert-effective-${scope}-${id}-${key}`;
+    const hint = key !== 'cooldown_minutes' ? effectiveHint(key) : null;
+    return (
+      <div>
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-text-dim">{label}</span>
+          <input
+            type="number"
+            min={0}
+            max={max}
+            value={form[key]}
+            onChange={(e) => set(key, e.target.value)}
+            placeholder="Inherit"
+            // The hint DESCRIBES the field; inside the label it would be
+            // folded into the field's name.
+            aria-describedby={hint ? hintId : undefined}
+            className={cn(
+              'w-full rounded-md border border-border bg-bg-panel px-3 py-2 text-xs font-mono text-text',
+              max != null && !isValidAlertConfig({ ...form, [key]: form[key] }) && 'border-sig-crit',
+            )}
+          />
+          {max != null && !isValidAlertConfig({ ...form, [key]: form[key] }) ? (
+            <span className="mt-1 block text-[10px] text-sig-crit-text">Must be between 0 and 100.</span>
+          ) : null}
+        </label>
+        {hint ? <div id={hintId}>{hint}</div> : null}
+      </div>
+    );
+  };
 
   return (
     <SlideOverDrawer
       open={open}
       onOpenChange={onOpenChange}
       title={`Alert overrides — ${name}`}
-      subtitle="Per-object thresholds and routing. A blank field KEEPS the current override; 'Reset to defaults' removes the override so the global values apply."
+      subtitle="Per-object thresholds and routing. Leave a field blank to inherit it: a blank threshold is saved as 'inherit', not kept. The line under each threshold is the value that fires now, as saved. 'Reset to defaults' removes the whole override."
       size="lg"
       footer={
         <>
-          <Button  variant="secondary"
+          <Button
+            variant="secondary"
             type="button"
-            onClick={reset}
-            
+            onClick={() => setResetOpen(true)}
+            disabled={!editGate.allowed || isLoading || !config}
+            title={editGate.reason}
           >
             <RotateCcw className="inline h-3.5 w-3.5" />
             Reset to defaults
@@ -274,7 +370,8 @@ export function AlertConfigDrawer({
             // The body is the WHOLE override, seeded from the loaded row, so
             // a save before the row arrived (or after its load failed) would
             // write the empty form over the stored override.
-            disabled={!valid || isLoading || !config}
+            disabled={!valid || isLoading || !config || !editGate.allowed}
+            title={editGate.reason}
           >
             <Save className="inline h-3.5 w-3.5" />
             Save override
@@ -364,6 +461,21 @@ export function AlertConfigDrawer({
           </label>
         ) : null}
       </div>
+
+      <ConfirmDialog
+        open={resetOpen}
+        onOpenChange={setResetOpen}
+        title={`Reset the alert overrides of ${name}?`}
+        description={
+          scope === 'device'
+            ? 'Every threshold, the cooldown, the notification profile and the alerts-enabled switch of this device go back to what it inherits. The values entered here are discarded.'
+            : 'Every threshold, the cooldown, the notification profile and the storm threshold of this site go back to what it inherits. The values entered here are discarded.'
+        }
+        confirmLabel="Reset overrides"
+        destructive
+        pending={resetPending}
+        onConfirm={() => void reset()}
+      />
     </SlideOverDrawer>
   );
 }

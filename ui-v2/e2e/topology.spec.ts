@@ -58,3 +58,118 @@ test('loads the lazy topology map and exposes save/reset layout', async ({ page 
 
   expect(pageErrors.filter((message) => /export named|dynamically imported module/i.test(message))).toEqual([]);
 });
+
+const TOPOLOGY_FLEET = [
+  { match: (url: URL) => url.pathname === '/admin/api/connections/vpn-map', body: {} },
+  {
+    match: (url: URL) => url.pathname === '/admin/api/devices',
+    body: [
+      { id: 1, name: 'FW-1', site_id: 1, status: 'up', ip_address: '192.0.2.1', vendor: 'fortigate' },
+      { id: 2, name: 'FW-2', site_id: 1, status: 'up', ip_address: '192.0.2.2', vendor: 'opnsense' },
+    ],
+  },
+  { match: (url: URL) => url.pathname === '/admin/api/sites', body: [{ id: 1, name: 'HQ' }] },
+  {
+    match: (url: URL) => url.pathname === '/admin/api/connections',
+    body: [
+      {
+        id: 1,
+        name: 'FW-1 to FW-2',
+        source_device_id: 1,
+        dest_device_id: 2,
+        source_device: { id: 1, name: 'FW-1' },
+        dest_device: { id: 2, name: 'FW-2' },
+        connection_type: 'ethernet',
+        status: 'stale',
+        auto_detected: true,
+        match_method: 'lldp_neighbor',
+        tunnel_names: 'port1',
+      },
+      {
+        id: 2,
+        name: 'Declared link',
+        source_device_id: 1,
+        dest_device_id: 2,
+        source_device: { id: 1, name: 'FW-1' },
+        dest_device: { id: 2, name: 'FW-2' },
+        connection_type: 'ipsec',
+        status: 'up',
+        auto_detected: false,
+      },
+    ],
+  },
+  {
+    match: (url: URL) => url.pathname === '/admin/api/connections/status-summary',
+    body: { connections: [], devices: [] },
+  },
+];
+
+test('a focus link offers Clear focus, and clearing it drops the parameter', async ({ page }) => {
+  await installApiMocks(page, TOPOLOGY_FLEET);
+
+  await page.goto('/admin/v2/topology?focus=device:1');
+  await expect(page.locator('canvas').first()).toBeVisible();
+  const clear = page.getByRole('button', { name: 'Clear focus' });
+  await expect(clear).toBeVisible();
+
+  await clear.click();
+  await expect(clear).toHaveCount(0);
+  await expect(page).not.toHaveURL(/focus=/);
+});
+
+test('a focus the map does not understand shows the whole map and says so', async ({ page }) => {
+  await installApiMocks(page, TOPOLOGY_FLEET);
+
+  await page.goto('/admin/v2/topology?focus=rack:9');
+  await expect(page.getByText(/not one the map understands/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clear focus' })).toHaveCount(0);
+});
+
+test('an unknown connection id says the connection was not found', async ({ page }) => {
+  await installApiMocks(page, [
+    ...TOPOLOGY_FLEET,
+    {
+      match: (url: URL) => url.pathname === '/admin/api/connections/999/detail',
+      status: 404,
+      body: null,
+    },
+  ]);
+
+  await page.goto('/admin/v2/topology?tab=connections&conn=999');
+  await expect(page.getByRole('dialog').getByText('Connection not found').first()).toBeVisible();
+  await expect(page.getByText(/There is no connection #999/)).toBeVisible();
+  await expect(page.getByText('This workspace failed to render')).toHaveCount(0);
+});
+
+test('the connections list says how each link was discovered and protects auto-managed ones', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'the column layout is the desktop table');
+  await installApiMocks(page, TOPOLOGY_FLEET);
+
+  await page.goto('/admin/v2/topology?tab=connections');
+  const auto = page.getByRole('row', { name: /FW-1 to FW-2/ });
+  await expect(auto.getByText('Auto', { exact: true })).toBeVisible();
+  await expect(auto.getByText('Direct', { exact: true })).toBeVisible();
+  await expect(auto.getByText('stale', { exact: true })).toBeVisible();
+  // Detection owns the row: no Delete, an explanation instead.
+  await expect(auto.getByRole('img', { name: 'Auto-managed connection' })).toBeVisible();
+  await expect(auto.getByRole('button', { name: /Delete connection/ })).toHaveCount(0);
+
+  const manual = page.getByRole('row', { name: /Declared link/ });
+  await expect(manual.getByText('Manual', { exact: true })).toBeVisible();
+  await expect(manual.getByRole('button', { name: /Delete connection/ })).toBeEnabled();
+});
+
+test('a viewer cannot create, edit or delete a connection', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'the column layout is the desktop table');
+  await installApiMocks(page, TOPOLOGY_FLEET, { me: { role: 'viewer' } });
+
+  await page.goto('/admin/v2/topology?tab=connections');
+  await expect(page.getByRole('button', { name: 'New connection' })).toBeDisabled();
+  const manual = page.getByRole('row', { name: /Declared link/ });
+  await expect(manual.getByRole('button', { name: 'Edit' })).toBeDisabled();
+  await expect(manual.getByRole('button', { name: /Delete connection/ })).toBeDisabled();
+  // Reading stays open to every role.
+  await expect(manual.getByRole('button', { name: 'Inspect' })).toBeEnabled();
+});

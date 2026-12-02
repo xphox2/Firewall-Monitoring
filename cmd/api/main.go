@@ -39,7 +39,7 @@ import (
 // on every page load — that lets operators instantly verify whether
 // their redeploy actually shipped (a browser refresh alone won't update
 // embedded JS/HTML, since they're compiled into this binary).
-const ServerVersion = "0.11.476"
+const ServerVersion = "0.11.477"
 
 // runMigrateCmd implements `fwmon-api migrate` (AUDIT-044): connect, apply any
 // pending migrations, print status, exit non-zero on failure.
@@ -1001,15 +1001,24 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 			"/admin/api/event-rules/test":     true,
 			"/admin/api/event-rules/template": true,
 			// v48: event rule profiles — a toggle Off silences an alert type for
-			// a whole scope; same class as event rules. The registry, effective
-			// view and assignment endpoints ride along (assignment changes what
-			// gets suppressed where).
+			// a whole scope; same class as event rules. The effective view and
+			// assignment endpoints ride along (assignment changes what gets
+			// suppressed where).
+			//
+			// The ALERT-TYPE REGISTRY is deliberately NOT in this map: it is a
+			// static list of alert-type names (no thresholds, no rules, no
+			// scope), and the notification-profile rules editor needs it — the
+			// alert-policy routes are operator-level, so an operator could
+			// create and edit a profile but could not load the list of types
+			// the editor is built from. It now falls to the GET default
+			// (viewer), the same role that can read the alert policies
+			// themselves. Reading the registry changes nothing: mutating rules
+			// still needs the admin-only routes above.
 			"/admin/api/event-rule-profiles":                 true,
 			"/admin/api/event-rule-profiles/:id":             true,
 			"/admin/api/event-rule-profiles/:id/clone":       true,
 			"/admin/api/event-rule-profiles/:id/toggles":     true,
 			"/admin/api/event-rule-profiles/:id/assignments": true,
-			"/admin/api/alert-types":                         true,
 			"/admin/api/devices/:id/event-profile":           true,
 			// Capability matrix (S-4): which log options each device has on
 			// and which features the fleet can report — admin-only.

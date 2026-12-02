@@ -54,26 +54,165 @@ func (d *Database) GetDefaultAlertPolicy() (*models.AlertPolicy, error) {
 	return &policy, nil
 }
 
+// ErrNoDefaultAlertPolicy is returned when an update would leave the fleet
+// without a default notification profile.
+//
+// The alert engine falls back to the default profile for every device and
+// site without an override (internal/alerts/policy.go keeps ONE
+// defaultPolicy in its cache). With no default, that whole scope has no
+// channels, no cooldown and no per-type rules; with two, the engine keeps
+// the last one it walks, which is an accident of row order.
+var ErrNoDefaultAlertPolicy = errors.New(
+	"the default notification profile cannot be cleared — make another profile the default instead",
+)
+
+// CreateAlertPolicy stores a new profile. One created as the default takes
+// the flag alone: it is cleared on every other profile in the same
+// transaction. A profile created without the flag touches no other row.
 func (d *Database) CreateAlertPolicy(policy *models.AlertPolicy) error {
-	return d.db.Create(policy).Error
+	if !policy.IsDefault {
+		return d.db.Create(policy).Error
+	}
+	return d.db.Transaction(func(tx *gorm.DB) error {
+		if err := d.lockAlertPolicies(tx); err != nil {
+			return err
+		}
+		if err := tx.Create(policy).Error; err != nil {
+			return err
+		}
+		return clearOtherDefaultAlertPolicies(tx, policy.ID)
+	})
 }
 
+// UpdateAlertPolicy writes a profile and keeps the default flag on at most
+// one profile, in one transaction:
+//
+//   - is_default=true clears the flag on every OTHER profile, so a promotion
+//     is one atomic write and a reader never sees two defaults.
+//   - is_default=false on the only default is refused with
+//     ErrNoDefaultAlertPolicy, before any column is written.
+//   - a profile that was not the default and stays that way touches no other
+//     row — exactly the old full-column Save.
+//
+// Databases written before this rule can hold several defaults (the console
+// used to demote the old default in a second request that could fail) and,
+// between a manual edit and the next start, none (EnsureDefaultPolicy
+// re-creates one at startup). No migration rewrites them, because choosing
+// which of several defaults "wins" is the operator's call, not ours:
+//
+//   - several defaults: the state converges on the first save that says
+//     which one it is — saving any profile with is_default=true leaves that
+//     one alone. Until then the extra defaults may each be un-defaulted (it
+//     is refused only for the last one), and edits of non-default profiles
+//     change nothing.
+//   - no default: promoting any profile is accepted; nothing is refused,
+//     because no update can make that state worse.
 func (d *Database) UpdateAlertPolicy(policy *models.AlertPolicy) error {
-	return d.db.Save(policy).Error
+	return d.updateAlertPolicy(policy, false)
 }
 
+// UpdateAlertPolicyKeepDefault is UpdateAlertPolicy for a write that does not
+// say whether the profile is the default: policy.IsDefault is replaced with
+// the stored flag, read under the same lock as the write. Reading it before
+// the transaction would let a concurrent promotion of another profile slip
+// in between, and this save would then write back a stale true — two
+// defaults.
+func (d *Database) UpdateAlertPolicyKeepDefault(policy *models.AlertPolicy) error {
+	return d.updateAlertPolicy(policy, true)
+}
+
+func (d *Database) updateAlertPolicy(policy *models.AlertPolicy, keepDefault bool) error {
+	return d.db.Transaction(func(tx *gorm.DB) error {
+		// Lock first, so the "is another default left?" count below cannot be
+		// invalidated by a concurrent un-default, promotion or delete.
+		if err := d.lockAlertPolicies(tx); err != nil {
+			return err
+		}
+		var existing models.AlertPolicy
+		if err := tx.Select("id", "is_default").First(&existing, policy.ID).Error; err != nil {
+			return fmt.Errorf("update alert policy %d: load policy: %w", policy.ID, err)
+		}
+		if keepDefault {
+			policy.IsDefault = existing.IsDefault
+		}
+		if existing.IsDefault && !policy.IsDefault {
+			var others int64
+			if err := tx.Model(&models.AlertPolicy{}).
+				Where("is_default = ? AND id <> ?", true, policy.ID).
+				Count(&others).Error; err != nil {
+				return fmt.Errorf("update alert policy %d: count defaults: %w", policy.ID, err)
+			}
+			if others == 0 {
+				return ErrNoDefaultAlertPolicy
+			}
+		}
+		if err := tx.Save(policy).Error; err != nil {
+			return err
+		}
+		if policy.IsDefault {
+			return clearOtherDefaultAlertPolicies(tx, policy.ID)
+		}
+		return nil
+	})
+}
+
+// alertPolicyLockKey serialises every write that can move the default flag
+// ("FWALRTPL").
+const alertPolicyLockKey int64 = 0x4657414c5254504c
+
+// lockAlertPolicies serialises the writers of notification profiles until tx
+// ends. A row lock is not enough: with no profile rows yet it locks nothing,
+// so two creates-as-default could both commit, and it cannot hold off a
+// delete that has not yet read its row. A transaction-scoped advisory lock
+// on one fixed key covers both and is released by commit or rollback.
+// SQLite has a single writer; the transaction alone orders the writes there.
+func (d *Database) lockAlertPolicies(tx *gorm.DB) error {
+	if !d.dialect.IsPostgres() {
+		return nil
+	}
+	if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", alertPolicyLockKey).Error; err != nil {
+		return fmt.Errorf("lock alert policies: %w", err)
+	}
+	return nil
+}
+
+// clearOtherDefaultAlertPolicies clears the default flag on every profile
+// that carries it, except keepID. UpdateColumn writes that one column only:
+// the demoted rows keep their updated_at and every other field.
+func clearOtherDefaultAlertPolicies(tx *gorm.DB, keepID uint) error {
+	if err := tx.Model(&models.AlertPolicy{}).
+		Where("is_default = ? AND id <> ?", true, keepID).
+		UpdateColumn("is_default", false).Error; err != nil {
+		return fmt.Errorf("clear other default alert policies: %w", err)
+	}
+	return nil
+}
+
+// ErrDeleteDefaultAlertPolicy refuses deleting the default profile: the
+// alert engine would be left with no fallback profile.
+var ErrDeleteDefaultAlertPolicy = errors.New("cannot delete the default alert policy")
+
+// DeleteAlertPolicy removes a non-default profile and its rules. It reads the
+// flag under the same lock as the promotions, so a delete racing a promotion
+// of the same profile either sees it as the default (and is refused) or
+// deletes it before the promotion runs (which then finds no row).
 func (d *Database) DeleteAlertPolicy(id uint) error {
-	// Prevent deleting default policy
-	var policy models.AlertPolicy
-	if err := d.db.First(&policy, id).Error; err != nil {
-		return fmt.Errorf("delete alert policy %d: load policy: %w", id, err)
-	}
-	if policy.IsDefault {
-		return fmt.Errorf("cannot delete the default alert policy")
-	}
-	// Delete associated rules first
-	d.db.Where("policy_id = ?", id).Delete(&models.AlertRule{})
-	return d.db.Delete(&models.AlertPolicy{}, id).Error
+	return d.db.Transaction(func(tx *gorm.DB) error {
+		if err := d.lockAlertPolicies(tx); err != nil {
+			return err
+		}
+		var policy models.AlertPolicy
+		if err := tx.Select("id", "is_default").First(&policy, id).Error; err != nil {
+			return fmt.Errorf("delete alert policy %d: load policy: %w", id, err)
+		}
+		if policy.IsDefault {
+			return ErrDeleteDefaultAlertPolicy
+		}
+		if err := tx.Where("policy_id = ?", id).Delete(&models.AlertRule{}).Error; err != nil {
+			return fmt.Errorf("delete alert policy %d: delete rules: %w", id, err)
+		}
+		return tx.Delete(&models.AlertPolicy{}, id).Error
+	})
 }
 
 func (d *Database) BatchUpsertAlertRules(policyID uint, rules []models.AlertRule) error {

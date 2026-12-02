@@ -23,6 +23,8 @@ export function DeviceLifecycleBanner({
   onRestore,
   onPurge,
   onCancelPurge,
+  canRestore = true,
+  restoreReason,
 }: {
   /** When the device was retired, or null when it is active. */
   retiredAt: string | null | undefined;
@@ -35,11 +37,18 @@ export function DeviceLifecycleBanner({
   onRestore: () => void;
   onPurge: () => void;
   onCancelPurge?: () => void;
+  /** False for a viewer: restoring a device is an operator action. */
+  canRestore?: boolean;
+  /** Why Restore is disabled, for its title. */
+  restoreReason?: string;
 }) {
   if (!retiredAt) return null;
 
+  // `cancelling` is still a purge at work: the worker was told to stop and
+  // has not stopped yet.
+  const cancelling = purgeJob?.status === 'cancelling';
   const purging =
-    purgeJob?.status === 'pending' || purgeJob?.status === 'running';
+    purgeJob?.status === 'pending' || purgeJob?.status === 'running' || cancelling;
 
   return (
     <div
@@ -62,6 +71,14 @@ export function DeviceLifecycleBanner({
               deleted, {purgeJob.tables_done}/{purgeJob.tables_total} table(s) done
               {purgeJob.current_table ? ` (on ${purgeJob.current_table})` : ''}.
             </p>
+          ) : purgeJob && (purgeJob.status === 'failed' || purgeJob.status === 'cancelled') ? (
+            // What a stopped purge leaves behind (V1's banner said the same).
+            <p className="mt-1 text-[11px] text-sig-warn-text">
+              The last purge {purgeJob.status === 'failed' ? 'failed' : 'was cancelled'} after{' '}
+              {purgeJob.rows_deleted.toLocaleString()} row(s)
+              {purgeJob.error ? `: ${purgeJob.error}` : ''}. Rows already removed are gone; purge
+              permanently again to resume.
+            </p>
           ) : null}
         </div>
 
@@ -70,10 +87,10 @@ export function DeviceLifecycleBanner({
             <Button
               variant="secondary"
               onClick={onCancelPurge}
-              disabled={!onCancelPurge}
-              title="Cancel the running purge"
+              disabled={!onCancelPurge || cancelling}
+              title={cancelling ? 'The purge is already being cancelled' : 'Cancel the running purge'}
             >
-              <X className="h-3.5 w-3.5" /> Cancel purge
+              <X className="h-3.5 w-3.5" /> {cancelling ? 'Cancelling…' : 'Cancel purge'}
             </Button>
           ) : (
             <Button
@@ -90,7 +107,17 @@ export function DeviceLifecycleBanner({
               <Trash2 className="h-3.5 w-3.5" /> Purge permanently
             </Button>
           )}
-          <Button onClick={onRestore} disabled={restorePending || purging}>
+          <Button
+            onClick={onRestore}
+            disabled={restorePending || purging || !canRestore}
+            title={
+              !canRestore
+                ? restoreReason
+                : purging
+                  ? 'A purge is running — cancel it first'
+                  : undefined
+            }
+          >
             <RotateCcw className="h-3.5 w-3.5" />
             {restorePending ? 'Restoring…' : 'Restore device'}
           </Button>

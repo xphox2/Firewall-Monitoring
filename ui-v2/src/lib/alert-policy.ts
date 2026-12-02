@@ -92,6 +92,9 @@ function positiveInt(raw: string | undefined, fallback: number): number {
   return Math.trunc(value);
 }
 
+/** The cooldown of a new profile — the model's column default. */
+export const DEFAULT_COOLDOWN_MINUTES = 5;
+
 /**
  * Build the PUT/POST body for a notification profile.
  *
@@ -107,13 +110,13 @@ export function buildAlertPolicyBody(
   existing: Partial<AlertPolicy> | null,
   draft: AlertPolicyDraft,
 ): Record<string, unknown> {
-  // `|| 15` turned a deliberate 0 (no cooldown) into 15; only fall back when
-  // the field is genuinely empty or non-numeric.
+  // A blank or non-numeric field takes the default; a typed number is kept as
+  // it is (the server stores the column as given, including a stored 0).
   const cooldownRaw = Number(draft.cooldown);
   const cooldown =
     draft.cooldown.trim() !== '' && Number.isFinite(cooldownRaw) && cooldownRaw >= 0
       ? cooldownRaw
-      : 15;
+      : DEFAULT_COOLDOWN_MINUTES;
 
   return {
     name: draft.name.trim(),
@@ -149,7 +152,7 @@ export function draftFromPolicy(policy: Partial<AlertPolicy> | null): AlertPolic
   return {
     name: policy?.name ?? '',
     description: policy?.description ?? '',
-    cooldown: String(policy?.cooldown_minutes ?? 15),
+    cooldown: String(policy?.cooldown_minutes ?? DEFAULT_COOLDOWN_MINUTES),
     email: !!policy?.notify_email,
     slack: !!policy?.notify_slack,
     discord: !!policy?.notify_discord,

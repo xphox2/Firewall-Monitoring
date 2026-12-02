@@ -81,7 +81,9 @@ test('filters alerts and bulk-acknowledges a selection', async ({ page }) => {
   // of them is hidden, so a bare label locator matches two.
   await dataView(page).getByLabel('Select alert 1').check();
   await expect(page.getByText('1 selected')).toBeVisible();
-  await page.getByRole('button', { name: 'Acknowledge' }).click();
+  // The bulk acknowledge asks first: it names the count and takes notes.
+  await page.getByRole('button', { name: 'Acknowledge', exact: true }).click();
+  await page.getByRole('button', { name: 'Acknowledge 1', exact: true }).click();
 
   await expect(page.getByText('Acknowledged 1 alert(s)')).toBeVisible();
   expect(ackBodies).toEqual([{ ids: [1] }]);
@@ -140,6 +142,8 @@ test('clearing the filters drops the cross-page selection', async ({ page }) => 
   await expect(page.getByText('1 selected')).toBeVisible();
   await expect(page.getByText(/matching alerts are selected/)).toHaveCount(0);
   await page.getByRole('button', { name: 'Acknowledge', exact: true }).click();
+  // The confirmation names the ONE selected alert, not the 500 matching.
+  await page.getByRole('button', { name: 'Acknowledge 1', exact: true }).click();
 
   await expect.poll(() => idAcks.length).toBe(1);
   expect(idAcks).toEqual([{ ids: [1] }]);

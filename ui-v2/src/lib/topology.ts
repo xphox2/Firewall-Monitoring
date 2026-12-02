@@ -16,6 +16,17 @@ export function linkState(status: string | null | undefined): LinkState {
 }
 
 /**
+ * Whether a link's evidence has gone quiet.
+ *
+ * The poller marks an inferred link "stale" when the rows that produced it
+ * stop arriving. It is neither up nor down: the legacy map draws it amber and
+ * dashed, so "the evidence is aging" can be told apart from "never known".
+ */
+export function isStaleLink(status: string | null | undefined): boolean {
+  return String(status ?? '').trim().toLowerCase() === 'stale';
+}
+
+/**
  * The three link colours.
  *
  * The map resolves these from the theme's CSS variables and passes them in,
@@ -85,6 +96,8 @@ export interface BundleableEdge {
   connectionId?: number;
   /** The connection type, so a bundle carrier keeps its members' type. */
   type?: string;
+  /** Drawn dashed: the link was inferred from ARP alone (lowest confidence). */
+  inferred?: boolean;
 }
 
 export interface BundledEdge extends BundleableEdge {
@@ -101,9 +114,10 @@ export interface BundledEdge extends BundleableEdge {
  * one bundle. A pair with a single edge is returned directly: there is nothing
  * to expand, and its label already carries the ports.
  *
- * Bundles are down if any member is down, up if any member is up, else the
- * first member's original status — the same down-over-up precedence used for
- * the KPI counters.
+ * Tunnel bundles are down if any member is down, up if any member is up, else
+ * the first member's original status — the same down-over-up precedence used
+ * for the KPI counters. Bundles of direct links follow the classic map
+ * instead: up, else stale, else down, else the first member's status.
  */
 export function bundleEdges<T extends BundleableEdge>(
   edges: T[],
@@ -129,11 +143,23 @@ export function bundleEdges<T extends BundleableEdge>(
     }
     const first = members[0];
     const states = members.map((member) => linkState(member.status));
-    const status = states.includes('down')
-      ? 'down'
-      : states.includes('up')
+    // Direct links between one pair are redundant paths, so the classic map
+    // rolls them up up > stale > down: one working link keeps the pair
+    // connected, and aging evidence ("going quiet", amber) reads differently
+    // from a hard down. Tunnel bundles have no stale state and keep the
+    // down-over-up precedence of the KPI counters.
+    let status: string | undefined;
+    if (first.kind === 'connection') {
+      status = states.includes('up')
         ? 'up'
-        : first.status;
+        : members.some((member) => isStaleLink(member.status))
+          ? 'stale'
+          : states.includes('down')
+            ? 'down'
+            : first.status;
+    } else {
+      status = states.includes('down') ? 'down' : states.includes('up') ? 'up' : first.status;
+    }
     drawn.push({
       id: `bundle-${key}`,
       source: first.source,
@@ -148,6 +174,40 @@ export function bundleEdges<T extends BundleableEdge>(
     for (const member of members) drawn.push({ ...member, sublane: true });
   }
   return drawn;
+}
+
+/**
+ * "Hide DOWN", applied to the edges as they are DRAWN (after bundling).
+ *
+ * The rule is the legacy map's: an edge whose own status is down is hidden,
+ * and a bundle is judged as a WHOLE — it goes away, sublanes included, only
+ * when it is down and no member is up. The bundle's drawn colour is
+ * down-over-up (one down member paints it red), but "Hide DOWN" must never
+ * take a working tunnel off the map with it: the legacy map rolls a bundle
+ * with an up member up to up and keeps it. A bundle that stays keeps every
+ * sublane (a down member of a working bundle stays visible when the bundle
+ * is expanded, because it is part of what the operator opened).
+ */
+export function hideDownEdges<T extends BundledEdge>(drawn: T[], hide: boolean): T[] {
+  if (!hide) return drawn;
+  const memberUp = new Set<string>();
+  for (const edge of drawn) {
+    if (edge.sublane && linkState(edge.status) === 'up') memberUp.add(`edge-${edge.id}`);
+  }
+  const hiddenBundles = new Set<string>();
+  const hiddenMembers = new Set<string>();
+  for (const edge of drawn) {
+    if (!edge.bundle || linkState(edge.status) !== 'down') continue;
+    const members = edge.members ?? [];
+    if (members.some((member) => memberUp.has(member))) continue;
+    hiddenBundles.add(edge.id);
+    for (const member of members) hiddenMembers.add(member);
+  }
+  return drawn.filter((edge) => {
+    if (edge.sublane) return !hiddenMembers.has(`edge-${edge.id}`);
+    if (edge.bundle) return !hiddenBundles.has(edge.id);
+    return linkState(edge.status) !== 'down';
+  });
 }
 
 export interface MapPosition {
@@ -199,9 +259,29 @@ export interface VpnMapTunnel {
   fresh?: boolean;
   /** Status taken from a connected dial-up instance, not observed on this row. */
   status_inferred?: boolean;
+  local_subnet?: string;
+  remote_subnet?: string;
+  /**
+   * NOT an age on most vendors: a FortiGate dial-up row carries the SA
+   * lifetime and a static one 0 or 1. Only OPNsense reports a real duration,
+   * so every reader goes through tunnelUpSeconds.
+   */
+  tunnel_uptime?: number;
+  bytes_in?: number;
+  bytes_out?: number;
+  interface_name?: string;
+  mode?: string;
 }
 
-export type VpnMapData = Record<string, { tunnels?: VpnMapTunnel[] }>;
+/** One device's entry of GetVPNMapData. `tunnels` may be JSON null. */
+export interface VpnMapDevice {
+  total?: number;
+  up?: number;
+  down?: number;
+  tunnels?: VpnMapTunnel[] | null;
+}
+
+export type VpnMapData = Record<string, VpnMapDevice>;
 
 export interface TunnelEdge {
   id: string;
@@ -292,7 +372,7 @@ export function isConnectedOffnetTunnel(
  * computed the same way here: unmatched, up and not inferred.
  */
 export function offnetConnectedCount(
-  tunnels: Array<Pick<VpnMapTunnel, 'status' | 'status_inferred' | 'matched_device_id'>> | undefined,
+  tunnels: Array<Pick<VpnMapTunnel, 'status' | 'status_inferred' | 'matched_device_id'>> | undefined | null,
 ): number {
   return (tunnels ?? []).filter(isConnectedOffnetTunnel).length;
 }
@@ -595,4 +675,184 @@ export function tunnelCountersObserved(row: {
   if (row.status_inferred) return false;
   const s = String(row.status ?? '').trim().toLowerCase();
   return s === 'up' || s === 'down';
+}
+
+/**
+ * How long a tunnel has been up, in seconds - or null when the device does
+ * not say.
+ *
+ * `tunnel_uptime` is a real duration ONLY on OPNsense. A FortiGate dial-up
+ * row carries the configured SA lifetime (a constant) and a FortiGate static
+ * tunnel reports 0 or 1, so printing either as an age shows a permanent
+ * "12h" on a tunnel that bounced a minute ago. Any other vendor is unproven
+ * and is treated the same way.
+ */
+export function tunnelUpSeconds(
+  row: { tunnel_uptime?: number; status?: string },
+  vendor: string | null | undefined,
+): number | null {
+  if (String(vendor ?? '').trim().toLowerCase() !== 'opnsense') return null;
+  if (String(row.status ?? '').trim().toLowerCase() !== 'up') return null;
+  const seconds = Number(row.tunnel_uptime);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
+/** "3d 4h" / "2h 5m" / "12m" for a duration in seconds; '' for none. */
+export function formatUpDuration(seconds: number | null | undefined): string {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  const days = Math.floor(value / 86_400);
+  const hours = Math.floor((value % 86_400) / 3_600);
+  const minutes = Math.floor((value % 3_600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
+}
+
+/** One connected off-net peer of a device. */
+export interface OffnetPeer {
+  key: string;
+  /** The peer's address as the device sees it (a NAT gateway for a user behind one). */
+  remoteIp: string;
+  tunnelName: string;
+  /** The logical tunnel (the dial-up phase 1) the peer is connected through. */
+  tunnelGroup: string;
+  tunnelType: string;
+  /** Seconds connected, or null when the vendor does not report a duration. */
+  upSeconds: number | null;
+}
+
+/**
+ * The peers behind a device's "N connected" line.
+ *
+ * The map draws ONE aggregated line per device for its off-net peers, so the
+ * per-peer facts are listed here instead. The rule is the line's own
+ * (isConnectedOffnetTunnel): unmatched, up and not inferred - the list and
+ * the count on the line can never disagree.
+ */
+export function offnetPeers(
+  tunnels: VpnMapTunnel[] | undefined | null,
+  vendor: string | null | undefined,
+): OffnetPeer[] {
+  const peers: OffnetPeer[] = [];
+  for (const [index, row] of (tunnels ?? []).entries()) {
+    if (!isConnectedOffnetTunnel(row)) continue;
+    peers.push({
+      key: `${row.tunnel_name}|${row.remote_ip ?? ''}|${index}`,
+      remoteIp: row.remote_ip ?? '',
+      tunnelName: row.tunnel_name,
+      tunnelGroup: row.tunnel_group?.trim() || row.phase1_name?.trim() || '',
+      tunnelType: row.tunnel_type ?? '',
+      upSeconds: tunnelUpSeconds(row, vendor),
+    });
+  }
+  return peers;
+}
+
+/** One logical tunnel of a device, as the map's device panel lists it. */
+export interface DeviceTunnelSummary {
+  key: string;
+  label: string;
+  status: string;
+  tunnelType: string;
+  interfaceName: string;
+  mode: string;
+  remoteIp: string;
+  /** The monitored device at the far end, when the server matched one. */
+  peerDeviceId: number;
+  peerName: string;
+  /** How many rows (selectors, instances) report this tunnel. */
+  rows: number;
+  upSeconds: number | null;
+}
+
+/**
+ * A device's tunnels to MONITORED peers, one entry per logical tunnel.
+ *
+ * Unmatched rows are not listed here: an idle dial-up phase 1 is a config row
+ * with nobody connected, and the connected ones are the off-net peers.
+ */
+export function deviceMatchedTunnels(
+  tunnels: VpnMapTunnel[] | undefined | null,
+  vendor: string | null | undefined,
+): DeviceTunnelSummary[] {
+  const groups = new Map<string, VpnMapTunnel[]>();
+  for (const row of tunnels ?? []) {
+    if (!((row.matched_device_id ?? 0) > 0)) continue;
+    const key = `${row.matched_device_id}|${logicalTunnelKey(row)}`;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  const out: DeviceTunnelSummary[] = [];
+  for (const [key, members] of groups) {
+    const first = members[0];
+    const pick = (read: (row: VpnMapTunnel) => string | undefined) =>
+      members.map(read).find((value) => Boolean(value)) ?? '';
+    const upRow = members.find((row) => tunnelUpSeconds(row, vendor) !== null);
+    out.push({
+      key,
+      label: first.tunnel_group?.trim() || first.phase1_name?.trim() || first.tunnel_name,
+      status: logicalTunnelStatus(members),
+      tunnelType: pick((row) => row.tunnel_type),
+      interfaceName: pick((row) => row.interface_name),
+      mode: pick((row) => row.mode),
+      // The first NON-EMPTY address: a FortiGate config row carries none
+      // while the instance row beside it knows the peer.
+      remoteIp: pick((row) => row.remote_ip),
+      peerDeviceId: first.matched_device_id ?? 0,
+      peerName: pick((row) => row.matched_name),
+      rows: members.length,
+      upSeconds: upRow ? tunnelUpSeconds(upRow, vendor) : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * The "VPN up/total" figure under a device node: LOGICAL tunnels to monitored
+ * peers, plus one for the off-net line when somebody is connected. Row counts
+ * would read "9" for a single tunnel.
+ */
+export function deviceVpnBadge(
+  tunnels: VpnMapTunnel[] | undefined | null,
+): { up: number; total: number } {
+  const matched = deviceMatchedTunnels(tunnels, null);
+  const offnet = offnetConnectedCount(tunnels) > 0 ? 1 : 0;
+  return {
+    up: matched.filter((tunnel) => linkState(tunnel.status) === 'up').length + offnet,
+    total: matched.length + offnet,
+  };
+}
+
+/** What `?focus=` on the map points at. */
+export interface MapFocus {
+  kind: 'site' | 'device';
+  /** A numeric id, or "unassigned" for the devices that belong to no site. */
+  id: string;
+}
+
+function isDigits(value: string): boolean {
+  if (value.length === 0) return false;
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+/**
+ * Parse the map's `?focus=` token: `site:<id>`, `device:<id>` or
+ * `site:unassigned`. Anything else is no focus at all - a typed or stale URL
+ * must not dim the whole map around a target that cannot exist.
+ */
+export function parseMapFocus(raw: string | null | undefined): MapFocus | null {
+  const text = String(raw ?? '').trim();
+  const colon = text.indexOf(':');
+  if (colon <= 0) return null;
+  const kind = text.slice(0, colon).toLowerCase();
+  const id = text.slice(colon + 1).trim().toLowerCase();
+  if (kind === 'device') return isDigits(id) ? { kind, id } : null;
+  if (kind === 'site') return isDigits(id) || id === 'unassigned' ? { kind, id } : null;
+  return null;
 }

@@ -14,6 +14,7 @@ import {
   Trash2,
   Edit3,
   Terminal,
+  ListChecks,
 } from 'lucide-react';
 import { apiFetch, hasMinRole, type MeResponse } from '@/lib/api';
 import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
@@ -27,6 +28,15 @@ import { Input, Select, Textarea } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
 import { ProbeDeployDrawer } from '@/components/collectors/probe-deploy-drawer';
 import { ProbeEditDrawer } from '@/components/collectors/probe-edit-drawer';
+import { ProbeCommandsDrawer } from '@/components/collectors/probe-commands-drawer';
+import { useLeaveGuard } from '@/lib/leave-guard';
+import {
+  SITE_COUNTRY_GROUPS,
+  SITE_REGION_GROUPS,
+  SITE_TIMEZONE_GROUPS,
+  unlistedSiteChoice,
+  type SiteChoiceGroup,
+} from '@/lib/site-options';
 import { isRealRegistrationKey } from '@/lib/probe-deploy';
 import { Button } from '@/components/ui/button';
 import {
@@ -194,7 +204,7 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
    * The global card counts EVERY probe's telemetry, including the probes
    * that no longer exist — so the numbers never drop when a probe is
    * decommissioned or deleted. The per-probe counts come from one batched
-   * request (AUDIT-064), not one round-trip per probe.
+   * request, not one round-trip per probe.
    */
   const { data: globalStats, isError: globalStatsError } = useQuery({
     queryKey: ['probes-stats-global'],
@@ -246,6 +256,8 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
   // (admin-probes.js:417): one click on an icon must not take an in-service
   // collector out of the fleet.
   const [decommissionTarget, setDecommissionTarget] = useState<ProbeRecord | null>(null);
+  // The probe whose command queue is open.
+  const [commandsTarget, setCommandsTarget] = useState<ProbeRecord | null>(null);
 
   const filteredProbes = useMemo(() => filterProbes(probes, filter), [probes, filter]);
   const filterCounts = useMemo(() => probeFilterCounts(probes), [probes]);
@@ -369,7 +381,11 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
    * must not be unmounted while it runs.
    */
   const [drawerPending, setDrawerPending] = useState(false);
-  const keyOnScreen = isRealRegistrationKey(deployProbe?.registration_key);
+  // A key issued by the drawer's OWN button lives in the drawer's state and
+  // never reaches `deployProbe`, so the drawer reports it.
+  const [drawerFreshKey, setDrawerFreshKey] = useState(false);
+  const keyOnScreen =
+    isRealRegistrationKey(deployProbe?.registration_key) || drawerFreshKey;
   const keyBusy =
     createProbeMutation.isPending ||
     rotateKeyMutation.isPending ||
@@ -387,6 +403,17 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
     onKeyBusyChange(keyBusy);
     return () => onKeyBusyChange(false);
   }, [keyBusy, onKeyBusyChange]);
+
+  /*
+   * The same holds for the whole page: a reload, a closed tab or a jump
+   * through the shell's navigation or command palette would discard the key
+   * just as the tab switch would. The shared guard asks before a reload and
+   * makes the shell refuse to navigate while the key is pending or on screen.
+   */
+  useLeaveGuard(
+    keyBusy,
+    'A collector registration key is being issued or is still on screen. Copy it and press Done before leaving this page.',
+  );
 
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => apiFetch(`/admin/api/probes/${id}`, { method: 'DELETE' }),
@@ -427,8 +454,9 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
         // request 400'd with "Unsupported command type".
         body: { type: 'noop' },
       }),
-    onSuccess: () => {
+    onSuccess: (_res, id) => {
       toast({ title: 'Heartbeat noop command enqueued', variant: 'info' });
+      queryClient.invalidateQueries({ queryKey: ['probe-commands', id] });
     },
     onError: (err: Error) => {
       toast({
@@ -629,6 +657,15 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
               >
                 <Terminal className="h-3 w-3 inline mr-1" />
                 Noop
+              </button>
+              <button
+                type="button"
+                onClick={() => setCommandsTarget(row.original)}
+                className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
+                title="Show the commands queued for this collector"
+              >
+                <ListChecks className="h-3 w-3 inline mr-1" />
+                Queue
               </button>
               <button
                 type="button"
@@ -833,7 +870,11 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
             <div className="flex items-center justify-between">
               <span className="font-semibold text-sm text-text">{p.name}</span>
               <span className="rounded bg-bg-panel px-2 py-0.5 text-[10px] uppercase text-text-dim">
-                {p.status}
+                {p.decommissioned_at
+                  ? 'Decommissioned'
+                  : p.approval_status !== 'approved'
+                    ? p.approval_status || 'Pending Approval'
+                    : p.status || 'offline'}
               </span>
             </div>
             <div className="text-xs font-mono text-text-dim">
@@ -1053,6 +1094,19 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
         // A key request in flight means the drawer must stay mounted: the
         // answer carries the only copy of the key.
         onPendingChange={setDrawerPending}
+        // A key issued inside the drawer is on screen only there.
+        onFreshKeyChange={setDrawerFreshKey}
+      />
+
+      <ProbeCommandsDrawer
+        open={!!commandsTarget}
+        onOpenChange={(open) => {
+          if (!open) setCommandsTarget(null);
+        }}
+        probe={commandsTarget}
+        // DELETE /admin/api/probes/:id/commands/:cmdid is an operator mutation.
+        canCancel={canOperate}
+        cancelDeniedTitle={operatorTitle}
       />
     </div>
   );
@@ -1062,20 +1116,29 @@ function SitesSubTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: sitesList, isLoading } = useQuery({
+  const { data: sitesList, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['sites'],
     queryFn: () => apiFetch<SiteRecord[]>('/admin/api/sites'),
   });
 
   // The operator's own role. The Event Profile is assigned through an
   // admin-only endpoint, so the picker has to be gated.
-  const { data: me } = useQuery({
+  const { data: me, isLoading: meLoading } = useQuery({
     queryKey: ['me'],
     queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
   });
   const isAdmin = me?.role === 'admin';
+  // POST / PUT / DELETE /admin/api/sites and the site alert-config writes
+  // are in neither RequireRole map, so they need the operator role: a
+  // viewer would only earn a 403.
+  const canOperate = hasMinRole(me?.role, 'operator');
+  const operatorTitle = meLoading ? 'Checking your role…' : 'Operator role required';
 
-  const sites = sitesList ?? [];
+  // By name, as the classic console listed them.
+  const sites = useMemo(
+    () => [...(sitesList ?? [])].sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+    [sitesList],
+  );
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [siteToDelete, setSiteToDelete] = useState<SiteRecord | null>(null);
@@ -1184,28 +1247,39 @@ function SitesSubTab() {
               The per-site alert override. The console had only the GLOBAL
               thresholds, so a noisy site could not be given its own numbers.
             */}
-            <Button  variant="icon"
+            <Button
+              variant="icon"
               type="button"
+              disabled={!canOperate}
               onClick={() => setAlertConfigSite(row.original)}
-              title="Alert thresholds & routing for this site"
-              
+              aria-label={`Alert overrides for site ${row.original.name}`}
+              title={canOperate ? 'Alert thresholds & routing for this site' : operatorTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
             >
               <ShieldAlert className="h-3.5 w-3.5" />
             </Button>
-            <Button  variant="icon"
+            <Button
+              variant="icon"
               type="button"
+              disabled={!canOperate}
               onClick={() => {
                 setEditingSite(row.original);
                 setDrawerOpen(true);
               }}
-              
+              aria-label={`Edit site ${row.original.name}`}
+              title={canOperate ? 'Edit this site' : operatorTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Edit3 className="h-3.5 w-3.5" />
             </Button>
-            <Button  variant="danger-icon"
+            <Button
+              variant="danger-icon"
               type="button"
+              disabled={!canOperate}
               onClick={() => setSiteToDelete(row.original)}
-              
+              aria-label={`Delete site ${row.original.name}`}
+              title={canOperate ? 'Delete this site' : operatorTitle}
+              className="disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -1213,7 +1287,7 @@ function SitesSubTab() {
         ),
       },
     ],
-    [deleteSiteMutation]
+    [canOperate, operatorTitle]
   );
 
   return (
@@ -1227,6 +1301,8 @@ function SitesSubTab() {
         </div>
         <button
           type="button"
+          disabled={!canOperate}
+          title={canOperate ? 'Create a site' : operatorTitle}
           onClick={() => {
             setEditingSite({
               name: '',
@@ -1239,7 +1315,7 @@ function SitesSubTab() {
             });
             setDrawerOpen(true);
           }}
-          className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
+          className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Plus className="h-3.5 w-3.5" />
           Create Site
@@ -1250,7 +1326,11 @@ function SitesSubTab() {
         data={sites}
         columns={columns}
         isLoading={isLoading}
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
         emptyTitle="No sites configured."
+        emptyDescription={'Use "Create Site" to add one.'}
         renderMobileCard={(s) => (
           <div className="space-y-1">
             <div className="font-semibold text-sm text-text">{s.name}</div>
@@ -1281,7 +1361,8 @@ function SitesSubTab() {
             </Button>
             <Button  className="px-4"
               type="button"
-              disabled={!editingSite.name?.trim() || saveSiteMutation.isPending}
+              disabled={!canOperate || !editingSite.name?.trim() || saveSiteMutation.isPending}
+              title={canOperate ? undefined : operatorTitle}
               onClick={() => saveSiteMutation.mutate()}
               
             >
@@ -1306,38 +1387,35 @@ function SitesSubTab() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <Field label="Region">
-                <Input
-                  type="text"
+                <SiteChoiceSelect
+                  ariaLabel="Region"
+                  placeholder="Select region"
+                  groups={SITE_REGION_GROUPS}
                   value={editingSite.region ?? ''}
-                  onChange={(e) => setEditingSite((p) => ({ ...p, region: e.target.value }))}
-                  maxLength={255}
-                  placeholder="us-east"
-                 
+                  onChange={(region) => setEditingSite((p) => ({ ...p, region }))}
                 />
               </Field>
             </div>
             <div>
               <Field label="Country">
-                <Input
-                  type="text"
+                <SiteChoiceSelect
+                  ariaLabel="Country"
+                  placeholder="Select country"
+                  groups={SITE_COUNTRY_GROUPS}
                   value={editingSite.country ?? ''}
-                  onChange={(e) => setEditingSite((p) => ({ ...p, country: e.target.value }))}
-                  maxLength={255}
-                  placeholder="US"
-                 
+                  onChange={(country) => setEditingSite((p) => ({ ...p, country }))}
                 />
               </Field>
             </div>
           </div>
           <div>
             <Field label="Timezone">
-              <Input mono
-                type="text"
+              <SiteChoiceSelect
+                ariaLabel="Timezone"
+                placeholder="Select timezone"
+                groups={SITE_TIMEZONE_GROUPS}
                 value={editingSite.timezone ?? ''}
-                onChange={(e) => setEditingSite((p) => ({ ...p, timezone: e.target.value }))}
-                maxLength={100}
-                placeholder="America/New_York"
-               
+                onChange={(timezone) => setEditingSite((p) => ({ ...p, timezone }))}
               />
             </Field>
           </div>
@@ -1366,14 +1444,14 @@ function SitesSubTab() {
             </Field>
           </div>
           <div>
-            <Field label="Geographic Location">
-              <Input
-                type="text"
+            <Field label="Address">
+              <Textarea
+                className="p-2.5"
+                rows={2}
                 value={editingSite.address ?? ''}
                 onChange={(e) => setEditingSite((p) => ({ ...p, address: e.target.value }))}
                 maxLength={500}
-                placeholder="New York, NY"
-               
+                placeholder="Physical address"
               />
             </Field>
           </div>
@@ -1420,5 +1498,43 @@ function SitesSubTab() {
         onConfirm={() => siteToDelete && deleteSiteMutation.mutate(siteToDelete.id)}
       />
     </div>
+  );
+}
+
+/**
+ * A select over one of the site form's choice lists.
+ *
+ * A stored value the list does not hold is offered as its own entry: a
+ * select that cannot draw its value shows the first option, and the next
+ * save would replace the stored value with it.
+ */
+function SiteChoiceSelect({
+  ariaLabel,
+  placeholder,
+  groups,
+  value,
+  onChange,
+}: {
+  ariaLabel: string;
+  placeholder: string;
+  groups: SiteChoiceGroup[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const unlisted = unlistedSiteChoice(groups, value);
+  return (
+    <Select aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{placeholder}</option>
+      {unlisted ? <option value={unlisted.value}>{unlisted.label}</option> : null}
+      {groups.map((group) => (
+        <optgroup key={group.label} label={group.label}>
+          {group.options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </Select>
   );
 }

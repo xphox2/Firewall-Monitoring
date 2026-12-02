@@ -15,6 +15,7 @@
  */
 
 import { formatDateTime } from '@/lib/utils';
+import { syncTone } from '@/lib/device-status';
 
 /** The system_status block of the device detail payload. */
 export interface DeviceSystemStatus {
@@ -80,6 +81,8 @@ export interface DeviceTunnel {
   bytes_out?: number;
   tunnel_uptime?: number;
   last_up_at?: string | null;
+  /** The monitored device at the far end, when the server resolved one. */
+  remote_device_id?: number | null;
 }
 
 /** One hardware_sensors row. */
@@ -98,6 +101,7 @@ export interface HaMember {
   member_hostname?: string;
   system_mode?: string;
   group_name?: string;
+  sync_status?: string;
 }
 
 /** A header tile: a label, a value and an optional hint. */
@@ -590,4 +594,259 @@ export function isHaPrimary(member: HaMember | null | undefined): boolean {
   const serial = (member.member_serial ?? '').trim();
   if (!master || !serial) return false;
   return master === serial;
+}
+
+// ---------------------------------------------------------------------------
+// Tunnel identity and state
+// ---------------------------------------------------------------------------
+
+/**
+ * The key a tunnel row is expanded and charted by.
+ *
+ * A row may carry NO tunnel name (a dial-up session a vendor reports by its
+ * phase 1 only, or a configuration row). The key then falls back to the
+ * logical group, the phase 1 and finally the row's position in the FULL
+ * list — never its position in a filtered list, which changes with every
+ * keystroke in the search box.
+ */
+export function tunnelKey(row: DeviceTunnel | null | undefined, index: number): string {
+  return row?.tunnel_name || row?.tunnel_group || row?.phase1_name || `#${index + 1}`;
+}
+
+/** The name a tunnel row is shown under. */
+export function tunnelDisplayName(row: DeviceTunnel | null | undefined): string {
+  if (!row) return 'Unnamed tunnel';
+  if (row.tunnel_name) return row.tunnel_name;
+  const fallback = row.tunnel_group || row.phase1_name;
+  if (fallback) return fallback;
+  return row.remote_ip ? `Unnamed tunnel (${row.remote_ip})` : 'Unnamed tunnel';
+}
+
+/** The row a key names, with its position in the full list. */
+export function findTunnel(
+  tunnels: DeviceTunnel[],
+  key: string | null | undefined,
+): DeviceTunnel | null {
+  if (!key) return null;
+  const list = tunnels ?? [];
+  for (let i = 0; i < list.length; i += 1) {
+    if (tunnelKey(list[i], i) === key) return list[i] ?? null;
+  }
+  return null;
+}
+
+/**
+ * The group the tunnel chart endpoint is asked for.
+ *
+ * `GET /admin/api/devices/:id/vpn-group-chart?group=` sums the rows of one
+ * LOGICAL tunnel, which the server names in `tunnel_group`
+ * (internal/api/handlers/handlers_connections.go — GetVPNGroupChart). A row
+ * with no group falls back to its phase 1 and then its own name; a row with
+ * none of the three has nothing the server could chart.
+ */
+export function tunnelChartGroup(row: DeviceTunnel | null | undefined): string {
+  return row?.tunnel_group || row?.phase1_name || row?.tunnel_name || '';
+}
+
+/** The STATE column of the tunnel table. */
+export interface TunnelStateCell {
+  label: string;
+  tone: 'online' | 'up' | 'inactive';
+}
+
+/**
+ * The tunnel's state: "Online" when it is active AND has carried traffic.
+ *
+ * The status column says what the device claims (up / down); the state
+ * column says whether the tunnel is really in use. V1's rule
+ * (cmd/api/static/js/admin-device-detail.js:1311-1315): the state is the
+ * row's own `state`, or active / inactive derived from the status, and an
+ * active tunnel whose byte counters are non-zero reads "Online".
+ */
+export function tunnelState(row: DeviceTunnel | null | undefined): TunnelStateCell {
+  if (!row) return { label: '—', tone: 'inactive' };
+  // A row that claims nothing (a configuration row with no status and no
+  // state) has no state either: "inactive" would be a claim nobody made.
+  if (!row.state && tunnelClaim(row) === '') return { label: '—', tone: 'inactive' };
+  const hasTraffic = (row.bytes_in || 0) > 0 || (row.bytes_out || 0) > 0;
+  const state = row.state || ((row.status ?? '').toLowerCase() === 'up' ? 'active' : 'inactive');
+  if (state === 'active' && hasTraffic) return { label: 'Online', tone: 'online' };
+  if (state === 'active') return { label: 'active', tone: 'up' };
+  // A vendor's own word for the state ("installed" on OPNsense) is shown as
+  // it is; the tone follows what the row claims, so an up tunnel is not grey.
+  return { label: state, tone: tunnelClaim(row) === 'up' ? 'up' : 'inactive' };
+}
+
+/** The tone of a tunnel TYPE badge (V1: getTunnelTypeBadge). */
+export function tunnelTypeTone(type: string | null | undefined): 'ipsec' | 'dialup' | 'sslvpn' | 'other' {
+  switch ((type ?? '').toLowerCase()) {
+    case 'ipsec':
+      return 'ipsec';
+    case 'ipsec-dialup':
+      return 'dialup';
+    case 'sslvpn':
+      return 'sslvpn';
+    default:
+      return 'other';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SSH launch
+// ---------------------------------------------------------------------------
+
+/**
+ * The `ssh://` link that hands a device to the operator's own SSH client.
+ *
+ * V1's rule (cmd/api/static/js/admin-common.js — sshLaunchButton): the user
+ * is included when the device has one, the port only when it is not 22, and
+ * both the user and the host are URI-encoded so a name holding `@` or `:`
+ * cannot land in the wrong part of the URL. A device with no address has no
+ * link.
+ */
+export function sshLaunchUrl(
+  device:
+    | { ip_address?: string | null; ssh_username?: string | null; ssh_port?: number | null }
+    | null
+    | undefined,
+): { url: string; label: string } | null {
+  const host = (device?.ip_address ?? '').trim();
+  if (!host) return null;
+  const user = (device?.ssh_username ?? '').trim();
+  const rawPort = Number(device?.ssh_port);
+  const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 && rawPort !== 22 ? rawPort : 0;
+  // An IPv6 literal goes in brackets (RFC 3986): encoded, its colons would
+  // not form an address, and bare they would be read as a port.
+  const urlHost = /^[0-9a-f:.]+$/i.test(host) && host.includes(':')
+    ? `[${host}]`
+    : encodeURIComponent(host);
+  const url = `ssh://${user ? `${encodeURIComponent(user)}@` : ''}${urlHost}${port ? `:${port}` : ''}`;
+  const label = `Launch SSH to ${user ? `${user}@` : ''}${host}${port ? `:${port}` : ''}`;
+  return { url, label };
+}
+
+// ---------------------------------------------------------------------------
+// Header status and tab badges
+// ---------------------------------------------------------------------------
+
+/**
+ * The tone of the device's status badge.
+ *
+ * Only `offline` / `down` is a failure. A device that has not been polled
+ * yet is `unknown`, and painting that red makes a new device look broken
+ * (V1 coloured each status by its own class:
+ * cmd/api/static/js/admin-device-detail.js:278-280).
+ */
+export function deviceStatusTone(
+  status: string | null | undefined,
+  retired = false,
+): 'ok' | 'warn' | 'crit' | 'muted' {
+  if (retired) return 'muted';
+  switch ((status ?? '').toLowerCase()) {
+    case 'online':
+    case 'up':
+      return 'ok';
+    case 'offline':
+    case 'down':
+      return 'crit';
+    case 'warning':
+    case 'degraded':
+      return 'warn';
+    default:
+      return 'muted';
+  }
+}
+
+/** A small badge on one of the device page's tabs. */
+export interface TabBadge {
+  text: string;
+  tone: 'ok' | 'crit' | 'neutral';
+  /** What the badge counts, for the tooltip and the accessible name. */
+  title: string;
+}
+
+/** The parts of the device detail payload the tab badges read. */
+export interface TabBadgeInput {
+  tunnels?: DeviceTunnel[] | null;
+  processors?: unknown[] | null;
+  licences?: Array<{ status?: string | null; expiry_date?: string | null }> | null;
+  ha?: HaMember[] | null;
+  sdwan?: Array<{ state?: string | null }> | null;
+  alerts?: unknown[] | null;
+}
+
+export type TabBadgeKey = 'vpn' | 'resources' | 'security' | 'diagnostics' | 'lifecycle';
+
+/**
+ * The health badges of the device page's tabs.
+ *
+ * V1 signalled trouble ON the tab strip, so an expired licence or an
+ * unsynchronised cluster was visible without opening the tab
+ * (cmd/api/static/js/admin-device-detail.js:1402-1410, 1501-1506,
+ * 1567-1577, 1637-1651, 1711-1727, 1779-1791):
+ *
+ *   - VPN: tunnels passing traffic / tunnels up;
+ *   - resources: the core count;
+ *   - security: "N Exp" when a licence is expired or missing, else "N Sub";
+ *   - diagnostics: "HA Sync" / "HA Warn" for a cluster, and for a device
+ *     with no cluster "N Dead" SD-WAN members or "N WAN";
+ *   - alerts: the number of recent alerts.
+ */
+export function deviceTabBadges(input: TabBadgeInput): Partial<Record<TabBadgeKey, TabBadge>> {
+  const out: Partial<Record<TabBadgeKey, TabBadge>> = {};
+
+  const tunnels = input.tunnels ?? [];
+  if (tunnels.length > 0) {
+    const up = tunnels.filter((t) => (t.status ?? '').toLowerCase() === 'up').length;
+    const online = tunnels.filter((t) => tunnelState(t).tone === 'online').length;
+    out.vpn = {
+      text: `${online}/${up}`,
+      tone: online > 0 ? 'ok' : 'neutral',
+      title: `${online} tunnel(s) passing traffic of ${up} up`,
+    };
+  }
+
+  const cores = (input.processors ?? []).length;
+  if (cores > 0) {
+    out.resources = { text: `${cores} Cores`, tone: 'neutral', title: `${cores} CPU core(s) reported` };
+  }
+
+  const licences = input.licences ?? [];
+  if (licences.length > 0) {
+    const bad = licences.filter((l) => {
+      const status = (l.status ?? '').toLowerCase();
+      return status === 'expired' || status === 'no_license';
+    }).length;
+    out.security =
+      bad > 0
+        ? { text: `${bad} Exp`, tone: 'crit', title: `${bad} licence(s) expired or missing` }
+        : { text: `${licences.length} Sub`, tone: 'neutral', title: `${licences.length} subscription(s)` };
+  }
+
+  const ha = input.ha ?? [];
+  const sdwan = input.sdwan ?? [];
+  if (ha.length > 0) {
+    // The vendors spell the sync state differently ("synchronized",
+    // "active (Active unit)", "not in sync"); syncTone knows the vocabulary.
+    // A state it cannot place carries no badge rather than a guess.
+    const tone = ha[0]?.sync_status ? syncTone(ha[0].sync_status) : 'warn';
+    if (tone === 'ok') {
+      out.diagnostics = { text: 'HA Sync', tone: 'ok', title: 'The HA cluster is synchronized' };
+    } else if (tone === 'crit') {
+      out.diagnostics = { text: 'HA Warn', tone: 'crit', title: 'The HA cluster is NOT synchronized' };
+    }
+  } else if (sdwan.length > 0) {
+    const dead = sdwan.filter((d) => (d.state ?? '').toLowerCase() === 'dead').length;
+    out.diagnostics =
+      dead > 0
+        ? { text: `${dead} Dead`, tone: 'crit', title: `${dead} SD-WAN member(s) dead` }
+        : { text: `${sdwan.length} WAN`, tone: 'neutral', title: `${sdwan.length} SD-WAN member(s)` };
+  }
+
+  const alerts = (input.alerts ?? []).length;
+  if (alerts > 0) {
+    out.lifecycle = { text: String(alerts), tone: 'crit', title: `${alerts} recent alert(s)` };
+  }
+
+  return out;
 }

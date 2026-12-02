@@ -11,7 +11,8 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatBytes(bytes: number | null | undefined, decimals = 1): string {
-  if (bytes === null || bytes === undefined || isNaN(bytes)) return '—';
+  // A non-finite counter (NaN, ±Infinity) is unknown, not "Infinity PiB".
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—';
   if (bytes === 0) return '0 B';
   const k = 1024;
   const dm = decimals < 0 ? 0 : decimals;
@@ -21,7 +22,7 @@ export function formatBytes(bytes: number | null | undefined, decimals = 1): str
 }
 
 export function formatBps(bps: number | null | undefined, decimals = 1): string {
-  if (bps === null || bps === undefined || isNaN(bps)) return '—';
+  if (bps === null || bps === undefined || !Number.isFinite(bps)) return '—';
   if (bps === 0) return '0 bps';
   const k = 1000;
   const dm = decimals < 0 ? 0 : decimals;

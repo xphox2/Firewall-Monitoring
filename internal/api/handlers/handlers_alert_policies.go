@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -129,10 +130,23 @@ func (h *Handler) UpdateAlertPolicy(c *gin.Context) {
 		return
 	}
 
-	var policy models.AlertPolicy
-	if err := c.ShouldBindJSON(&policy); err != nil {
+	// The outer field shadows the embedded is_default, so a body that does
+	// not carry the key at all is told apart from an explicit false.
+	var body struct {
+		models.AlertPolicy
+		IsDefault *bool `json:"is_default"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, response.Error("Invalid request"))
 		return
+	}
+	policy := body.AlertPolicy
+	// A client that does not send is_default is not asking to change it: the
+	// store keeps the stored flag, read inside its write transaction (see
+	// UpdateAlertPolicyKeepDefault), instead of reading the absence as "clear".
+	keepDefault := body.IsDefault == nil
+	if !keepDefault {
+		policy.IsDefault = *body.IsDefault
 	}
 
 	if _, perr := alerts.ParseEscalationSteps(policy.EscalationSteps); perr != nil {
@@ -156,7 +170,17 @@ func (h *Handler) UpdateAlertPolicy(c *gin.Context) {
 	if policy.WebhookURL == httputil.RedactedMask {
 		policy.WebhookURL = existing.WebhookURL
 	}
-	if err := db.UpdateAlertPolicy(&policy); err != nil {
+	update := db.UpdateAlertPolicy
+	if keepDefault {
+		update = db.UpdateAlertPolicyKeepDefault
+	}
+	if err := update(&policy); err != nil {
+		// Clearing the only default profile is the caller's mistake, not a
+		// server fault: answer 400 with the store's reason.
+		if errors.Is(err, database.ErrNoDefaultAlertPolicy) {
+			c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+			return
+		}
 		httputil.InternalError(c, "Failed to update alert policy", err)
 		return
 	}
@@ -179,7 +203,7 @@ func (h *Handler) DeleteAlertPolicy(c *gin.Context) {
 	}
 
 	if err := db.DeleteAlertPolicy(id); err != nil {
-		if err.Error() == "cannot delete the default alert policy" {
+		if errors.Is(err, database.ErrDeleteDefaultAlertPolicy) {
 			c.JSON(http.StatusBadRequest, response.Error(err.Error()))
 		} else {
 			httputil.InternalError(c, "Failed to delete alert policy", err)

@@ -5,6 +5,7 @@ import {
   buildMatch,
   buildRulePayload,
   draftError,
+  matchNodeError,
   draftFromRule,
   emptyMatchError,
   parseMatch,
@@ -243,5 +244,64 @@ describe('emptyMatchError', () => {
   it('leaves the empty advanced expression to draftError', () => {
     const blank = draft({ advanced: true, rawMatch: '   ' });
     expect(draftError(blank)).toMatch(/needs a match expression/);
+  });
+});
+
+describe('condition validation', () => {
+  it('needs a number for gt and lt', () => {
+    const bad = draft({ rows: [{ field: 'bytes', op: 'gt', value: 'lots' }] });
+    expect(draftError(bad)).toMatch(/numeric value/);
+    const good = draft({ rows: [{ field: 'bytes', op: 'gt', value: '1500' }] });
+    expect(draftError(good)).toBeNull();
+  });
+
+  it('checks the shape of a raw tree', () => {
+    expect(matchNodeError({ op: 'and' })).toMatch(/conditions array/);
+    expect(matchNodeError({ op: 'matches', field: 'a' })).toMatch(/Unknown operator/);
+    expect(matchNodeError({ op: 'eq', value: 'x' })).toMatch(/needs a field/);
+    expect(matchNodeError({ field: 'a' })).toMatch(/needs an "op"/);
+    expect(matchNodeError({ op: 'exists', field: 'a' })).toBeNull();
+    expect(
+      matchNodeError({ op: 'or', conditions: [{ op: 'eq', field: 'a', value: 1 }, { op: 'nope' }] }),
+    ).toMatch(/Unknown operator/);
+  });
+
+  it('refuses a raw tree with an unknown operator, and leaves a regex to the server', () => {
+    const raw = (rawMatch: string) => draft({ advanced: true, rawMatch });
+    expect(draftError(raw('{"op":"like","field":"a","value":"b"}'))).toMatch(/Unknown operator/);
+    expect(draftError(raw('{"op":"regex","field":"msg","value":"(?i)denied"}'))).toBeNull();
+  });
+});
+
+describe('state dampening defaults', () => {
+  it('writes the shipped defaults for blank fields instead of leaving the cap out', () => {
+    expect(JSON.parse(buildDampen(draft({ source: 'state' })))).toEqual({
+      refire_mode: 'episode',
+      min_up_seconds: 3600,
+      daily_cap: 1,
+    });
+  });
+
+  it('keeps an explicit 0 (no fast-path, no cap)', () => {
+    expect(
+      JSON.parse(buildDampen(draft({ source: 'state', minUpMinutes: '0', dailyCap: '0' }))),
+    ).toEqual({ refire_mode: 'episode', min_up_seconds: 0, daily_cap: 0 });
+  });
+
+  it('shows a stored blob without daily_cap as the 0 the engine runs it with', () => {
+    const stored = draftFromRule(
+      {
+        id: 1,
+        name: 'r',
+        enabled: true,
+        priority: 1,
+        source: 'state',
+        action: 'alert',
+        dampen_json: '{"refire_mode":"episode","min_up_seconds":3600}',
+      },
+      '1',
+    );
+    expect(stored.dailyCap).toBe('0');
+    expect(JSON.parse(buildDampen(stored)).daily_cap).toBe(0);
   });
 });

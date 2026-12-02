@@ -1,22 +1,32 @@
-import { useEffect, useState, useMemo } from 'react';
-import { useSearchParams } from 'react-router';
+import { useState, useMemo } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   BarChart3,
   ShieldAlert,
 } from 'lucide-react';
-import { apiFetch } from '@/lib/api';
-import { cn, formatBytes, formatCompactNumber, formatDateTime, formatRelativeTime } from '@/lib/utils';
+import { ApiError, apiFetch } from '@/lib/api';
+import {
+  cn,
+  formatBytes,
+  formatCompactNumber,
+  formatDateTime,
+  formatRelativeTime,
+  formatShortDateTime,
+} from '@/lib/utils';
 import { Flag } from '@/components/ui/flag';
 import {
   actionLabel,
+  actionTone,
   activityLabel,
   classLabel,
   directionLabel,
-  eventBytesSeries,
+  eventBytesInOutSeries,
   eventHitsSeries,
+  secColumnsForClass,
   severityLabel,
+  type SecColumnKey,
 } from '@/lib/events';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { RefreshButton } from '@/components/ui/refresh-button';
@@ -34,10 +44,39 @@ import {
   buildAnalyticsQuery,
   type AnalyticsScope,
 } from '@/lib/event-analytics';
-import { buildNetEventQuery, buildSecEventQuery, EVENT_PAGE_SIZE, type EventFilters } from '@/lib/event-filters';
+import {
+  buildNetEventQuery,
+  buildSecEventQuery,
+  EVENT_PAGE_SIZE,
+  isIpOrCidr,
+  type EventFilters,
+} from '@/lib/event-filters';
+import {
+  legacyEventsTab,
+  parseEventsUrlFilters,
+  writeEventsUrlFilters,
+  type EventsUrlFilters,
+} from '@/lib/events-url';
+import { hoursRangeLabel } from '@/lib/syslog-stats';
+import { useDebouncedText } from '@/lib/use-debounced-text';
+import { RawSyslogBridge } from '@/components/events/raw-syslog-bridge';
 
-type EventsTab = 'stream' | 'analytics' | 'security' | 'security-analytics';
-type TimeWindow = '1h' | '6h' | '12h' | '24h' | '7d' | '30d';
+const EVENTS_TABS = ['stream', 'analytics', 'security', 'security-analytics'] as const;
+type EventsTab = (typeof EVENTS_TABS)[number];
+
+function isEventsTab(value: string | null | undefined): value is EventsTab {
+  return (EVENTS_TABS as readonly string[]).includes(String(value ?? ''));
+}
+
+/** What every sub-tab is handed: the window and the URL-backed filters. */
+interface SubTabProps {
+  /** The window, in hours. */
+  hours: number;
+  /** The window as a label ("24h", "7d"). */
+  rangeLabel: string;
+  urlFilters: EventsUrlFilters;
+  updateFilters: (patch: Partial<EventsUrlFilters>) => void;
+}
 
 interface NetEventRow {
   id: number;
@@ -45,6 +84,9 @@ interface NetEventRow {
   timestamp?: string;
   device_id: number;
   device_name?: string;
+  vendor?: string;
+  raw_id?: number | null;
+  raw_ts?: string | null;
   activity?: number | null;
   action?: number | string;
   direction?: number | null;
@@ -102,6 +144,8 @@ interface SecEventRow {
   timestamp?: string;
   device_id: number;
   device_name?: string;
+  vendor?: string;
+  raw_ts?: string | null;
   class?: number | null;
   event_class?: string;
   activity?: number | null;
@@ -137,65 +181,130 @@ interface SecEventRow {
   raw_id?: number | null;
 }
 
-const TIME_WINDOWS: TimeWindow[] = ['1h', '6h', '12h', '24h', '7d', '30d'];
+const TIME_WINDOWS = [
+  { label: '1h', hours: 1 },
+  { label: '6h', hours: 6 },
+  { label: '12h', hours: 12 },
+  { label: '24h', hours: 24 },
+  { label: '7d', hours: 168 },
+  { label: '30d', hours: 720 },
+] as const;
 
-function windowToHours(w: TimeWindow): number {
-  switch (w) {
-    case '1h':
-      return 1;
-    case '6h':
-      return 6;
-    case '12h':
-      return 12;
-    case '24h':
-      return 24;
-    case '7d':
-      return 168;
-    case '30d':
-      return 720;
-  }
-}
+const ACTION_TONE_CLASS: Record<string, string> = {
+  allow: 'bg-sig-ok/15 text-sig-ok-text',
+  deny: 'bg-sig-crit/15 text-sig-crit-text',
+  reject: 'bg-sig-warn/15 text-sig-warn-text',
+  timeout: 'bg-accent/15 text-accent-text',
+  neutral: 'bg-bg-panel text-text-dim',
+};
 
-// GetNetEvents only accepts a full IP or CIDR (validIPOrCIDR); a partial
-// prefix like "10.0" returns 400 and blanks the stream. Keep this at least as
-// strict as netip: no empty prefix, no leading zeros, no malformed IPv6.
-function isIpOrCidr(value: string): boolean {
-  if (!value) return false;
-  const parts = value.split('/');
-  if (parts.length > 2) return false;
-  const addr = parts[0] ?? '';
-  const prefix = parts[1];
-
-  const v4 = (() => {
-    const octets = addr.split('.');
-    return (
-      octets.length === 4 &&
-      octets.every((o) => /^(0|[1-9]\d{0,2})$/.test(o) && Number(o) <= 255)
-    );
-  })();
-
-  const v6 = (() => {
-    if (!addr.includes(':')) return false;
-    if (!/^[0-9a-fA-F:]+$/.test(addr)) return false;
-    if ((addr.match(/::/g) || []).length > 1) return false;
-    const groups = addr.split(':').filter((g) => g !== '');
-    return addr.includes('::') ? groups.length <= 7 : groups.length === 8;
-  })();
-
-  if (!v4 && !v6) return false;
-  if (prefix === undefined) return true;
-  if (!/^(0|[1-9]\d{0,2})$/.test(prefix)) return false;
-  return Number(prefix) <= (v4 ? 32 : 128);
-}
-
-function formatNetAction(raw: number | string | undefined): { label: string; isDeny: boolean } {
+/**
+ * The verdict badge. Only an allow is green: a timeout, an "other" or an
+ * unknown verdict is not an allow and must not look like one.
+ */
+function formatNetAction(raw: number | string | null | undefined): { label: string; tone: string } {
   if (typeof raw === 'number') {
     // normalize.Action: 1 allow, 2 deny, 3 reject, 4 timeout_close, 99 other.
-    return { label: actionLabel(raw).toLowerCase(), isDeny: raw === 2 || raw === 3 };
+    return { label: actionLabel(raw).toLowerCase(), tone: ACTION_TONE_CLASS[actionTone(raw)]! };
   }
-  const s = String(raw || 'allow').toLowerCase();
-  const isDeny = s.includes('deny') || s.includes('drop') || s.includes('block') || s === '2';
-  return { label: s, isDeny };
+  const s = String(raw ?? '').toLowerCase();
+  if (!s) return { label: 'unknown', tone: ACTION_TONE_CLASS.neutral! };
+  const tone =
+    s.includes('deny') || s.includes('drop') || s.includes('block')
+      ? 'deny'
+      : s.includes('allow') || s.includes('accept') || s.includes('pass')
+        ? 'allow'
+        : 'neutral';
+  return { label: s, tone: ACTION_TONE_CLASS[tone]! };
+}
+
+/** The device cell: a link to the device page, and the vendor it logs as. */
+function DeviceCell({
+  id,
+  name,
+  vendor,
+}: {
+  id: number;
+  name?: string;
+  vendor?: string;
+}) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1 font-mono text-xs">
+      {id ? (
+        <Link
+          to={`/devices/${id}`}
+          onClick={(e) => e.stopPropagation()}
+          className="text-accent-text underline-offset-2 hover:underline"
+        >
+          {name || `DEV-${id}`}
+        </Link>
+      ) : (
+        <span className="text-text-dim">{name || '—'}</span>
+      )}
+      {vendor ? (
+        <span className="rounded bg-bg-panel px-1 py-0.5 text-[9px] uppercase text-text-faint">
+          {vendor}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** A failed list or detail request: the reason, and a way to ask again. */
+function LoadError({
+  what,
+  error,
+  onRetry,
+}: {
+  what: string;
+  error: unknown;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+    >
+      <span>
+        Could not load {what}: {error instanceof Error ? error.message : 'request failed'}
+      </span>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="min-h-6 rounded-md border border-border bg-bg-panel px-2.5 py-0.5 text-xs font-medium text-text hover:bg-bg-hover"
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
+
+/**
+ * The state of an event detail that has no data to show.
+ *
+ * An event that has aged out of retention is a 404: that is said plainly
+ * instead of leaving the drawer on "Loading…" for ever.
+ */
+function DetailState({
+  isError,
+  error,
+  onRetry,
+}: {
+  isError: boolean;
+  error: unknown;
+  onRetry: () => void;
+}) {
+  if (!isError) {
+    return <p className="p-6 text-center text-xs text-text-dim">Loading event…</p>;
+  }
+  if (error instanceof ApiError && error.status === 404) {
+    return (
+      <p role="status" className="p-6 text-center text-xs text-text-dim">
+        This event is no longer available (it is outside retention).
+      </p>
+    );
+  }
+  return <LoadError what="this event" error={error} onRetry={onRetry} />;
 }
 
 function formatProto(proto: number | string | null | undefined): string {
@@ -211,13 +320,57 @@ function formatProto(proto: number | string | null | undefined): string {
 }
 
 export function EventsWorkspace() {
+  /*
+   * The tab, the window and every filter live in the URL (the legacy keys:
+   * `hours`, `site_id`, `device_id`, … `sec_class`, … ), so a filtered view
+   * can be bookmarked, shared and restored after a reload.
+   *
+   * `events_tab` is the legacy name of the tab: a legacy link
+   * (`?events_tab=security`) still lands on the security stream.
+   */
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = (searchParams.get('tab') as EventsTab) || 'stream';
-  const [windowRange, setWindowRange] = useState<TimeWindow>('1h');
+  const tabParam = searchParams.get('tab');
+  const legacyTab = legacyEventsTab(searchParams.get('events_tab'));
+  const activeTab: EventsTab = isEventsTab(tabParam)
+    ? tabParam
+    : isEventsTab(legacyTab)
+      ? legacyTab
+      : 'stream';
+
+  const urlFilters = useMemo(() => parseEventsUrlFilters(searchParams), [searchParams]);
+  const hours = urlFilters.hours;
+  const rangeLabel = hoursRangeLabel(hours);
 
   const setTab = (tab: EventsTab) => {
-    setSearchParams({ tab }, { replace: true });
+    // Only the tab changes: the window and the filters stay in the URL.
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', tab);
+    next.delete('events_tab');
+    setSearchParams(next, { replace: true });
   };
+
+  const updateFilters = (patch: Partial<EventsUrlFilters>) => {
+    setSearchParams(writeEventsUrlFilters(searchParams, patch), { replace: true });
+  };
+
+  const subTab: SubTabProps = { hours, rangeLabel, urlFilters, updateFilters };
+
+  const tabButton = (tab: EventsTab, label: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setTab(tab)}
+      aria-pressed={activeTab === tab}
+      className={cn(
+        'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors',
+        activeTab === tab
+          ? 'bg-bg-card text-text shadow-xs border border-border'
+          : 'text-text-dim hover:text-text',
+      )}
+    >
+      {icon}
+      {label}
+    </button>
+  );
 
   return (
     <div className="space-y-4">
@@ -235,20 +388,25 @@ export function EventsWorkspace() {
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Range Pills */}
-          <div className="flex items-center gap-0.5 rounded-lg bg-bg-panel p-1 border border-border">
+          <div
+            role="group"
+            aria-label="Time window"
+            className="flex items-center gap-0.5 rounded-lg bg-bg-panel p-1 border border-border"
+          >
             {TIME_WINDOWS.map((w) => (
               <button
-                key={w}
+                key={w.label}
                 type="button"
-                onClick={() => setWindowRange(w)}
+                aria-pressed={hours === w.hours}
+                onClick={() => updateFilters({ hours: w.hours })}
                 className={cn(
                   'rounded px-2 py-1 text-xs font-mono font-medium transition-colors',
-                  windowRange === w
+                  hours === w.hours
                     ? 'bg-accent text-on-accent'
-                    : 'text-text-dim hover:text-text'
+                    : 'text-text-dim hover:text-text',
                 )}
               >
-                {w}
+                {w.label}
               </button>
             ))}
           </div>
@@ -258,70 +416,33 @@ export function EventsWorkspace() {
 
             The strip SCROLLS rather than wraps: four tab labels do not fit
             a 390px phone, and the shell clips whatever overflows, so a
-            non-scrolling strip silently cut the last tab off. The new
-            viewport check found it.
+            non-scrolling strip silently cut the last tab off.
           */}
           <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-bg-panel p-1 border border-border">
-            <button
-              type="button"
-              onClick={() => setTab('stream')}
-              className={cn(
-                'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors',
-                activeTab === 'stream'
-                  ? 'bg-bg-card text-text shadow-xs border border-border'
-                  : 'text-text-dim hover:text-text'
-              )}
-            >
-              <Activity className="h-3.5 w-3.5 text-accent" />
-              Event Stream
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('analytics')}
-              className={cn(
-                'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors',
-                activeTab === 'analytics'
-                  ? 'bg-bg-card text-text shadow-xs border border-border'
-                  : 'text-text-dim hover:text-text'
-              )}
-            >
-              <BarChart3 className="h-3.5 w-3.5 text-accent" />
-              Policy & Geo Analytics
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('security')}
-              className={cn(
-                'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors',
-                activeTab === 'security'
-                  ? 'bg-bg-card text-text shadow-xs border border-border'
-                  : 'text-text-dim hover:text-text'
-              )}
-            >
-              <ShieldAlert className="h-3.5 w-3.5 text-accent" />
-              Security Events
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('security-analytics')}
-              className={cn(
-                'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-colors',
-                activeTab === 'security-analytics'
-                  ? 'bg-bg-card text-text shadow-xs border border-border'
-                  : 'text-text-dim hover:text-text'
-              )}
-            >
-              <BarChart3 className="h-3.5 w-3.5 text-accent" />
-              Security Analytics
-            </button>
+            {tabButton('stream', 'Event Stream', <Activity className="h-3.5 w-3.5 text-accent" />)}
+            {tabButton(
+              'analytics',
+              'Policy & Geo Analytics',
+              <BarChart3 className="h-3.5 w-3.5 text-accent" />,
+            )}
+            {tabButton(
+              'security',
+              'Security Events',
+              <ShieldAlert className="h-3.5 w-3.5 text-accent" />,
+            )}
+            {tabButton(
+              'security-analytics',
+              'Security Analytics',
+              <BarChart3 className="h-3.5 w-3.5 text-accent" />,
+            )}
           </div>
         </div>
       </div>
 
-      {activeTab === 'stream' && <EventStreamSubTab windowRange={windowRange} />}
-      {activeTab === 'analytics' && <EventAnalyticsSubTab windowRange={windowRange} />}
-      {activeTab === 'security' && <SecurityEventsSubTab windowRange={windowRange} />}
-      {activeTab === 'security-analytics' && <SecurityAnalyticsSubTab windowRange={windowRange} />}
+      {activeTab === 'stream' && <EventStreamSubTab {...subTab} />}
+      {activeTab === 'analytics' && <EventAnalyticsSubTab {...subTab} />}
+      {activeTab === 'security' && <SecurityEventsSubTab {...subTab} />}
+      {activeTab === 'security-analytics' && <SecurityAnalyticsSubTab {...subTab} />}
     </div>
   );
 }
@@ -329,54 +450,94 @@ export function EventsWorkspace() {
 // ============================================================================
 // SUB-TAB 1: EVENT STREAM (ABOVE THE FOLD!)
 // ============================================================================
-function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
-  const [actionFilter, setActionFilter] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedEventId, setSelectedEventId] = useState<number | null>(null);
-  const [filters, setFilters] = useState<EventFilters>({});
-  const [page, setPage] = useState(0);
-  const hours = windowToHours(windowRange);
-  const offset = page * EVENT_PAGE_SIZE;
+interface NetEventsResponse {
+  events?: NetEventRow[] | null;
+  total?: number;
+  total_capped?: boolean;
+}
 
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 350);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
-  const srcFilter = isIpOrCidr(debouncedSearch.trim()) ? debouncedSearch.trim() : '';
+function EventStreamSubTab({ hours, urlFilters, updateFilters }: SubTabProps) {
+  const [selectedEventId, setSelectedEventId] = useState<number | null>(null);
+  const [page, setPage] = useState(0);
+  const offset = page * EVENT_PAGE_SIZE;
 
   /*
    * The server's filters for `GET /admin/api/events`: device_id, probe_id,
-   * site_id, activity, action, src_ip, dst_ip and rule_key. The console
-   * offered only the action and the source address.
+   * site_id, activity, action, src_ip, dst_ip and rule_key - all of them in
+   * the URL.
    */
   const netFilters: EventFilters = useMemo(
-    () => ({ ...filters, action: actionFilter, srcIp: srcFilter }),
-    [filters, actionFilter, srcFilter],
+    () => ({
+      deviceId: urlFilters.deviceId,
+      probeId: urlFilters.probeId,
+      siteId: urlFilters.siteId,
+      activity: urlFilters.activity,
+      action: urlFilters.action,
+      srcIp: urlFilters.srcIp,
+      dstIp: urlFilters.dstIp,
+      ruleKey: urlFilters.ruleKey,
+    }),
+    [urlFilters],
   );
+  // What the filter bar itself edits (the action and the source address
+  // have their own controls).
+  const barFilters: EventFilters = {
+    deviceId: urlFilters.deviceId,
+    probeId: urlFilters.probeId,
+    siteId: urlFilters.siteId,
+    activity: urlFilters.activity,
+    dstIp: urlFilters.dstIp,
+    ruleKey: urlFilters.ruleKey,
+  };
 
-  const { data: eventsRes, isLoading } = useQuery({
+  // The server answers a malformed address with a 400, so the source box is
+  // applied only once it holds a full address or CIDR - and when the
+  // operator pauses, not per keystroke.
+  const srcBox = useDebouncedText(urlFilters.srcIp, (next) => updateFilters({ srcIp: next }), {
+    validate: isIpOrCidr,
+  });
+
+  // Any filter change - from the bar, the Back button or a link - starts
+  // again at the first page.
+  const filterKey = `${hours}|${JSON.stringify(netFilters)}`;
+  const [seenFilterKey, setSeenFilterKey] = useState(filterKey);
+  if (seenFilterKey !== filterKey) {
+    setSeenFilterKey(filterKey);
+    setPage(0);
+  }
+
+  const {
+    data: eventsRes,
+    isLoading,
+    isError: listError,
+    error: listErrorValue,
+    refetch: refetchList,
+  } = useQuery({
     queryKey: ['net-events', hours, netFilters, page],
     queryFn: () => {
       const params = buildNetEventQuery(netFilters, hours, EVENT_PAGE_SIZE, offset);
-      return apiFetch<any>(`/admin/api/events?${params.toString()}`);
+      return apiFetch<NetEventsResponse | null>(`/admin/api/events?${params.toString()}`);
     },
     refetchInterval: 15_000,
   });
 
-  const { data: eventDetail } = useQuery({
+  const {
+    data: eventDetail,
+    isError: detailError,
+    error: detailErrorValue,
+    refetch: refetchDetail,
+  } = useQuery({
     queryKey: ['net-event-detail', selectedEventId],
-    queryFn: () => apiFetch<any>(`/admin/api/events/${selectedEventId}`),
-    enabled: Boolean(selectedEventId),
+    queryFn: () => apiFetch<NetEventRow>(`/admin/api/events/${selectedEventId}`),
+    enabled: selectedEventId !== null,
+    retry: false,
   });
 
-  const events: NetEventRow[] = Array.isArray(eventsRes)
-    ? eventsRes
-    : eventsRes?.events ?? eventsRes?.rows ?? eventsRes?.items ?? eventsRes?.data ?? [];
+  const events: NetEventRow[] = eventsRes?.events ?? [];
   // The server reports the total and whether it was CAPPED (the count is
   // only computed up to a limit, so a capped total is a lower bound).
-  const eventsTotal: number | undefined = Array.isArray(eventsRes) ? undefined : eventsRes?.total;
-  const eventsCapped: boolean = !Array.isArray(eventsRes) && Boolean(eventsRes?.total_capped);
+  const eventsTotal: number | undefined = eventsRes?.total;
+  const eventsCapped = Boolean(eventsRes?.total_capped);
 
   const columns = useMemo<ColumnDef<NetEventRow, unknown>[]>(
     () => [
@@ -384,33 +545,30 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
         id: 'time',
         header: 'Time',
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim">
-            {formatRelativeTime(row.original.ts || row.original.timestamp)}
+          <span
+            className="whitespace-nowrap font-mono text-xs text-text-dim"
+            title={formatRelativeTime(row.original.ts || row.original.timestamp)}
+          >
+            {formatShortDateTime(row.original.ts || row.original.timestamp)}
           </span>
         ),
       },
       {
-        id: 'action',
-        header: 'Action',
-        cell: ({ row }) => {
-          const { label, isDeny } = formatNetAction(row.original.action);
-          return (
-            <span
-              className={cn(
-                'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
-                isDeny ? 'bg-sig-crit/15 text-sig-crit-text' : 'bg-sig-ok/15 text-sig-ok-text'
-              )}
-            >
-              {label}
-            </span>
-          );
-        },
+        id: 'device',
+        header: 'Device',
+        cell: ({ row }) => (
+          <DeviceCell
+            id={row.original.device_id}
+            name={row.original.device_name}
+            vendor={row.original.vendor}
+          />
+        ),
       },
       {
         accessorKey: 'src_ip',
         header: 'Source',
         cell: ({ row }) => (
-          <div className="font-mono text-xs">
+          <div className="whitespace-nowrap font-mono text-xs">
             <Flag code={row.original.src_country} className="mr-1" />
             <span className="text-text">{row.original.src_ip || '—'}</span>
             {row.original.src_port ? <span className="text-text-faint">:{row.original.src_port}</span> : null}
@@ -421,46 +579,103 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
         accessorKey: 'dst_ip',
         header: 'Destination',
         cell: ({ row }) => (
-          <div className="font-mono text-xs">
+          <div className="whitespace-nowrap font-mono text-xs">
             <Flag code={row.original.dst_country} className="mr-1" />
             <span className="text-text">{row.original.dst_ip || '—'}</span>
             {row.original.dst_port ? <span className="text-text-faint">:{row.original.dst_port}</span> : null}
+            {row.original.proto ? (
+              <span className="ml-1.5 text-[10px] uppercase text-text-faint">
+                {formatProto(row.original.proto)}
+              </span>
+            ) : null}
           </div>
         ),
       },
       {
-        id: 'proto',
-        header: 'Proto / App',
+        id: 'action',
+        header: 'Action',
+        cell: ({ row }) => {
+          const { label, tone } = formatNetAction(row.original.action);
+          return (
+            <span
+              className={cn(
+                'whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+                tone,
+              )}
+            >
+              {label}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'activity',
+        header: 'Activity',
+        meta: { hideUntil: 'lg' },
         cell: ({ row }) => (
-          <div className="text-xs">
-            <span className="font-mono uppercase text-text">{formatProto(row.original.proto)}</span>
-            {row.original.app && <span className="text-text-dim ml-1.5">({row.original.app})</span>}
-          </div>
+          <span className="text-[11px] text-text-dim">{activityLabel(row.original.activity)}</span>
         ),
       },
       {
-        id: 'device',
-        header: 'Device / Policy',
+        id: 'direction',
+        header: 'Direction',
+        meta: { hideUntil: 'xl' },
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim">
-            {row.original.device_name ||
-              row.original.policy_name ||
-              (row.original.policy_id ? `#${row.original.policy_id}` : `Dev #${row.original.device_id}`)}
+          <span className="text-[11px] text-text-dim">
+            {row.original.direction ? directionLabel(row.original.direction) : '—'}
           </span>
         ),
       },
       {
+        id: 'app',
+        header: 'App',
+        meta: { hideUntil: 'lg' },
+        cell: ({ row }) => (
+          <span className="text-[11px] text-text-dim">
+            {row.original.app || row.original.app_cat || '—'}
+          </span>
+        ),
+      },
+      {
+        id: 'user',
+        header: 'User',
+        meta: { hideUntil: 'xl' },
+        cell: ({ row }) => (
+          <span className="text-[11px] text-text-dim">{row.original.user_name || '—'}</span>
+        ),
+      },
+      {
         id: 'bytes',
-        header: 'Traffic',
+        header: 'Bytes ↓ / ↑',
         cell: ({ row }) => {
-          const totalBytes =
-            (row.original.bytes_in ?? row.original.bytes_rcvd ?? 0) +
-            (row.original.bytes_out ?? row.original.bytes_sent ?? 0);
-          return <span className="font-mono text-xs text-text-dim">{formatBytes(totalBytes)}</span>;
+          const bytesIn = row.original.bytes_in ?? row.original.bytes_rcvd;
+          const bytesOut = row.original.bytes_out ?? row.original.bytes_sent;
+          if (bytesIn == null && bytesOut == null) {
+            return <span className="font-mono text-xs text-text-faint">—</span>;
+          }
+          return (
+            <span className="whitespace-nowrap font-mono text-xs text-text-dim">
+              <span aria-label="bytes in">↓ {formatBytes(bytesIn ?? 0)}</span>{' '}
+              <span aria-label="bytes out">↑ {formatBytes(bytesOut ?? 0)}</span>
+            </span>
+          );
         },
       },
+      {
+        id: 'threat',
+        header: 'Threat',
+        cell: ({ row }) =>
+          row.original.threat_flag ? (
+            <span
+              className="rounded bg-sig-crit/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sig-crit-text"
+              title="Threat-flagged event"
+            >
+              Threat
+            </span>
+          ) : null,
+      },
     ],
-    []
+    [],
   );
 
   return (
@@ -468,38 +683,58 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
       {/* Compact filter bar: two lines at 1440, so the table starts high. */}
       <EventFilterBar
         testId="events-stream-filter-bar"
-        filters={filters}
-        onChange={(next) => {
-          setFilters(next);
-          setPage(0);
-        }}
-        // The action and the source address live in their own state, so
-        // "Clear" has to reset them as well or the operator is left with a
-        // filter they cannot see.
+        filters={barFilters}
+        onChange={(next) =>
+          updateFilters({
+            deviceId: next.deviceId ?? '',
+            probeId: next.probeId ?? '',
+            siteId: next.siteId ?? '',
+            activity: next.activity ?? '',
+            dstIp: next.dstIp ?? '',
+            ruleKey: next.ruleKey ?? '',
+          })
+        }
+        // "Clear" resets everything the operator can see, the action and the
+        // source address included; the window is not a filter and stays.
         onClear={() => {
-          setActionFilter('');
-          setSearchQuery('');
-          // Now, not after the debounce: otherwise the cleared page first
-          // asks for the old source address again.
-          setDebouncedSearch('');
-          setPage(0);
+          srcBox.setDraft('');
+          updateFilters({
+            deviceId: '',
+            probeId: '',
+            siteId: '',
+            activity: '',
+            action: '',
+            srcIp: '',
+            dstIp: '',
+            ruleKey: '',
+          });
         }}
         withSite
         withRuleKey
         withDestination
         withActivity
-        extraActiveCount={(actionFilter !== '' ? 1 : 0) + (searchQuery.trim() !== '' ? 1 : 0)}
+        extraActiveCount={
+          (urlFilters.action !== '' ? 1 : 0) + (srcBox.draft.trim() !== '' ? 1 : 0)
+        }
         search={
-          <FilterSearch
-            value={searchQuery}
-            onChange={(next) => {
-              setSearchQuery(next);
-              setPage(0);
+          // A real box, sized like the search it holds: an element without one
+          // (display: contents) measures as a line of its own at the top of the page.
+          <div
+            className="flex min-w-[200px] max-w-[360px] flex-1"
+            onBlur={srcBox.flush}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') srcBox.flush();
             }}
-            placeholder="src IP or CIDR (exact)"
-            ariaLabel="Filter by exact source IP or CIDR"
-            mono
-          />
+            title={srcBox.invalid ? 'Enter a full IP address or a CIDR' : undefined}
+          >
+            <FilterSearch
+              value={srcBox.draft}
+              onChange={srcBox.setDraft}
+              placeholder="src IP or CIDR (exact)"
+              ariaLabel="Filter by exact source IP or CIDR"
+              mono
+            />
+          </div>
         }
         trailing={
           <RefreshButton
@@ -510,45 +745,56 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
         }
       >
         <FilterSelect
-          value={actionFilter}
-          onChange={(e) => {
-            setActionFilter(e.target.value);
-            setPage(0);
-          }}
+          value={urlFilters.action}
+          onChange={(e) => updateFilters({ action: e.target.value })}
           aria-label="Filter by firewall action"
         >
           <option value="">All Actions</option>
           <option value="1">Accept / Allow (1)</option>
           <option value="2">Deny / Drop (2)</option>
           <option value="3">Reject / Reset (3)</option>
+          <option value="4">Timeout close (4)</option>
+          <option value="99">Other (99)</option>
         </FilterSelect>
       </EventFilterBar>
+
+      {srcBox.invalid && (
+        <p className="text-[11px] text-sig-warn-text" role="status">
+          The source filter is not applied yet: enter a full IP address or a CIDR.
+        </p>
+      )}
 
       <ResponsiveDataView
         data={events}
         columns={columns}
         isLoading={isLoading}
+        // A failed list must not read as "no events".
+        isError={listError}
+        error={listErrorValue}
+        onRetry={() => void refetchList()}
         onRowClick={(row) => setSelectedEventId(row.id)}
-        emptyTitle="No normalized firewall events in this window."
+        emptyTitle={
+          page > 0
+            ? 'No more events in this window.'
+            : 'No normalized firewall events in this window.'
+        }
         renderMobileCard={(ev) => {
-          const { label, isDeny } = formatNetAction(ev.action);
+          const { label, tone } = formatNetAction(ev.action);
           return (
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <span
-                  className={cn(
-                    'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
-                    isDeny ? 'bg-sig-crit/15 text-sig-crit-text' : 'bg-sig-ok/15 text-sig-ok-text'
-                  )}
-                >
+                <span className={cn('rounded px-2 py-0.5 text-[10px] font-semibold uppercase', tone)}>
                   {label}
                 </span>
                 <span className="font-mono text-[11px] text-text-dim">
-                  {formatRelativeTime(ev.ts || ev.timestamp)}
+                  {formatShortDateTime(ev.ts || ev.timestamp)}
                 </span>
               </div>
               <div className="font-mono text-xs text-text">
                 {ev.src_ip}:{ev.src_port} → {ev.dst_ip}:{ev.dst_port} ({formatProto(ev.proto)})
+              </div>
+              <div className="font-mono text-[10px] text-text-faint">
+                {ev.device_name || `DEV-${ev.device_id}`}
               </div>
             </div>
           );
@@ -561,17 +807,26 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
         pageSize={EVENT_PAGE_SIZE}
         onChange={setPage}
         capped={eventsCapped}
+        hasMore={events.length >= EVENT_PAGE_SIZE}
       />
 
       <SlideOverDrawer
-        open={Boolean(selectedEventId)}
+        open={selectedEventId !== null}
         onOpenChange={(open) => {
           if (!open) setSelectedEventId(null);
         }}
         title={`Normalized Event #${selectedEventId ?? ''}`}
-        subtitle="Full normalized fields and underlying raw syslog reference."
+        subtitle="Full normalized fields and the raw syslog line behind them."
       >
-        <NetEventInspector event={eventDetail} />
+        {eventDetail ? (
+          <NetEventInspector event={eventDetail} />
+        ) : (
+          <DetailState
+            isError={detailError}
+            error={detailErrorValue}
+            onRetry={() => void refetchDetail()}
+          />
+        )}
       </SlideOverDrawer>
     </div>
   );
@@ -580,16 +835,13 @@ function EventStreamSubTab({ windowRange }: { windowRange: TimeWindow }) {
 // ============================================================================
 // SUB-TAB 2: POLICY & GEO ANALYTICS (SEPARATED FROM STREAM!)
 // ============================================================================
-function windowToDays(w: TimeWindow): number {
+function hoursToDays(hours: number): number {
   // GetNetEventRollups only reads `days` (1..365, default 30), so the hour
   // ranges have to be expressed as whole days or the pills did nothing.
-  return Math.min(365, Math.max(1, Math.ceil(windowToHours(w) / 24)));
+  return Math.min(365, Math.max(1, Math.ceil(hours / 24)));
 }
 
-function NetEventInspector({ event }: { event: NetEventRow | undefined }) {
-  if (!event) {
-    return <p className="p-6 text-center text-xs text-text-dim">Loading event…</p>;
-  }
+function NetEventInspector({ event }: { event: NetEventRow }) {
   const action = formatNetAction(event.action);
   const totalBytes =
     (event.bytes_in ?? event.bytes_rcvd ?? 0) + (event.bytes_out ?? event.bytes_sent ?? 0);
@@ -602,7 +854,7 @@ function NetEventInspector({ event }: { event: NetEventRow | undefined }) {
         <span
           className={cn(
             'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
-            action.isDeny ? 'bg-sig-crit/15 text-sig-crit-text' : 'bg-sig-ok/15 text-sig-ok-text',
+            action.tone,
           )}
         >
           {action.label}
@@ -624,7 +876,15 @@ function NetEventInspector({ event }: { event: NetEventRow | undefined }) {
         title="Event"
         fields={[
           ['When', event.ts ? formatDateTime(event.ts) : '—'],
-          ['Device', event.device_name || `#${event.device_id}`],
+          [
+            'Device',
+            <DeviceCell
+              key="device"
+              id={event.device_id}
+              name={event.device_name}
+              vendor={event.vendor}
+            />,
+          ],
           ['Session', event.session_id],
           ['Activity', activityLabel(event.activity)],
           ['Action', action.label],
@@ -721,6 +981,8 @@ function NetEventInspector({ event }: { event: NetEventRow | undefined }) {
         ]}
       />
 
+      <RawSyslogBridge rawId={event.raw_id} rawTs={event.raw_ts} />
+
       <details className="rounded-lg border border-border bg-bg-card p-3">
         <summary className="cursor-pointer text-xs font-semibold text-text">
           Raw normalized JSON
@@ -733,19 +995,27 @@ function NetEventInspector({ event }: { event: NetEventRow | undefined }) {
   );
 }
 
-function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
-  const hours = windowToHours(windowRange);
-  const days = windowToDays(windowRange);
-  const [scope, setScope] = useState<AnalyticsScope>({});
+function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: SubTabProps) {
+  const days = hoursToDays(hours);
+  /*
+   * The analytics are SCOPED by the stream's own device and site filters
+   * (the same URL keys), so an operator who narrowed the stream to one
+   * device sees that device's policy hits here, not the fleet's.
+   */
+  const scope: AnalyticsScope = useMemo(
+    () => ({ deviceId: urlFilters.deviceId, siteId: urlFilters.siteId }),
+    [urlFilters.deviceId, urlFilters.siteId],
+  );
 
   /*
-   * The analytics are SCOPED.
-   *
-   * Both endpoints take the device and the site filters the list carries
-   * (handlers_events.go), but the console asked for the fleet-wide numbers
-   * only — so an operator triaging one device's policy hits saw the whole
-   * fleet's.
+   * The raw dimensions (geo, users, apps, web, DNS, NAT, identity) are read
+   * from the raw event table: about a minute of scans on a 7-day window,
+   * against a response that must fit in 30 seconds. For a multi-day window
+   * the request is NOT sent - the day-granular rollups carry the window -
+   * and the page says where those cards went.
    */
+  const rawAvailable = hours <= 24;
+
   const analyticsQuery = buildAnalyticsQuery(scope, { hours });
   const rollupsQuery = buildAnalyticsQuery(scope, { days });
 
@@ -758,10 +1028,12 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
   } = useQuery({
     queryKey: ['net-event-analytics', hours, scope.deviceId, scope.siteId],
     queryFn: () => apiFetch<any>(`/admin/api/events/analytics?${analyticsQuery.toString()}`),
+    enabled: rawAvailable,
   });
 
   const {
     data: rollups,
+    isLoading: rollupsLoading,
     isError: rollupsError,
     error: rollupsErrorValue,
     refetch: refetchRollups,
@@ -770,82 +1042,29 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
     queryFn: () => apiFetch<any>(`/admin/api/events/rollups?${rollupsQuery.toString()}`),
   });
 
-  const { data: scopeDevices = [] } = useQuery({
+  const { data: scopeDevices } = useQuery({
     queryKey: ['devices'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/devices'),
+    queryFn: () => apiFetch<Array<{ id: number; name: string }> | null>('/admin/api/devices'),
     staleTime: 300_000,
   });
-  const { data: scopeSites = [] } = useQuery({
+  const { data: scopeSites } = useQuery({
     queryKey: ['sites'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/sites'),
+    queryFn: () => apiFetch<Array<{ id: number; name: string }> | null>('/admin/api/sites'),
     staleTime: 300_000,
   });
-  const scopeLabel = analyticsScopeLabel(scope, scopeDevices, scopeSites);
+  const scopeLabel = analyticsScopeLabel(scope, scopeDevices ?? [], scopeSites ?? []);
 
-  const hourlyBytes = eventBytesSeries(analytics?.policy_bytes_hourly, 3600);
+  const hourlyBytes = eventBytesInOutSeries(analytics?.policy_bytes_hourly);
   const hourlyDeny = eventHitsSeries(analytics?.deny_hourly);
-  const dailyBytes = eventBytesSeries(rollups?.policy_bytes, 86_400);
+  const dailyBytes = eventBytesInOutSeries(rollups?.policy_bytes);
   const dailyDeny = eventHitsSeries(rollups?.deny);
+  // The first day the daily byte figures were rebuilt from corrected data.
+  const repairedFrom: string = rollups?.policy_bytes_from || '';
 
-  // The scope controls render in EVERY state — loading and failed included —
-  // and always as the first child of the same wrapper, so choosing a device
-  // neither unmounts the select under the operator's hands nor leaves them
-  // stuck on an error with no way to change the scope.
-  const scopeBar = (
-    <>
-      <EventFilterBar
-        testId="events-analytics-filter-bar"
-        filters={{ deviceId: scope.deviceId ?? '', siteId: scope.siteId ?? '' }}
-        onChange={(next) =>
-          setScope({ deviceId: next.deviceId ?? '', siteId: next.siteId ?? '' })
-        }
-        // The analytics endpoints take the device and the site only.
-        withSite
-        withProbe={false}
-      />
+  const rawReady = rawAvailable && !isLoading && !isError;
+  const rollupsReady = !rollupsLoading && !rollupsError;
 
-      <p className="text-[11px] text-text-dim">
-        Scoped to <span className="font-mono text-text">{scopeLabel}</span>
-      </p>
-    </>
-  );
-
-  if (isLoading) {
-    return (
-      <div className="space-y-4">
-        {scopeBar}
-        <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
-          Loading event analytics & rollups…
-        </div>
-      </div>
-    );
-  }
-
-  if (isError) {
-    return (
-      <div className="space-y-4">
-        {scopeBar}
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
-        >
-          <span>
-            Could not load event analytics:{' '}
-            {error instanceof Error ? error.message : 'request failed'}
-          </span>
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            className="min-h-6 rounded-md border border-border bg-bg-panel px-2.5 py-0.5 text-xs font-medium text-text hover:bg-bg-hover"
-          >
-            Retry
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const keyRows = (rows: Array<{ key: string; count: number }> | undefined) =>
+  const keyRows = (rows: Array<{ key: string; count: number }> | null | undefined) =>
     (rows ?? []).map((row) => ({ key: row.key, value: row.count ?? 0 }));
 
   const policies = (rollups?.policy_hits ?? []).map((p: any) => ({
@@ -865,31 +1084,66 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
     value: g.hits ?? 0,
   }));
   const identity = (analytics?.identity ?? []).map((row: any) => ({
-    key: row.src_ip || row.src_mac || 'Unknown',
+    // The address with its MAC beside it, when both are known.
+    key:
+      row.src_ip && row.src_mac
+        ? `${row.src_ip} (${row.src_mac})`
+        : row.src_ip || row.src_mac || 'Unknown',
     value: row.hits ?? 0,
   }));
   const nat: Array<{ src_ip?: string; dst_ip?: string; hits?: number }> = analytics?.nat ?? [];
 
+  const bytesSeries = (data: { bytesIn: number[]; bytesOut: number[] }) => [
+    { label: 'In', color: 'var(--fwmon-series-1)', values: data.bytesIn },
+    { label: 'Out', color: 'var(--fwmon-series-3)', values: data.bytesOut },
+  ];
+
   return (
     <div className="space-y-4">
-      {scopeBar}
+      {/* The scope controls render in EVERY state — loading and failed
+          included — so choosing a device neither unmounts the select under
+          the operator's hands nor leaves them stuck on an error. */}
+      <EventFilterBar
+        testId="events-analytics-filter-bar"
+        filters={{ deviceId: scope.deviceId ?? '', siteId: scope.siteId ?? '' }}
+        onChange={(next) =>
+          updateFilters({ deviceId: next.deviceId ?? '', siteId: next.siteId ?? '' })
+        }
+        // The analytics endpoints take the device and the site only.
+        withSite
+        withProbe={false}
+      />
+
+      <p className="text-[11px] text-text-dim">
+        Scoped to <span className="font-mono text-text">{scopeLabel}</span>
+      </p>
+
+      {rawAvailable && isLoading && (
+        <div className="rounded-xl border border-border bg-bg-card p-6 text-center text-sm text-text-dim">
+          Loading event analytics…
+        </div>
+      )}
+      {rawAvailable && isError && (
+        <LoadError what="the event analytics" error={error} onRetry={() => void refetch()} />
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {hours <= 24 && (
+        {rawReady && (
           <div className="rounded-xl border border-border bg-bg-card p-4">
             <TimeSeriesChart
-              title={`Policy throughput — hourly (${windowRange})`}
+              title={`Policy bytes — per hour (${rangeLabel})`}
               timestamps={hourlyBytes.timestamps}
-              series={[{ label: 'Throughput', color: 'var(--fwmon-series-1)', values: hourlyBytes.values }]}
-              kind="bps"
+              series={bytesSeries(hourlyBytes)}
+              kind="bytes"
               emptyMessage="No policy byte telemetry in this window."
             />
+            <p className="mt-1 text-[10px] text-text-faint">per hour · bytes at session close</p>
           </div>
         )}
-        {hours <= 24 && (
+        {rawReady && (
           <div className="rounded-xl border border-border bg-bg-card p-4">
             <TimeSeriesChart
-              title={`Denied events — hourly (${windowRange})`}
+              title={`Denied events — hourly (${rangeLabel})`}
               timestamps={hourlyDeny.timestamps}
               series={[{ label: 'Denies', color: 'var(--fwmon-series-2)', values: hourlyDeny.values }]}
               kind="count"
@@ -897,16 +1151,20 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
             />
           </div>
         )}
-        {days > 1 && !rollupsError && (
+        {days > 1 && rollupsReady && (
           <>
             <div className="rounded-xl border border-border bg-bg-card p-4">
               <TimeSeriesChart
-                title={`Policy throughput — daily rollup (${days}d)`}
+                title={`Policy bytes — per day (${days}d)`}
                 timestamps={dailyBytes.timestamps}
-                series={[{ label: 'Throughput', color: 'var(--fwmon-series-1)', values: dailyBytes.values }]}
-                kind="bps"
+                series={bytesSeries(dailyBytes)}
+                kind="bytes"
                 emptyMessage="No rolled-up policy bytes in this window."
               />
+              <p className="mt-1 text-[10px] text-text-faint">
+                per day · bytes at session close
+                {repairedFrom ? ` · repaired from ${repairedFrom}` : ''}
+              </p>
             </div>
             <div className="rounded-xl border border-border bg-bg-card p-4">
               <TimeSeriesChart
@@ -921,55 +1179,63 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         )}
       </div>
 
+      {rollupsLoading && (
+        <div className="rounded-xl border border-border bg-bg-card p-6 text-center text-sm text-text-dim">
+          Loading event rollups…
+        </div>
+      )}
       {/*
         A failed rollup request must not read as "no rollup data": the cards
         would show empty and the operator would conclude the fleet had no
         policy hits in the window.
       */}
       {rollupsError && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        <LoadError
+          what="the event rollups"
+          error={rollupsErrorValue}
+          onRetry={() => void refetchRollups()}
+        />
+      )}
+
+      {!rawAvailable && (
+        <p
+          role="note"
+          className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-[11px] text-text-dim"
         >
-          <span>
-            Could not load the event rollups:{' '}
-            {rollupsErrorValue instanceof Error ? rollupsErrorValue.message : 'request failed'}
-          </span>
-          <button
-            type="button"
-            onClick={() => void refetchRollups()}
-            className="min-h-6 rounded-md border border-border bg-bg-panel px-2.5 py-0.5 text-xs font-medium text-text hover:bg-bg-hover"
-          >
-            Retry
-          </button>
-        </div>
+          Raw event dimensions (geo, users, apps, web, DNS, NAT, identity) are available for
+          ranges up to 24 h; the cards for this {rangeLabel} range use the daily rollups.
+        </p>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-        {!rollupsError && (
+        {rollupsReady && (
           <BarList
             title={`Top firewall policies (${days === 1 ? '24h' : `${days}d`} rollup)`}
             rows={policies}
             empty="No policy rollup data."
           />
         )}
-        <BarList title="Top destination countries" rows={geoDst} flag empty="No geo data." />
-        <BarList title="Top source countries" rows={geoSrc} flag empty="No geo data." />
-        <BarList title="Applications" rows={keyRows(analytics?.apps)} empty="No app telemetry." />
-        <BarList
-          title="Application categories"
-          rows={keyRows(analytics?.app_categories)}
-          empty="No category telemetry."
-        />
-        <BarList
-          title="Web categories"
-          rows={keyRows(analytics?.web_categories)}
-          empty="No web-category telemetry."
-        />
-        <BarList title="DNS queries" rows={keyRows(analytics?.dns)} empty="No DNS telemetry." />
-        <BarList title="Users" rows={keyRows(analytics?.users)} empty="No user telemetry." />
-        <BarList title="Identity (source)" rows={identity} empty="No identity telemetry." />
-        {!rollupsError && (
+        {rawReady && (
+          <>
+            <BarList title="Top destination countries" rows={geoDst} flag empty="No geo data." />
+            <BarList title="Top source countries" rows={geoSrc} flag empty="No geo data." />
+            <BarList title="Applications" rows={keyRows(analytics?.apps)} empty="No app telemetry." />
+            <BarList
+              title="Application categories"
+              rows={keyRows(analytics?.app_categories)}
+              empty="No category telemetry."
+            />
+            <BarList
+              title="Web categories"
+              rows={keyRows(analytics?.web_categories)}
+              empty="No web-category telemetry."
+            />
+            <BarList title="DNS queries" rows={keyRows(analytics?.dns)} empty="No DNS telemetry." />
+            <BarList title="Users" rows={keyRows(analytics?.users)} empty="No user telemetry." />
+            <BarList title="Identity (source)" rows={identity} empty="No identity telemetry." />
+          </>
+        )}
+        {rollupsReady && (
           <>
             <BarList title="Directions (rollup)" rows={directions} empty="No direction rollup." />
             <BarList
@@ -986,7 +1252,7 @@ function EventAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         )}
       </div>
 
-      {nat.length > 0 && (
+      {rawReady && nat.length > 0 && (
         <div className="rounded-xl border border-border bg-bg-card p-4">
           <h3 className="mb-2 text-xs font-semibold text-text">NAT translations</h3>
           <div className="overflow-x-auto">
@@ -1052,10 +1318,7 @@ function severityTone(value: number | null | undefined): string {
   return 'bg-accent/15 text-accent-text';
 }
 
-function SecEventInspector({ event }: { event: SecEventRow | undefined }) {
-  if (!event) {
-    return <p className="p-6 text-center text-xs text-text-dim">Loading event…</p>;
-  }
+function SecEventInspector({ event }: { event: SecEventRow }) {
   const endpoint = (ip?: string | null, port?: number | null) =>
     ip ? `${ip}${port ? `:${port}` : ''}` : '';
   return (
@@ -1084,7 +1347,15 @@ function SecEventInspector({ event }: { event: SecEventRow | undefined }) {
         title="Event"
         fields={[
           ['When', event.ts ? formatDateTime(event.ts) : '—'],
-          ['Device', event.device_name || `#${event.device_id}`],
+          [
+            'Device',
+            <DeviceCell
+              key="device"
+              id={event.device_id}
+              name={event.device_name}
+              vendor={event.vendor}
+            />,
+          ],
           ['Class', classLabel(event.class)],
           ['Activity', activityLabel(event.activity)],
           ['Action', actionLabel(event.action)],
@@ -1146,11 +1417,10 @@ function SecEventInspector({ event }: { event: SecEventRow | undefined }) {
 
       <DetailSection
         title="Message"
-        fields={[
-          ['Summary', event.message],
-          ['Raw syslog id', event.raw_id !== null && event.raw_id !== undefined ? String(event.raw_id) : ''],
-        ]}
+        fields={[['Summary', event.message]]}
       />
+
+      <RawSyslogBridge rawId={event.raw_id} rawTs={event.raw_ts} />
 
       <details className="rounded-lg border border-border bg-bg-card p-3">
         <summary className="cursor-pointer text-xs font-semibold text-text">
@@ -1175,10 +1445,16 @@ function SecEventInspector({ event }: { event: SecEventRow | undefined }) {
  * else. It carries the findings trend, the admin-login and config-change
  * trends, the VPN-session trend, the top-N rankings and the WAN health.
  */
-function SecurityAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
-  const hours = windowToHours(windowRange);
-  const days = windowToDays(windowRange);
-  const [scope, setScope] = useState<AnalyticsScope>({});
+function SecurityAnalyticsSubTab({ hours, urlFilters, updateFilters }: SubTabProps) {
+  const days = hoursToDays(hours);
+  // The device scope is the security stream's own device filter
+  // (`sec_device`), so narrowing the list narrows its analytics too. The
+  // security stream has no site filter, so the site stays on this tab.
+  const [siteId, setSiteId] = useState('');
+  const scope: AnalyticsScope = useMemo(
+    () => ({ deviceId: urlFilters.secDevice, siteId }),
+    [urlFilters.secDevice, siteId],
+  );
 
   /*
    * The window.
@@ -1189,7 +1465,7 @@ function SecurityAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
    * pills were all the same. So the sub-24h windows send `hours` and only
    * the multi-day ones send `days`.
    */
-  const isLongWindow = windowRange === '7d' || windowRange === '30d';
+  const isLongWindow = hours > 24;
   const windowParams = isLongWindow ? { days } : { hours };
 
   // The analytics are SCOPED: the endpoint takes the device and the site
@@ -1202,17 +1478,17 @@ function SecurityAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
     queryFn: () => apiFetch<any>(`/admin/api/security-events/analytics?${query.toString()}`),
   });
 
-  const { data: scopeDevices = [] } = useQuery({
+  const { data: scopeDevices } = useQuery({
     queryKey: ['devices'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/devices'),
+    queryFn: () => apiFetch<Array<{ id: number; name: string }> | null>('/admin/api/devices'),
     staleTime: 300_000,
   });
-  const { data: scopeSites = [] } = useQuery({
+  const { data: scopeSites } = useQuery({
     queryKey: ['sites'],
-    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/admin/api/sites'),
+    queryFn: () => apiFetch<Array<{ id: number; name: string }> | null>('/admin/api/sites'),
     staleTime: 300_000,
   });
-  const scopeLabel = analyticsScopeLabel(scope, scopeDevices, scopeSites);
+  const scopeLabel = analyticsScopeLabel(scope, scopeDevices ?? [], scopeSites ?? []);
 
   // The scope controls render in EVERY state — loading and failed included —
   // and always as the first child of the same wrapper, so choosing a device
@@ -1223,9 +1499,10 @@ function SecurityAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
       <EventFilterBar
         testId="events-security-analytics-filter-bar"
         filters={{ deviceId: scope.deviceId ?? '', siteId: scope.siteId ?? '' }}
-        onChange={(next) =>
-          setScope({ deviceId: next.deviceId ?? '', siteId: next.siteId ?? '' })
-        }
+        onChange={(next) => {
+          setSiteId(next.siteId ?? '');
+          updateFilters({ secDevice: next.deviceId ?? '' });
+        }}
         // The analytics endpoints take the device and the site only.
         withSite
         withProbe={false}
@@ -1400,90 +1677,158 @@ function SecurityAnalyticsSubTab({ windowRange }: { windowRange: TimeWindow }) {
   );
 }
 
-function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
+interface SecEventsResponse {
+  events?: SecEventRow[] | null;
+  total?: number;
+  total_capped?: boolean;
+}
+
+const SEC_PAGE_SIZE = 50;
+
+/** One class-specific cell of the security table. */
+function secCell(key: SecColumnKey, row: SecEventRow): React.ReactNode {
+  switch (key) {
+    case 'activity':
+      return activityLabel(row.activity);
+    case 'action': {
+      const { label, tone } = formatNetAction(row.action);
+      return (
+        <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase', tone)}>
+          {label}
+        </span>
+      );
+    }
+    case 'metric_value':
+      return row.metric_value == null ? '—' : String(row.metric_value);
+    case 'sig_name':
+      return row.sig_name || row.signature || '—';
+    default: {
+      const value = row[key];
+      return value == null || value === '' ? '—' : String(value);
+    }
+  }
+}
+
+function SecurityEventsSubTab({ hours, urlFilters, updateFilters }: SubTabProps) {
   const [selectedSecId, setSelectedSecId] = useState<number | null>(null);
-  const [classFilter, setClassFilter] = useState('');
-  const [severityFilter, setSeverityFilter] = useState('');
-  const [filters, setFilters] = useState<EventFilters>({});
+  // The probe, the activity and the action are not legacy URL keys of the
+  // security stream, so they stay on the tab.
+  const [local, setLocal] = useState<{ probeId: string; activity: string }>({
+    probeId: '',
+    activity: '',
+  });
   const [page, setPage] = useState(0);
-  const hours = windowToHours(windowRange);
-  const PAGE_SIZE = 50;
-  const offset = page * PAGE_SIZE;
+  const offset = page * SEC_PAGE_SIZE;
 
   /*
    * The server's filters for `GET /admin/api/security-events`: device_id,
    * probe_id, class, activity, action, severity, admin_user, sig_name,
-   * tunnel_name and wan_name. The console offered only the class and the
-   * severity. There is NO site_id on this endpoint — the security events
-   * are filtered by device or probe, not by site.
+   * tunnel_name and wan_name. There is NO site_id on this endpoint — the
+   * security events are filtered by device or probe, not by site.
    */
   const secFilters: EventFilters = useMemo(
-    () => ({ ...filters, class: classFilter, severity: severityFilter }),
-    [filters, classFilter, severityFilter],
+    () => ({
+      deviceId: urlFilters.secDevice,
+      probeId: local.probeId,
+      activity: local.activity,
+      class: urlFilters.secClass,
+      severity: urlFilters.secSeverity,
+      adminUser: urlFilters.secAdminUser,
+      sigName: urlFilters.secSigName,
+      tunnelName: urlFilters.secTunnelName,
+      wanName: urlFilters.secWanName,
+    }),
+    [urlFilters, local],
   );
+  // What the filter bar itself edits (the class and the severity have
+  // their own selects).
+  const barFilters: EventFilters = {
+    deviceId: urlFilters.secDevice,
+    probeId: local.probeId,
+    activity: local.activity,
+    adminUser: urlFilters.secAdminUser,
+    sigName: urlFilters.secSigName,
+    tunnelName: urlFilters.secTunnelName,
+    wanName: urlFilters.secWanName,
+  };
+
+  const filterKey = `${hours}|${JSON.stringify(secFilters)}`;
+  const [seenFilterKey, setSeenFilterKey] = useState(filterKey);
+  if (seenFilterKey !== filterKey) {
+    setSeenFilterKey(filterKey);
+    setPage(0);
+  }
 
   const {
     data: secRes,
     isLoading,
     isError,
     error,
+    refetch,
   } = useQuery({
     queryKey: ['sec-events', hours, secFilters, page],
     queryFn: () => {
-      const params = buildSecEventQuery(secFilters, hours, PAGE_SIZE, offset);
-      return apiFetch<any>(`/admin/api/security-events?${params.toString()}`);
+      const params = buildSecEventQuery(secFilters, hours, SEC_PAGE_SIZE, offset);
+      return apiFetch<SecEventsResponse | null>(`/admin/api/security-events?${params.toString()}`);
     },
   });
 
-  const { data: secDetail } = useQuery({
+  const {
+    data: secDetail,
+    isError: detailError,
+    error: detailErrorValue,
+    refetch: refetchDetail,
+  } = useQuery({
     queryKey: ['sec-event-detail', selectedSecId],
     queryFn: () => apiFetch<SecEventRow>(`/admin/api/security-events/${selectedSecId}`),
-    enabled: Boolean(selectedSecId),
+    enabled: selectedSecId !== null,
+    retry: false,
   });
 
-  const secEvents: SecEventRow[] = Array.isArray(secRes)
-    ? secRes
-    : secRes?.events ?? secRes?.rows ?? secRes?.items ?? secRes?.data ?? [];
+  const secEvents: SecEventRow[] = secRes?.events ?? [];
   // The server reports the total and whether it was CAPPED (the count is
   // only computed up to a limit, so a capped total is a lower bound).
-  const secTotal: number | undefined = Array.isArray(secRes) ? undefined : secRes?.total;
-  const secCapped: boolean = !Array.isArray(secRes) && Boolean(secRes?.total_capped);
+  const secTotal: number | undefined = secRes?.total;
+  const secCapped = Boolean(secRes?.total_capped);
 
+  /*
+   * The columns follow the class filter: a finding shows its signature, a
+   * login its admin user, a config change its path, a VPN session its
+   * tunnel, a health reading its WAN and metric. With no class selected the
+   * generic activity / action / message set is shown.
+   */
+  const secClass = urlFilters.secClass;
   const columns = useMemo<ColumnDef<SecEventRow, unknown>[]>(
     () => [
       {
         id: 'time',
-        header: 'When',
+        header: 'Time',
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim">
-            {formatRelativeTime(row.original.ts || row.original.timestamp)}
+          <span
+            className="whitespace-nowrap font-mono text-xs text-text-dim"
+            title={formatRelativeTime(row.original.ts || row.original.timestamp)}
+          >
+            {formatShortDateTime(row.original.ts || row.original.timestamp)}
           </span>
+        ),
+      },
+      {
+        id: 'device',
+        header: 'Device',
+        cell: ({ row }) => (
+          <DeviceCell
+            id={row.original.device_id}
+            name={row.original.device_name}
+            vendor={row.original.vendor}
+          />
         ),
       },
       {
         id: 'class',
         header: 'Class',
         cell: ({ row }) => (
-          <span className="rounded bg-accent/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-accent-text">
+          <span className="whitespace-nowrap rounded bg-accent/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-accent-text">
             {classLabel(row.original.class)}
-          </span>
-        ),
-      },
-      {
-        id: 'activity',
-        header: 'Activity',
-        cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-text-dim">
-            {activityLabel(row.original.activity)}
-          </span>
-        ),
-      },
-      {
-        id: 'action',
-        header: 'Action',
-        cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-text-dim">
-            {actionLabel(row.original.action)}
           </span>
         ),
       },
@@ -1493,7 +1838,7 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         cell: ({ row }) => (
           <span
             className={cn(
-              'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+              'whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
               severityTone(row.original.severity),
             )}
           >
@@ -1501,56 +1846,59 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
           </span>
         ),
       },
-      {
-        id: 'signature',
-        header: 'Signature / Summary',
-        cell: ({ row }) => (
-          <span className="text-xs text-text">
-            {row.original.sig_name ||
-              row.original.signature ||
-              row.original.message ||
-              'Security event'}
-          </span>
-        ),
-      },
-      {
-        id: 'flow',
-        header: 'Source → Destination',
-        cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-text-dim">
-            {row.original.src_ip || '—'}
-            {row.original.dst_ip ? ` → ${row.original.dst_ip}` : ''}
-          </span>
-        ),
-      },
+      ...secColumnsForClass(secClass).map(
+        ([key, header]): ColumnDef<SecEventRow, unknown> => ({
+          id: key,
+          header,
+          cell: ({ row }) => (
+            <span
+              className={cn(
+                'text-xs text-text',
+                key === 'message' ? 'line-clamp-2 max-w-xl' : 'break-all font-mono text-[11px]',
+              )}
+            >
+              {secCell(key, row.original)}
+            </span>
+          ),
+        }),
+      ),
     ],
-    [],
+    [secClass],
   );
 
   return (
     <div className="space-y-3">
-      {isError && (
-        <div className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text" role="alert">
-          Could not load security events: {error instanceof Error ? error.message : 'request failed'}
-        </div>
-      )}
-
       <EventFilterBar
-        filters={filters}
+        filters={barFilters}
         onChange={(next) => {
-          setFilters(next);
-          setPage(0);
+          setLocal({ probeId: next.probeId ?? '', activity: next.activity ?? '' });
+          updateFilters({
+            secDevice: next.deviceId ?? '',
+            secAdminUser: next.adminUser ?? '',
+            secSigName: next.sigName ?? '',
+            secTunnelName: next.tunnelName ?? '',
+            secWanName: next.wanName ?? '',
+          });
         }}
-        // The class and the severity live in their own state.
+        // "Clear" resets the class and the severity too; the window stays.
         onClear={() => {
-          setClassFilter('');
-          setSeverityFilter('');
-          setPage(0);
+          setLocal({ probeId: '', activity: '' });
+          updateFilters({
+            secClass: '',
+            secDevice: '',
+            secSeverity: '',
+            secAdminUser: '',
+            secSigName: '',
+            secTunnelName: '',
+            secWanName: '',
+          });
         }}
         withSecText
         withActivity
         testId="events-security-filter-bar"
-        extraActiveCount={(classFilter !== '' ? 1 : 0) + (severityFilter !== '' ? 1 : 0)}
+        extraActiveCount={
+          (urlFilters.secClass !== '' ? 1 : 0) + (urlFilters.secSeverity !== '' ? 1 : 0)
+        }
         trailing={
           <RefreshButton
             queryKeys={[['sec-events'], ['sec-event-analytics']]}
@@ -1560,36 +1908,30 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         }
         leading={
           <>
-        <FilterSelect
-          value={classFilter}
-          onChange={(e) => {
-            setClassFilter(e.target.value);
-            setPage(0);
-          }}
-          aria-label="Filter by event class"
-        >
-          <option value="">All classes</option>
-          {SEC_CLASSES.map((c) => (
-            <option key={c.value} value={c.value}>
-              {c.label}
-            </option>
-          ))}
-        </FilterSelect>
-        <FilterSelect
-          value={severityFilter}
-          onChange={(e) => {
-            setSeverityFilter(e.target.value);
-            setPage(0);
-          }}
-          aria-label="Filter by severity"
-        >
-          <option value="">All severities</option>
-          {SEC_SEVERITIES.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </FilterSelect>
+            <FilterSelect
+              value={urlFilters.secClass}
+              onChange={(e) => updateFilters({ secClass: e.target.value })}
+              aria-label="Filter by event class"
+            >
+              <option value="">All classes</option>
+              {SEC_CLASSES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </FilterSelect>
+            <FilterSelect
+              value={urlFilters.secSeverity}
+              onChange={(e) => updateFilters({ secSeverity: e.target.value })}
+              aria-label="Filter by severity"
+            >
+              <option value="">All severities</option>
+              {SEC_SEVERITIES.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </FilterSelect>
           </>
         }
       />
@@ -1598,8 +1940,14 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         data={secEvents}
         columns={columns}
         isLoading={isLoading}
+        // A failed list must not read as "no security events".
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
         onRowClick={(row) => setSelectedSecId(row.id)}
-        emptyTitle="No security events in this window."
+        emptyTitle={
+          page > 0 ? 'No more security events in this window.' : 'No security events in this window.'
+        }
         emptyDescription="Adjust the class/severity filters or widen the window."
         renderMobileCard={(ev) => (
           <div className="space-y-1">
@@ -1608,11 +1956,14 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
                 {classLabel(ev.class)}
               </span>
               <span className="font-mono text-[11px] text-text-dim">
-                {formatRelativeTime(ev.ts || ev.timestamp)}
+                {formatShortDateTime(ev.ts || ev.timestamp)}
               </span>
             </div>
             <div className="text-xs text-text">
               {ev.sig_name || ev.signature || ev.message}
+            </div>
+            <div className="font-mono text-[10px] text-text-faint">
+              {ev.device_name || `DEV-${ev.device_id}`}
             </div>
           </div>
         )}
@@ -1621,14 +1972,14 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
       <EventPager
         page={page}
         total={secTotal}
-        pageSize={PAGE_SIZE}
+        pageSize={SEC_PAGE_SIZE}
         onChange={setPage}
         capped={secCapped}
+        hasMore={secEvents.length >= SEC_PAGE_SIZE}
       />
 
-
       <SlideOverDrawer
-        open={Boolean(selectedSecId)}
+        open={selectedSecId !== null}
         onOpenChange={(open) => {
           if (!open) setSelectedSecId(null);
         }}
@@ -1636,7 +1987,15 @@ function SecurityEventsSubTab({ windowRange }: { windowRange: TimeWindow }) {
         subtitle="Normalized finding, endpoint, identity and administrative context."
         size="lg"
       >
-        <SecEventInspector event={secDetail} />
+        {secDetail ? (
+          <SecEventInspector event={secDetail} />
+        ) : (
+          <DetailState
+            isError={detailError}
+            error={detailErrorValue}
+            onRetry={() => void refetchDetail()}
+          />
+        )}
       </SlideOverDrawer>
     </div>
   );

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { RadioTower } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatDateTime, formatRelativeTime } from '@/lib/utils';
+import { cn, formatDateTime, formatRelativeTime, formatShortDateTime } from '@/lib/utils';
 import { timeBucketSeries } from '@/lib/events';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { RefreshButton } from '@/components/ui/refresh-button';
@@ -16,6 +17,9 @@ import { DetailSection } from '@/components/ui/detail-section';
 import { TimeSeriesChart } from '@/components/charts/time-series-chart';
 import { ColumnDef } from '@tanstack/react-table';
 import { FilterInput, FilterSearch, FilterSelect } from '@/components/ui/filter-bar';
+import { parseTrapsUrlFilters, writeTrapsUrlFilters, type TrapsUrlFilters } from '@/lib/traps-url';
+import { hoursRangeLabel } from '@/lib/syslog-stats';
+import { useDebouncedText } from '@/lib/use-debounced-text';
 
 interface TrapRow {
   id: number;
@@ -39,12 +43,12 @@ interface TrapStats {
 
 const RANGES = [
   { value: '1h', hours: 1 },
+  { value: '6h', hours: 6 },
+  { value: '12h', hours: 12 },
   { value: '24h', hours: 24 },
   { value: '7d', hours: 168 },
   { value: '30d', hours: 720 },
 ] as const;
-
-type Range = (typeof RANGES)[number]['value'];
 
 const SEVERITY_STYLE: Record<string, string> = {
   critical: 'bg-sig-crit/15 text-sig-crit-text',
@@ -55,15 +59,35 @@ const SEVERITY_STYLE: Record<string, string> = {
 };
 
 export function TrapsWorkspace() {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [severityFilter, setSeverityFilter] = useState('');
-  const [range, setRange] = useState<Range>('24h');
-  const [selectedTrap, setSelectedTrap] = useState<TrapRow | null>(null);
-  const [deviceId, setDeviceId] = useState('');
-  const [trapType, setTrapType] = useState('');
-  const [page, setPage] = useState(0);
+  /*
+   * The filters live in the URL (`hours`, `severity`, `trap_type` - the
+   * legacy keys - and `device_id`), so a filtered view can be bookmarked and
+   * shared. The search box is not one of them: it only narrows the rows
+   * already loaded.
+   */
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlFilters = useMemo(() => parseTrapsUrlFilters(searchParams), [searchParams]);
+  const { hours, deviceId, trapType, severity: severityFilter } = urlFilters;
+  const range = hoursRangeLabel(hours);
+  const updateFilters = (patch: Partial<TrapsUrlFilters>) => {
+    setSearchParams(writeTrapsUrlFilters(searchParams, patch), { replace: true });
+  };
 
-  const hours = RANGES.find((r) => r.value === range)?.hours ?? 24;
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTrap, setSelectedTrap] = useState<TrapRow | null>(null);
+  const [page, setPage] = useState(0);
+  // The trap type is an exact match on the server, so it is applied when the
+  // operator pauses: every half-typed prefix would otherwise empty the list.
+  const trapTypeBox = useDebouncedText(trapType, (next) => updateFilters({ trapType: next }));
+
+  // Any filter change - from the bar, the Back button or a link - starts
+  // again at the first page.
+  const filterKey = [hours, deviceId, trapType, severityFilter].join('|');
+  const [seenFilterKey, setSeenFilterKey] = useState(filterKey);
+  if (seenFilterKey !== filterKey) {
+    setSeenFilterKey(filterKey);
+    setPage(0);
+  }
 
   /*
    * The server's filters for `GET /admin/api/traps`: device_id, severity
@@ -86,20 +110,33 @@ export function TrapsWorkspace() {
     queryKey: ['snmp-traps', hours, trapFilters, page],
     queryFn: () => {
       const params = buildTrapQuery(trapFilters, hours, LIST_PAGE_SIZE, page * LIST_PAGE_SIZE);
-      return apiFetch<any>(`/admin/api/traps?${params.toString()}`);
+      // The endpoint answers a bare array (null for a nil slice).
+      return apiFetch<TrapRow[] | null>(`/admin/api/traps?${params.toString()}`);
     },
     refetchInterval: 15_000,
   });
 
-  const { data: stats, isError: statsError, isLoading: statsLoading } = useQuery({
+  const {
+    data: stats,
+    isError: statsError,
+    error: statsErrorValue,
+    isLoading: statsLoading,
+    refetch: refetchStats,
+  } = useQuery({
     queryKey: ['trap-stats', hours],
-    queryFn: () => apiFetch<TrapStats>(`/admin/api/traps/stats?hours=${hours}`),
+    queryFn: () => apiFetch<TrapStats | null>(`/admin/api/traps/stats?hours=${hours}`),
     refetchInterval: 30_000,
   });
 
-  const allTraps: TrapRow[] = Array.isArray(trapsRes)
-    ? trapsRes
-    : trapsRes?.traps ?? trapsRes?.items ?? trapsRes?.data ?? [];
+  const allTraps: TrapRow[] = useMemo(() => trapsRes ?? [], [trapsRes]);
+
+  const { data: devices } = useQuery({
+    queryKey: ['devices'],
+    queryFn: () => apiFetch<Array<{ id: number; name: string }> | null>('/admin/api/devices'),
+    staleTime: 300_000,
+  });
+  const deviceName = (id?: number) =>
+    id ? ((devices ?? []).find((d) => d.id === id)?.name ?? `DEV-${id}`) : '';
 
   const needle = searchQuery.trim().toLowerCase();
   const traps = needle
@@ -114,6 +151,11 @@ export function TrapsWorkspace() {
   const severityOptions = (stats?.by_severity ?? [])
     .map((row) => row.key)
     .filter((key) => key !== '');
+  // A linked severity the window's statistics do not hold still needs its
+  // option, or the select would read "All severities" over a filtered list.
+  if (severityFilter && !severityOptions.includes(severityFilter)) {
+    severityOptions.unshift(severityFilter);
+  }
   const severityRows = (stats?.by_severity ?? []).map((row) => ({
     key: row.key || 'unknown',
     value: row.count,
@@ -126,19 +168,34 @@ export function TrapsWorkspace() {
         accessorKey: 'timestamp',
         header: 'Time',
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-text-dim">
-            {formatRelativeTime(row.original.timestamp)}
+          <span
+            className="whitespace-nowrap font-mono text-xs text-text-dim"
+            title={formatRelativeTime(row.original.timestamp)}
+          >
+            {formatShortDateTime(row.original.timestamp)}
           </span>
         ),
       },
       {
         accessorKey: 'source_ip',
         header: 'Source Device',
-        cell: ({ row }) => (
-          <span className="font-mono text-xs text-text">
-            {row.original.source_ip || `Dev #${row.original.device_id ?? '?'}`}
-          </span>
-        ),
+        cell: ({ row }) =>
+          row.original.source_ip ? (
+            // An operator triaging a trap usually wants the syslog around
+            // it, so the source address opens the syslog page filtered to it.
+            <Link
+              to={`/syslog?search=${encodeURIComponent(row.original.source_ip)}`}
+              onClick={(e) => e.stopPropagation()}
+              title={`Show syslog entries from ${row.original.source_ip}`}
+              className="font-mono text-xs text-accent-text underline-offset-2 hover:underline"
+            >
+              {row.original.source_ip}
+            </Link>
+          ) : (
+            <span className="font-mono text-xs text-text">
+              DEV-{row.original.device_id ?? '?'}
+            </span>
+          ),
       },
       {
         accessorKey: 'trap_type',
@@ -194,15 +251,20 @@ export function TrapsWorkspace() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1">
+          <div
+            role="group"
+            aria-label="Time window"
+            className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1"
+          >
             {RANGES.map((r) => (
               <button
                 key={r.value}
                 type="button"
-                onClick={() => setRange(r.value)}
+                aria-pressed={hours === r.hours}
+                onClick={() => updateFilters({ hours: r.hours })}
                 className={cn(
                   'rounded px-2 py-1 font-mono text-[11px] font-medium',
-                  range === r.value ? 'bg-accent text-on-accent' : 'text-text-dim hover:text-text',
+                  hours === r.hours ? 'bg-accent text-on-accent' : 'text-text-dim hover:text-text',
                 )}
               >
                 {r.value}
@@ -212,54 +274,66 @@ export function TrapsWorkspace() {
         </div>
       </div>
 
-      {statsError && (
-        <div className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text" role="alert">
-          Could not load trap statistics.
+      {/* A failed statistics request must not read as "0 traps". */}
+      {statsError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+        >
+          <span>
+            Could not load the trap statistics:{' '}
+            {statsErrorValue instanceof Error ? statsErrorValue.message : 'request failed'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void refetchStats()}
+            className="min-h-6 rounded-md border border-border bg-bg-panel px-2.5 py-0.5 text-xs font-medium text-text hover:bg-bg-hover"
+          >
+            Retry
+          </button>
         </div>
-      )}
-
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <div className="rounded-xl border border-border bg-bg-card p-4 xl:col-span-2">
-          <TimeSeriesChart
-            title={`Trap volume — ${range}`}
-            timestamps={chart.timestamps}
-            series={[{ label: 'Traps', color: 'var(--fwmon-series-3)', values: chart.values }]}
-            kind="count"
-            emptyMessage="No traps in this window."
-          />
-        </div>
-        <div className="space-y-3">
-          <div className="rounded-xl border border-border bg-bg-card p-3.5">
-            <div className="text-[10px] uppercase text-text-faint">Traps in {range}</div>
-            <div className="mt-0.5 font-mono text-lg font-bold text-text">
-              <SkeletonValue loading={statsLoading} width="w-12" height="1.25rem" />
-              {statsLoading ? null : (stats?.total ?? 0)}
+      ) : (
+        <>
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+            <div className="rounded-xl border border-border bg-bg-card p-4 xl:col-span-2">
+              <TimeSeriesChart
+                title={`Trap volume — ${range}`}
+                timestamps={chart.timestamps}
+                series={[{ label: 'Traps', color: 'var(--fwmon-series-3)', values: chart.values }]}
+                kind="count"
+                emptyMessage={statsLoading ? 'Loading…' : 'No traps in this window.'}
+              />
+            </div>
+            <div className="space-y-3">
+              <div className="rounded-xl border border-border bg-bg-card p-3.5">
+                <div className="text-[10px] uppercase text-text-faint">Traps in {range}</div>
+                <div className="mt-0.5 font-mono text-lg font-bold text-text">
+                  <SkeletonValue loading={statsLoading} width="w-12" height="1.25rem" />
+                  {statsLoading ? null : (stats?.total ?? 0).toLocaleString()}
+                </div>
+              </div>
+              <BarList title="Severity" rows={severityRows} empty="No severity data." />
             </div>
           </div>
-          <BarList title="Severity" rows={severityRows} empty="No severity data." />
-        </div>
-      </div>
 
-      {typeRows.length > 0 && (
-        <BarList title="Top trap types" rows={typeRows} empty="No trap type data." />
+          {typeRows.length > 0 && (
+            <BarList title="Top trap types" rows={typeRows} empty="No trap type data." />
+          )}
+        </>
       )}
 
       <EventFilterBar
         filters={{ deviceId }}
-        onChange={(next) => {
-          setDeviceId(next.deviceId ?? '');
-          setPage(0);
-        }}
-        // The severity, the trap type and the search live in their own state.
+        onChange={(next) => updateFilters({ deviceId: next.deviceId ?? '' })}
+        // The window is not a filter and stays.
         onClear={() => {
-          setSeverityFilter('');
-          setTrapType('');
+          trapTypeBox.setDraft('');
           setSearchQuery('');
-          setPage(0);
+          updateFilters({ deviceId: '', severity: '', trapType: '' });
         }}
         extraActiveCount={
           (severityFilter !== '' ? 1 : 0) +
-          (trapType.trim() !== '' ? 1 : 0) +
+          (trapTypeBox.draft.trim() !== '' ? 1 : 0) +
           (searchQuery.trim() !== '' ? 1 : 0)
         }
         // The trap endpoint has no probe parameter.
@@ -287,10 +361,7 @@ export function TrapsWorkspace() {
       >
         <FilterSelect
           value={severityFilter}
-          onChange={(e) => {
-            setSeverityFilter(e.target.value);
-            setPage(0);
-          }}
+          onChange={(e) => updateFilters({ severity: e.target.value })}
           aria-label="Filter by trap severity"
         >
           <option value="">All severities</option>
@@ -302,12 +373,13 @@ export function TrapsWorkspace() {
         </FilterSelect>
         <FilterInput
           type="text"
-          value={trapType}
-          onChange={(e) => {
-            setTrapType(e.target.value);
-            setPage(0);
+          value={trapTypeBox.draft}
+          onChange={(e) => trapTypeBox.setDraft(e.target.value)}
+          onBlur={trapTypeBox.flush}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') trapTypeBox.flush();
           }}
-          placeholder="Trap type"
+          placeholder="Trap type (exact)"
           aria-label="Filter by trap type"
         />
       </EventFilterBar>
@@ -332,7 +404,7 @@ export function TrapsWorkspace() {
             <div className="flex items-center justify-between">
               <span className="font-semibold text-xs text-text">{t.trap_type || 'SNMP Trap'}</span>
               <span className="font-mono text-[11px] text-text-dim">
-                {formatRelativeTime(t.timestamp)}
+                {formatShortDateTime(t.timestamp)}
               </span>
             </div>
             <div className="font-mono text-xs text-accent break-all">{t.trap_oid}</div>
@@ -379,8 +451,33 @@ export function TrapsWorkspace() {
             <DetailSection
               title="Source"
               fields={[
-                ['Source IP', selectedTrap.source_ip],
-                ['Device', selectedTrap.device_id ? `#${selectedTrap.device_id}` : ''],
+                [
+                  'Source IP',
+                  selectedTrap.source_ip ? (
+                    <Link
+                      to={`/syslog?search=${encodeURIComponent(selectedTrap.source_ip)}`}
+                      title={`Show syslog entries from ${selectedTrap.source_ip}`}
+                      className="text-accent-text underline"
+                    >
+                      {selectedTrap.source_ip}
+                    </Link>
+                  ) : (
+                    ''
+                  ),
+                ],
+                [
+                  'Device',
+                  selectedTrap.device_id ? (
+                    <Link
+                      to={`/devices/${selectedTrap.device_id}`}
+                      className="text-accent-text underline"
+                    >
+                      {deviceName(selectedTrap.device_id)}
+                    </Link>
+                  ) : (
+                    ''
+                  ),
+                ],
                 ['Probe', selectedTrap.probe_id ? `#${selectedTrap.probe_id}` : ''],
               ]}
             />

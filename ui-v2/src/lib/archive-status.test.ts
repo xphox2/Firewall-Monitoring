@@ -20,6 +20,9 @@ import {
   type ArchiveIssue,
   type ArchiveStreamRow,
   type ArchiveTableView,
+  archiveBehindFact,
+  archiveIssueCounts,
+  archiveTargetFact,
 } from './archive-status';
 
 const issue = (over: Partial<ArchiveIssue>): ArchiveIssue => ({
@@ -303,5 +306,52 @@ describe('the month badge', () => {
       'crit',
     );
     expect(monthBadgeTone({ month: 'm', status: 'open', due: true, partial: false })).toBe('warn');
+  });
+});
+
+describe('the status banner facts', () => {
+  it('says how far behind the archive is', () => {
+    expect(archiveBehindFact(undefined)).toEqual({ text: '—' });
+    expect(archiveBehindFact({ verdict: 'disabled' })).toEqual({ text: '—' });
+    expect(archiveBehindFact({ verdict: 'warning', backlog_chunks: 1, eta_seconds: 600 })).toEqual({
+      text: '1 chunk to catch up',
+      detail: 'about 10 min of work',
+    });
+    expect(archiveBehindFact({ verdict: 'warning', backlog_chunks: 3 })).toEqual({
+      text: '3 chunks to catch up',
+      detail: undefined,
+    });
+    expect(archiveBehindFact({ verdict: 'healthy' })).toEqual({ text: 'nothing verified yet' });
+    expect(
+      archiveBehindFact({ verdict: 'healthy', verified_through: '2026-10-02T03:04:05Z' }),
+    ).toEqual({ text: 'Up to date', detail: 'through 2026-10-02 03:04 UTC' });
+  });
+
+  it('names the target, its prefix and its Object Lock', () => {
+    expect(archiveTargetFact(undefined)).toEqual({ text: 'none' });
+    expect(archiveTargetFact({ target: 'local', local_dir: '/srv/archive', prefix: 'fw' })).toEqual({
+      text: 'Directory /srv/archive / fw',
+    });
+    expect(archiveTargetFact({ target: 's3', bucket: 'example-bucket', prefix: 'fw' })).toEqual({
+      text: 'Bucket example-bucket / fw',
+      detail: 'no Object Lock',
+    });
+    expect(
+      archiveTargetFact({
+        target: 's3',
+        bucket: 'example-bucket',
+        object_lock_days: 30,
+        object_lock_mode: 'COMPLIANCE',
+      }),
+    ).toEqual({ text: 'Bucket example-bucket', detail: 'Object Lock COMPLIANCE 30 days' });
+  });
+
+  it('counts the errors and the warnings', () => {
+    expect(archiveIssueCounts(undefined)).toBe('');
+    expect(archiveIssueCounts({ verdict: 'healthy' })).toBe('');
+    expect(archiveIssueCounts({ verdict: 'error', errors: 2, warnings: 1 })).toBe(
+      '2 errors, 1 warning',
+    );
+    expect(archiveIssueCounts({ verdict: 'warning', warnings: 3 })).toBe('3 warnings');
   });
 });

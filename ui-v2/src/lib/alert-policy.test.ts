@@ -76,9 +76,9 @@ describe('buildAlertPolicyBody', () => {
     expect(body.cooldown_minutes).toBe(0);
   });
 
-  it('defaults a blank cooldown to 15 and an unknown policy to safe zeros', () => {
+  it('defaults a blank cooldown to 5 and an unknown policy to safe zeros', () => {
     const body = buildAlertPolicyBody(null, draft({ cooldown: '' }));
-    expect(body.cooldown_minutes).toBe(15);
+    expect(body.cooldown_minutes).toBe(5);
     expect(body).toMatchObject({
       notify_opsgenie: false,
       slack_webhook_url: '',

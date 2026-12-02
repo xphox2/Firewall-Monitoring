@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -11,8 +11,8 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { apiFetch, ApiError } from '@/lib/api';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
+import { cn, formatDate, formatRelativeTime } from '@/lib/utils';
 import { Flag } from '@/components/ui/flag';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -60,6 +60,16 @@ interface Indicator {
 }
 
 const PAGE_SIZE = 50;
+
+/** The categories a manual indicator can carry (the first is the default). */
+const INDICATOR_CATEGORIES = [
+  'malware',
+  'c2',
+  'scanner',
+  'botnet',
+  'asn-reputation',
+  'other',
+] as const;
 
 function expiryLabel(value: string): string {
   const ms = new Date(value).getTime() - Date.now();
@@ -137,29 +147,50 @@ export function ThreatIntelWorkspace() {
 }
 
 function LookupTab() {
-  const [query, setQuery] = useState('');
+  // A link from another page (`?q=<address>`, the legacy key) arrives with
+  // the address filled in and looked up.
+  const [searchParams] = useSearchParams();
+  const linkedQuery = (searchParams.get('q') ?? '').trim().slice(0, 100);
+  const [query, setQuery] = useState(linkedQuery);
   const [result, setResult] = useState<ThreatLookup | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const run = async () => {
+  const run = async (text: string = query) => {
     if (loading) return;
-    const q = query.trim();
+    const q = text.trim();
     if (!q) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     setError(null);
     try {
       const res = await apiFetch<ThreatLookup>(
         `/admin/api/threat-intel/lookup?q=${encodeURIComponent(q)}`,
+        { signal: controller.signal },
       );
       setResult(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Lookup failed');
-      setResult(null);
+      // A cancelled lookup is not an error. A failed one keeps the previous
+      // result on screen and says why beside the box.
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error && err.message ? err.message : 'Lookup failed');
+      }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       setLoading(false);
     }
   };
+
+  const cancel = () => abortRef.current?.abort();
+
+  useEffect(() => {
+    if (linkedQuery) void run(linkedQuery);
+    return () => abortRef.current?.abort();
+    // Only when the linked address changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedQuery]);
 
   const verdict = result ? lookupVerdict(result) : null;
   const scopes = result?.threats ?? (result?.threat ? [result.threat] : []);
@@ -176,25 +207,42 @@ function LookupTab() {
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void run();
+                if (e.key === 'Escape' && loading) cancel();
               }}
+              aria-label="Address or AS number to look up"
               placeholder="IPv4, IPv6 or AS number (e.g. 203.0.113.9, AS64500)"
               className="w-full rounded-md border border-border bg-bg-panel py-2 pl-8 pr-3 font-mono text-xs text-text focus:border-accent focus:outline-hidden"
             />
           </div>
           <button
             type="button"
-            onClick={run}
+            onClick={() => void run()}
             disabled={!query.trim() || loading}
             className="rounded-md bg-accent px-4 py-2 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
           >
             {loading ? 'Checking…' : 'Look up'}
           </button>
+          {loading && (
+            <button
+              type="button"
+              onClick={cancel}
+              className="rounded-md border border-border bg-bg-panel px-3 py-2 text-xs font-medium text-text-dim hover:text-text"
+            >
+              Cancel
+            </button>
+          )}
         </div>
 
         {error && (
-          <div className="flex items-start gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text">
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+          >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <span>
+              {error}
+              {result ? ' The result below is from the previous lookup.' : ''}
+            </span>
           </div>
         )}
 
@@ -503,7 +551,9 @@ function FeedsTab() {
         columns={columns}
         isLoading={isLoading}
         emptyTitle="No threat feeds registered."
-        emptyDescription="The poller registers a feed on its first sync."
+        emptyDescription={`The poller fetches the feeds about a minute after it starts, then every ${
+          feeds?.interval || 'refresh interval'
+        }.`}
         renderMobileCard={(f) => (
           <div className="space-y-1">
             <div className="flex items-center justify-between">
@@ -518,6 +568,11 @@ function FeedsTab() {
       />
 
       <IndicatorsSection />
+
+      <p className="text-[11px] text-text-faint">
+        Threat data from Spamhaus, abuse.ch, blocklist.de, CINS, Emerging Threats and the Tor
+        Project — fetched per deployment.
+      </p>
 
       <ConfirmDialog
         open={masterConfirmOpen}
@@ -555,7 +610,8 @@ function IndicatorsSection() {
   const [filters, setFilters] = useState<IndicatorFilters>(EMPTY_INDICATOR_FILTERS);
   const [page, setPage] = useState(0);
   const [cidr, setCidr] = useState('');
-  const [category, setCategory] = useState('');
+  const [category, setCategory] = useState<string>(INDICATOR_CATEGORIES[0]);
+  const [source, setSource] = useState('manual');
   const [severity, setSeverity] = useState('warning');
   const [expires, setExpires] = useState('');
   const [indicatorToDelete, setIndicatorToDelete] = useState<Indicator | null>(null);
@@ -566,6 +622,7 @@ function IndicatorsSection() {
     isLoading,
     isError: searchError,
     error: searchErrorObj,
+    refetch: refetchSearch,
   } = useQuery({
     queryKey: ['threat-indicators', filters, page],
     queryFn: () =>
@@ -582,8 +639,10 @@ function IndicatorsSection() {
         method: 'POST',
         body: {
           cidr: cidr.trim(),
-          category: category.trim(),
-          source: 'manual',
+          category,
+          // (cidr, source) is the indicator's key, so the same address can
+          // be kept under two sources.
+          source: source.trim() || 'manual',
           severity,
           // Local midnight: the date picker speaks the operator's timezone.
           expires_at: expires ? new Date(`${expires}T00:00:00`).toISOString() : null,
@@ -592,7 +651,6 @@ function IndicatorsSection() {
     onSuccess: () => {
       toast({ title: 'Custom indicator added', variant: 'success' });
       setCidr('');
-      setCategory('');
       setExpires('');
       queryClient.invalidateQueries({ queryKey: ['threat-indicators'] });
       queryClient.invalidateQueries({ queryKey: ['threat-feeds'] });
@@ -654,8 +712,14 @@ function IndicatorsSection() {
         id: 'expires',
         header: 'Expires',
         cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-text-dim">
-            {row.original.expires_at ? expiryLabel(row.original.expires_at) : 'never'}
+          <span
+            className="whitespace-nowrap font-mono text-[11px] text-text-dim"
+            title={row.original.expires_at ? expiryLabel(row.original.expires_at) : undefined}
+          >
+            {row.original.expires_at ? formatDate(row.original.expires_at) : 'never'}
+            {row.original.expires_at && expiryLabel(row.original.expires_at) === 'expired' ? (
+              <span className="ml-1 text-sig-warn-text">expired</span>
+            ) : null}
           </span>
         ),
       },
@@ -683,20 +747,35 @@ function IndicatorsSection() {
     <div className="space-y-3">
       <div className="rounded-xl border border-border bg-bg-card p-3.5 space-y-3">
         <h2 className="text-sm font-semibold text-text">Add custom operator indicator</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
           <input
             type="text"
             value={cidr}
             onChange={(e) => setCidr(e.target.value)}
-            placeholder="IP or CIDR"
+            placeholder="IP, CIDR or AS number (AS64496)"
+            aria-label="Indicator: IP, CIDR or AS number"
             className="rounded-md border border-border bg-bg-panel px-3 py-1.5 font-mono text-xs text-text"
           />
-          <input
-            type="text"
+          <Select
+            className="rounded-md px-3 py-1.5"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            placeholder="Category / ticket"
-            className="rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs text-text"
+            aria-label="Indicator category"
+          >
+            {INDICATOR_CATEGORIES.map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </Select>
+          <input
+            type="text"
+            value={source}
+            maxLength={64}
+            onChange={(e) => setSource(e.target.value)}
+            placeholder="manual"
+            aria-label="Indicator source tag"
+            className="rounded-md border border-border bg-bg-panel px-3 py-1.5 font-mono text-xs text-text"
           />
           <Select  className="rounded-md px-3 py-1.5"
             value={severity}
@@ -718,7 +797,8 @@ function IndicatorsSection() {
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-text-faint">
-            Source is recorded as <span className="font-mono">manual</span>. Expiry is optional.
+            The source tag defaults to <span className="font-mono">manual</span>. Expiry is
+            optional.
           </span>
           <button
             type="button"
@@ -803,16 +883,14 @@ function IndicatorsSection() {
         </FilterButton>
       </FilterBar>
 
-      {searchError && (
-        <div className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text">
-          Could not search indicators: {searchErrorObj instanceof Error ? searchErrorObj.message : 'request failed'}
-        </div>
-      )}
-
       <ResponsiveDataView
         data={entries}
         columns={columns}
         isLoading={isLoading}
+        // A failed search must not read as "no indicators match".
+        isError={searchError}
+        error={searchErrorObj}
+        onRetry={() => void refetchSearch()}
         emptyTitle="No indicators match."
         emptyDescription="Adjust the filters or add a custom indicator."
         renderMobileCard={(ind) => (
@@ -894,16 +972,31 @@ function StormTab() {
   // number reads as the server's value, and saving it would overwrite the
   // real threshold with a guess.
   const current = value ?? (isLoading ? '' : String(data?.storm_sources ?? 25));
-  const valid = current.trim() !== '' && Number.isFinite(Number(current));
+  // A whole number from 0 up: the server clamps a negative to 0, which
+  // would silently turn the digest OFF for somebody who typed -1.
+  const valid = /^\d{1,6}$/.test(current.trim()) && Number(current) <= 100000;
+  const disables = valid && Number(current) === 0;
 
   const save = useMutation({
     mutationFn: async () =>
-      apiFetch('/admin/api/threat-intel/storm-tuning', {
+      apiFetch<{ storm_sources?: number }>('/admin/api/threat-intel/storm-tuning', {
         method: 'PATCH',
-        body: { storm_sources: Math.max(0, Math.floor(Number(current) || 0)) },
+        body: { storm_sources: Number(current.trim()) },
       }),
-    onSuccess: () => {
-      toast({ title: 'Storm threshold saved', variant: 'success' });
+    onSuccess: (res) => {
+      // The server echoes the value it stored.
+      const stored = res?.storm_sources;
+      toast(
+        stored === 0
+          ? { title: 'Storm digest disabled globally', variant: 'info' }
+          : {
+              title:
+                stored != null
+                  ? `Storm threshold saved: ${stored} sources`
+                  : 'Storm threshold saved',
+              variant: 'success',
+            },
+      );
       setValue(null);
       queryClient.invalidateQueries({ queryKey: ['storm-tuning'] });
     },
@@ -937,6 +1030,16 @@ function StormTab() {
         />
         {isLoading ? (
           <span className="mt-1 block text-[11px] text-text-faint">Loading the current threshold…</span>
+        ) : null}
+        {!isLoading && !valid ? (
+          <span className="mt-1 block text-[11px] text-sig-crit-text" role="alert">
+            Enter a whole number from 0 to 100000 (0 disables the digest).
+          </span>
+        ) : null}
+        {disables && value !== null ? (
+          <span className="mt-1 block text-[11px] text-sig-warn-text">
+            0 turns the storm digest off for every site.
+          </span>
         ) : null}
       </label>
       <Button

@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from 'react-router';
 import { useSyncExternalStore } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@/lib/theme';
@@ -20,6 +20,7 @@ import { SyslogWorkspace } from '@/pages/SyslogWorkspace';
 import { TrapsWorkspace } from '@/pages/TrapsWorkspace';
 import { AlertsWorkspace } from '@/pages/AlertsWorkspace';
 import { ThreatIntelWorkspace } from '@/pages/ThreatIntelWorkspace';
+import { aliasTarget, connectionsAliasTarget, settingsHashTarget } from '@/lib/legacy-routes';
 
 /**
  * The `/connections/<id>` alias.
@@ -36,14 +37,37 @@ import { ThreatIntelWorkspace } from '@/pages/ThreatIntelWorkspace';
  */
 function ConnectionsAlias() {
   const params = useParams();
-  // The splat is the id (or empty for the bare `/connections` path).
-  const id = params['*'];
+  const location = useLocation();
+  // The splat is the id (or empty for the bare `/connections` path, whose
+  // query - a map focus from the classic NOC - is carried over).
   return (
-    <Navigate
-      to={id ? `/topology?tab=connections&conn=${encodeURIComponent(id)}` : '/topology?tab=connections'}
-      replace
-    />
+    <Navigate to={connectionsAliasTarget(params['*'], location.search, location.hash)} replace />
   );
+}
+
+/**
+ * A classic-console alias that keeps the query string and the hash.
+ *
+ * A bare `<Navigate to="…">` replaces the whole location, so
+ * `/audit?hours=6&actor=jdoe` or `/noc?…` opened unfiltered.
+ */
+function Alias({ to }: { to: string }) {
+  const location = useLocation();
+  return <Navigate to={aliasTarget(to, location.search, location.hash)} replace />;
+}
+
+/**
+ * The `/settings#<section>` alias.
+ *
+ * The classic Settings page was one page with section anchors (`#access`,
+ * `#notifications`, `#reports`, `#display`, `#detection`, `#retention`;
+ * `#account` moved to the profile). Those sections are separate workspaces
+ * here, so the anchor picks the workspace instead of every link landing on
+ * Storage.
+ */
+function SettingsAlias() {
+  const location = useLocation();
+  return <Navigate to={aliasTarget(settingsHashTarget(location.hash), location.search)} replace />;
 }
 
 const queryClient = new QueryClient({
@@ -91,28 +115,28 @@ export function App() {
 
                 {/* 5. Configuration */}
                 <Route path="configuration/storage" element={<StorageWorkspace />} />
-                <Route path="config/storage" element={<Navigate to="/configuration/storage" replace />} />
+                <Route path="config/storage" element={<Alias to="/configuration/storage" />} />
                 <Route path="configuration/alerting" element={<AlertingWorkspace />} />
-                <Route path="config/alerting" element={<Navigate to="/configuration/alerting" replace />} />
+                <Route path="config/alerting" element={<Alias to="/configuration/alerting" />} />
                 <Route path="configuration/integrations" element={<IntegrationsWorkspace />} />
-                <Route path="config/integrations" element={<Navigate to="/configuration/integrations" replace />} />
+                <Route path="config/integrations" element={<Alias to="/configuration/integrations" />} />
                 <Route path="configuration/system" element={<SystemWorkspace />} />
-                <Route path="config/system" element={<Navigate to="/configuration/system" replace />} />
+                <Route path="config/system" element={<Alias to="/configuration/system" />} />
 
                 {/* Legacy V1 URL aliases under /admin/v2/* */}
-                <Route path="settings" element={<Navigate to="/configuration/storage" replace />} />
-                <Route path="alerting" element={<Navigate to="/configuration/alerting" replace />} />
-                <Route path="alert-policies" element={<Navigate to="/configuration/alerting?tab=notification-profiles" replace />} />
-                <Route path="event-rules" element={<Navigate to="/configuration/alerting?tab=event-rules" replace />} />
-                <Route path="probes" element={<Navigate to="/collectors?tab=probes" replace />} />
-                <Route path="sites" element={<Navigate to="/collectors?tab=sites" replace />} />
+                <Route path="settings" element={<SettingsAlias />} />
+                <Route path="alerting" element={<Alias to="/configuration/alerting" />} />
+                <Route path="alert-policies" element={<Alias to="/configuration/alerting?tab=notification-profiles" />} />
+                <Route path="event-rules" element={<Alias to="/configuration/alerting?tab=event-rules" />} />
+                <Route path="probes" element={<Alias to="/collectors?tab=probes" />} />
+                <Route path="sites" element={<Alias to="/collectors?tab=sites" />} />
                 <Route path="connections/*" element={<ConnectionsAlias />} />
-                <Route path="ipsec" element={<Navigate to="/topology?tab=ipsec" replace />} />
-                <Route path="irc" element={<Navigate to="/configuration/integrations?tab=irc" replace />} />
-                <Route path="profile" element={<Navigate to="/configuration/system?tab=profile" replace />} />
-                <Route path="reports" element={<Navigate to="/configuration/system?tab=reports" replace />} />
-                <Route path="audit" element={<Navigate to="/configuration/system?tab=audit" replace />} />
-                <Route path="noc" element={<Navigate to="/overview?tab=noc" replace />} />
+                <Route path="ipsec" element={<Alias to="/topology?tab=ipsec" />} />
+                <Route path="irc" element={<Alias to="/configuration/integrations?tab=irc" />} />
+                <Route path="profile" element={<Alias to="/configuration/system?tab=profile" />} />
+                <Route path="reports" element={<Alias to="/configuration/system?tab=reports" />} />
+                <Route path="audit" element={<Alias to="/configuration/system?tab=audit" />} />
+                <Route path="noc" element={<Alias to="/overview?tab=noc" />} />
                 <Route path="*" element={<Navigate to="/overview" replace />} />
               </Route>
             </Routes>

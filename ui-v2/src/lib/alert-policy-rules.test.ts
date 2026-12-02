@@ -237,6 +237,23 @@ describe('an untouched save changes nothing', () => {
     expect(payload.find((rule) => rule.alert_type === 'HA_MEMBER_DOWN')).toBeDefined();
   });
 
+  it('drops a stored rule the operator removed, and only that one', () => {
+    const rows = draftRowsFromRules(TYPES, stored).map((r) =>
+      r.alert_type === 'HA_MEMBER_DOWN' ? { ...r, removed: true } : r,
+    );
+    const payload = buildAlertRulesPayload(rows, stored);
+    expect(payload.map((rule) => rule.alert_type)).toEqual(['CPU_HIGH']);
+    expect(alertRulesChanged(payload, stored)).toBe(true);
+  });
+
+  it('keeps the removal mark when the type list arrives late', () => {
+    const rows = draftRowsFromRules(TYPES, stored).map((r) =>
+      r.alert_type === 'CPU_HIGH' ? { ...r, removed: true } : r,
+    );
+    const merged = mergeDraftRows(TYPES, stored, rows);
+    expect(merged.find((r) => r.alert_type === 'CPU_HIGH')?.removed).toBe(true);
+  });
+
   it('sees an edit, a new row and a carried-through row', () => {
     const rows = draftRowsFromRules(TYPES, stored).map((r) =>
       r.alert_type === 'CPU_HIGH' ? { ...r, threshold: '90' } : r,

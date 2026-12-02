@@ -427,23 +427,97 @@ export function isIPv4Address(value: string): boolean {
 }
 
 /**
- * The client's own check of an identity, mirroring the server's.
+ * The longest IKE identity. The value is mirrored into FortiGate `localid`
+ * and `peerid`, both capped at 63 characters, whatever the identity type.
+ */
+export const IDENTITY_MAX_LENGTH = 63;
+
+function isAsciiAlphanumeric(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) // a-z
+  );
+}
+
+/**
+ * Whether every character is one the server interpolates safely.
  *
- * The server blocks an empty identity and normalises the type, so catching it
- * here saves a round trip.
+ * `strict` is the FQDN-identity set [A-Za-z0-9._-] (the server's
+ * fqdnCharsOK); otherwise ':' is allowed too (its SafeToken, which every
+ * identity must pass whatever its type).
+ */
+function identityCharsOK(value: string, strict: boolean): boolean {
+  for (const ch of value) {
+    if (isAsciiAlphanumeric(ch.charCodeAt(0))) continue;
+    if (ch === '.' || ch === '_' || ch === '-') continue;
+    if (ch === ':' && !strict) continue;
+    return false;
+  }
+  return true;
+}
+
+/** Whether a value is an IPv4 or IPv6 address the server's net.ParseIP accepts. */
+function isIPAddress(value: string): boolean {
+  return value.includes(':') ? looksLikeIPv6(value) : isIPv4Address(value);
+}
+
+/**
+ * Whether a value is an "ip-ip" address range.
+ *
+ * strongSwan parses one as an address range, which cannot be an IKE identity.
+ * It is split on the FIRST '-' (as the server's isIPRange does), so a
+ * hostname like "my-fw.example.com" is not mistaken for one.
+ */
+function isIPAddressRange(value: string): boolean {
+  const dash = value.indexOf('-');
+  if (dash <= 0 || dash >= value.length - 1) return false;
+  return isIPAddress(value.slice(0, dash)) && isIPAddress(value.slice(dash + 1));
+}
+
+/**
+ * The client's own check of an identity, mirroring the server's
+ * (internal/ipsec/validation.go: the id_missing / unsafe_value blocks and
+ * validateIdentity). Every rule here is a BLOCKING finding there, so catching
+ * it on the field saves a round trip - and nothing here refuses a value the
+ * server would accept.
+ *
+ *   - required (id_missing);
+ *   - at most 63 characters, any type (id_too_long);
+ *   - ip: a valid IPv4 or IPv6 address (id_ip_invalid);
+ *   - fqdn: not an IP address (id_fqdn_is_ip), not an address range
+ *     (id_fqdn_is_range), and only [A-Za-z0-9._-] (id_fqdn_charset / unsafe_value);
+ *   - keyid: only [A-Za-z0-9._:-] (unsafe_value).
  */
 export function identityError(identity: LocalId): string | null {
-  const value = String(identity?.value ?? '').trim();
-  if (!value) return 'The local identity is required.';
-  if (identity.type === 'ip') {
-    // A dotted quad is an IPv4 address only if every octet is one the
-    // server would accept; anything else with no colon is not an address.
-    const dottedQuad = /^\d+\.\d+\.\d+\.\d+$/.test(value);
-    const valid = dottedQuad ? isIPv4Address(value) : looksLikeIPv6(value);
-    if (!valid) return 'An ip identity must be a valid IPv4 or IPv6 address.';
+  const value = String(identity?.value ?? '');
+  if (!value.trim()) return 'The local identity is required.';
+  // The server checks the value exactly as sent - it does not trim - so a
+  // space anywhere, even a trailing one, fails there (unsafe_value, or
+  // id_ip_invalid for an ip identity). Checked on the raw value for that.
+  if (/\s/.test(value)) return 'An identity cannot contain spaces.';
+  if (value.length > IDENTITY_MAX_LENGTH) {
+    return `Maximum ${IDENTITY_MAX_LENGTH} characters (FortiGate limit).`;
   }
-  if ((identity.type === 'fqdn' || identity.type === 'keyid') && /\s/.test(value)) {
-    return 'A name identity cannot contain spaces.';
+  // A dotted quad is an IPv4 address only if every octet is one the
+  // server would accept; anything else with no colon is not an address.
+  const dottedQuad = /^\d+\.\d+\.\d+\.\d+$/.test(value);
+  const isAddress = dottedQuad ? isIPv4Address(value) : looksLikeIPv6(value);
+  if (identity.type === 'ip') {
+    return isAddress ? null : 'An ip identity must be a valid IPv4 or IPv6 address.';
+  }
+  if (identity.type === 'fqdn') {
+    if (isAddress) {
+      return 'An FQDN identity cannot be an IP address — switch the identity type to ip.';
+    }
+    if (isIPAddressRange(value)) return 'An IP address range is not a valid IKE identity.';
+    if (!identityCharsOK(value, true)) {
+      return 'Only letters, digits, dots, hyphens and underscores are allowed (no ":", "@" or other symbols).';
+    }
+    return null;
+  }
+  if (!identityCharsOK(value, false)) {
+    return 'Only letters, digits, dots, hyphens, underscores and colons are allowed.';
   }
   return null;
 }

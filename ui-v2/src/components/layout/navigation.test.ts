@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveV1PathForV2Location } from './navigation';
+import { ALL_NAV_ITEMS, navItemPath, navItemVisible, resolveV1PathForV2Location } from './navigation';
 
 describe('resolveV1PathForV2Location', () => {
   it('keeps the device id instead of collapsing to the list page', () => {
@@ -27,5 +27,29 @@ describe('resolveV1PathForV2Location', () => {
 
   it('falls back to the classic dashboard for unknown paths', () => {
     expect(resolveV1PathForV2Location('/nope')).toBe('/admin/dashboard');
+  });
+});
+
+describe('role-filtered navigation', () => {
+  const item = (id: string) => ALL_NAV_ITEMS.find((i) => i.id === id)!;
+
+  it('shows Alerting to every role and Integrations from operator up', () => {
+    expect(navItemVisible(item('config-alerting'), 'viewer')).toBe(true);
+    expect(navItemVisible(item('config-integrations'), 'viewer')).toBe(false);
+    expect(navItemVisible(item('config-integrations'), 'operator')).toBe(true);
+    expect(navItemVisible(item('config-storage'), 'operator')).toBe(false);
+    expect(navItemVisible(item('config-storage'), 'admin')).toBe(true);
+  });
+
+  it('hides gated items while the session is unknown', () => {
+    expect(navItemVisible(item('config-integrations'), undefined)).toBe(false);
+    expect(navItemVisible(item('overview'), undefined)).toBe(true);
+  });
+
+  it('lands an operator on the Integrations tab it may use', () => {
+    expect(navItemPath(item('config-integrations'), 'operator')).toBe(
+      '/configuration/integrations?tab=irc',
+    );
+    expect(navItemPath(item('config-integrations'), 'admin')).toBe('/configuration/integrations');
   });
 });

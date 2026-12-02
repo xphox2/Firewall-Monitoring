@@ -45,6 +45,30 @@ export const DASHBOARD_SUMMARY = {
   trap_24h: 0,
 };
 
+/** An empty but REAL system-health composite, as `computeDashboardHealth` publishes it. */
+export const DASHBOARD_HEALTH = {
+  generated_at: '2026-01-01T00:00:00Z',
+  age_seconds: 0,
+  partial: false,
+  platform: {
+    version: '0.11.471-e2e',
+    uptime_seconds: 3600,
+    runtime: { goroutines: 42, heap_alloc_mb: 64, heap_sys_mb: 128 },
+    db: { reachable: true, size_bytes: 1048576, pool: { open: 2, in_use: 1, idle: 1, max_open: 25, wait_count: 0 } },
+    host: { cpu_percent: 5, mem_percent: 20, disk_percent: 30, load1: 0.1 },
+  },
+  fleet: { total: 0, online: 0, offline: 0 },
+  ingestion: { syslog: 0, traps: 0, flows: 0, pings: 0, approx: false },
+  collectors: { online: 0, offline: 0, pending: 0, probes: [] },
+  alerts: { open_total: 0, open_by_severity: {} },
+  data_quality: { stale: [], noisy: [] },
+  services: [
+    { name: 'API', status: 'up' },
+    { name: 'Database', status: 'up' },
+  ],
+  threat_feeds: { enabled: false },
+};
+
 export interface RawResponse {
   status?: number;
   contentType: string;
@@ -151,6 +175,10 @@ export async function installApiMocks(
     // handler above still wins.
     if (!options.strict && url.pathname === '/admin/api/dashboard/summary') {
       return fulfill(route, DASHBOARD_SUMMARY);
+    }
+    // Same for the Overview's health composite: [] is not a snapshot.
+    if (!options.strict && url.pathname === '/admin/api/dashboard/health') {
+      return fulfill(route, DASHBOARD_HEALTH);
     }
     if (options.strict) {
       return fulfill(route, { error: `strict mock: unmocked GET ${url.pathname}` }, 404);

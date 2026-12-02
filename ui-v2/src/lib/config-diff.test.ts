@@ -64,6 +64,39 @@ describe('diffVerdict', () => {
     expect(v.detail).toMatch(/masking/);
   });
 
+  it('states the object changes AND that the line diff was withheld', () => {
+    const withheld = {
+      rows: [],
+      added: 0,
+      removed: 0,
+      truncated: true,
+      note: 'Secret masking could not be verified',
+    };
+    const critical = diffVerdict(
+      diff({
+        summary: { added: 0, removed: 0, modified: 2, max_severity: 'critical' },
+        object_changes: [change({ risk: { severity: 'critical' } }), change()],
+        line_diff: withheld,
+      }),
+    );
+    expect(critical.tone).toBe('crit');
+    expect(critical.label).toBe('2 objects changed · line diff withheld');
+    expect(critical.detail).toMatch(/2 modified/);
+    expect(critical.detail).toMatch(/max severity critical/);
+    expect(critical.detail).toMatch(/masking could not be verified/);
+
+    // A cosmetic object change is still a warning: part of the diff is missing.
+    const cosmetic = diffVerdict(
+      diff({
+        summary: { added: 0, removed: 0, modified: 1, max_severity: 'info' },
+        object_changes: [change()],
+        line_diff: withheld,
+      }),
+    );
+    expect(cosmetic.tone).toBe('warn');
+    expect(cosmetic.label).toBe('1 object changed · line diff withheld');
+  });
+
   it('distinguishes "no object changes but raw lines differ" from "no changes"', () => {
     const volatileOnly = diffVerdict(
       diff({

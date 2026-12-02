@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { usePasskeyConfig } from '@/lib/passkey-config';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ShieldAlert, Lock, KeyRound, Loader2, X } from 'lucide-react';
 import { apiFetch, ApiError } from '@/lib/api';
@@ -200,6 +201,9 @@ export function StepUpAuthDialog({
   );
 }
 
+/** The server's minimum password length (config.MinPasswordLength). */
+export const MIN_PASSWORD_LENGTH = 8;
+
 export function ForcedPasswordChangeModal({
   open,
   onSuccess,
@@ -210,14 +214,20 @@ export function ForcedPasswordChangeModal({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [removePasskeys, setRemovePasskeys] = useState(false);
+  // Ticked by default: an absent `remove_passkeys` means "remove" on the
+  // server too, and a forced rotation is the moment to drop keys nobody
+  // vouches for. The box is only shown when passkeys exist on this server.
+  const [removePasskeys, setRemovePasskeys] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const { availability: passkeys } = usePasskeyConfig();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 12) {
-      setError('New password must be at least 12 characters.');
+    // The server's own minimum (config.MinPasswordLength). A stricter
+    // client check rejected passwords the server accepts.
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      setError(`New password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -232,7 +242,8 @@ export function ForcedPasswordChangeModal({
         body: {
           current_password: currentPassword,
           new_password: newPassword,
-          remove_passkeys: removePasskeys,
+          // With passkeys off there is nothing to remove, and nothing to keep.
+          remove_passkeys: passkeys === 'disabled' ? false : removePasskeys,
         },
       });
       onSuccess();
@@ -253,7 +264,7 @@ export function ForcedPasswordChangeModal({
             Password Rotation Required
           </Dialog.Title>
           <Dialog.Description className="mt-1 text-xs text-text-faint">
-            Your account is using a bootstrap or temporary password. Please set a new password (minimum 12 characters) to continue.
+            Your account is using a bootstrap or temporary password. Please set a new password (minimum {MIN_PASSWORD_LENGTH} characters) to continue.
           </Dialog.Description>
 
           <form onSubmit={handleSubmit} className="mt-4 space-y-3">
@@ -273,7 +284,7 @@ export function ForcedPasswordChangeModal({
             </div>
             <div>
               <label htmlFor="fp-new" className="block text-xs font-medium text-text-dim mb-1">
-                New Password (min 12 chars)
+                New Password (min {MIN_PASSWORD_LENGTH} chars)
               </label>
               <Input
                 id="fp-new"
@@ -299,15 +310,17 @@ export function ForcedPasswordChangeModal({
                 required
               />
             </div>
-            <label className="flex items-center gap-2 text-xs text-text-dim pt-1">
-              <input
-                type="checkbox"
-                checked={removePasskeys}
-                onChange={(e) => setRemovePasskeys(e.target.checked)}
-                className="rounded border-border bg-bg-panel"
-              />
-              Also remove any registered WebAuthn passkeys on this account
-            </label>
+            {passkeys !== 'disabled' && (
+              <label className="flex items-center gap-2 text-xs text-text-dim pt-1">
+                <input
+                  type="checkbox"
+                  checked={removePasskeys}
+                  onChange={(e) => setRemovePasskeys(e.target.checked)}
+                  className="rounded border-border bg-bg-panel"
+                />
+                Also remove all my passkeys
+              </label>
+            )}
 
             {error && (
               <div className="rounded-md border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text">

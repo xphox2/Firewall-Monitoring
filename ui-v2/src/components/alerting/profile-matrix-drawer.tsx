@@ -16,14 +16,26 @@ import {
   type ToggleMode,
 } from '@/lib/event-profiles';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  profile: { id: number; name: string } | null;
+  profile: { id: number; name: string; is_default?: boolean } | null;
   types: AlertTypeInfo[];
+  /** The registry request's error, when it failed. */
+  typesError?: unknown;
+  onRetryTypes?: () => void;
   onSaved: () => void;
+  /** Open the rule that customizes this alert type (severity, cooldown, routing). */
+  onOpenRule?: (alertType: string) => void;
 }
+
+/** A question the drawer asks before it does something fleet-wide or lossy. */
+type Pending =
+  | { kind: 'family-off'; family: string; types: AlertTypeInfo[] }
+  | { kind: 'save'; offs: number }
+  | { kind: 'discard' };
 
 const MODES: Array<{ mode: ToggleMode; label: string }> = [
   { mode: 'on', label: 'On' },
@@ -37,18 +49,31 @@ const MODE_STYLE: Record<ToggleMode, string> = {
   off: 'bg-sig-crit/20 text-sig-crit-text border-sig-crit/40',
 };
 
-export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSaved }: Props) {
+export function ProfileMatrixDrawer({
+  open,
+  onOpenChange,
+  profile,
+  types,
+  typesError,
+  onRetryTypes,
+  onSaved,
+  onOpenRule,
+}: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [matrix, setMatrix] = useState<Map<string, ToggleMode>>(new Map());
   const [baseline, setBaseline] = useState<Map<string, ToggleMode>>(new Map());
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<Pending | null>(null);
+  // The Default profile is the root of the chain: there is nothing to inherit
+  // from, so "Inherit" means On there and is not offered.
+  const isRoot = !!profile?.is_default;
   const initKeyRef = useRef<string>('');
   const dataRef = useRef<unknown>(null);
   const dirty = dirtyToggleCount(types, matrix, baseline);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['event-profile', profile?.id],
     queryFn: () =>
       apiFetch<{ toggles?: Array<{ alert_type: string; enabled: boolean }> }>(
@@ -62,6 +87,12 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
       initKeyRef.current = '';
       dataRef.current = null;
       setSearch('');
+      setPending(null);
+      // Drop the edits with the drawer: the "never re-initialise while dirty"
+      // guard below would otherwise keep a discarded matrix — and show it for
+      // the NEXT profile that is opened.
+      setMatrix(new Map());
+      setBaseline(new Map());
     }
   }, [open]);
 
@@ -109,6 +140,35 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
   // they must survive a full-replace save.
   const unknownToggles = (data?.toggles ?? []).filter((t) => !knownTypes.has(t.alert_type));
 
+  // Closing with unsaved toggles asks first: Esc, the overlay and Cancel all
+  // come through here.
+  const requestClose = (next: boolean) => {
+    if (!next && dirty > 0 && !saving) {
+      setPending({ kind: 'discard' });
+      return;
+    }
+    onOpenChange(next);
+  };
+
+  // An Off in the Default profile is fleet-wide: every device without a site
+  // or device profile stops alerting on the type. Say so before it is saved.
+  const requestSave = () => {
+    const offs = buildTogglePayload(types, matrix).toggles.filter((t) => !t.enabled).length;
+    if (isRoot && offs > 0) {
+      setPending({ kind: 'save', offs });
+      return;
+    }
+    void save();
+  };
+
+  const requestFamilyMode = (family: string, familyTypes: AlertTypeInfo[], mode: ToggleMode) => {
+    if (isRoot && mode === 'off') {
+      setPending({ kind: 'family-off', family, types: familyTypes });
+      return;
+    }
+    setMatrix((current) => setFamilyMode(current, familyTypes, mode));
+  };
+
   const save = async () => {
     if (!profile) return;
     setSaving(true);
@@ -140,26 +200,35 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
   const setMode = (type: string, mode: ToggleMode) =>
     setMatrix((current) => {
       const next = new Map(current);
-      next.set(type, mode);
+      // In the root, "no stored row" already means On: pressing On on such a
+      // type goes back to that, instead of counting as a change.
+      const stored = baseline.get(type) ?? 'inherit';
+      next.set(type, isRoot && mode === 'on' && stored !== 'off' ? stored : mode);
       return next;
     });
 
   return (
     <SlideOverDrawer
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={requestClose}
       title={profile ? `Toggle matrix — ${profile.name}` : 'Toggle matrix'}
-      subtitle="Inherit falls through to the next layer; On/Off override it for this profile."
+      subtitle={
+        isRoot
+          ? 'This is the root: every alert type resolves here when nothing above overrides it. Turning a type Off here affects every device without a site or device profile.'
+          : 'Inherit falls through to the next layer; On/Off override it for this profile.'
+      }
       size="xl"
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <span className="text-[11px] text-text-dim">
-            {dirty === 0 ? 'No changes' : `${dirty} type${dirty === 1 ? '' : 's'} changed`}
+            {dirty === 0
+              ? 'No changes'
+              : `${dirty} unsaved toggle change${dirty === 1 ? '' : 's'}`}
           </span>
           <div className="flex items-center gap-2">
             <Button  variant="secondary"
               type="button"
-              onClick={() => onOpenChange(false)}
+              onClick={() => requestClose(false)}
               
             >
               Cancel
@@ -167,7 +236,7 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
             <Button
               type="button"
               disabled={dirty === 0 || saving}
-              onClick={save}
+              onClick={requestSave}
               
             >
               {saving ? 'Saving…' : 'Save matrix'}
@@ -181,6 +250,7 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
           <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-faint" />
           <input
             type="search"
+            aria-label="Filter alert types"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter alert types…"
@@ -196,7 +266,26 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
           </div>
         )}
 
-        {isLoading || types.length === 0 ? (
+        {isError || (types.length === 0 && typesError) ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
+          >
+            <span>
+              Could not load {isError ? "this profile's toggles" : 'the alert types'}.
+              {(isError ? error : typesError) instanceof ApiError
+                ? ` ${((isError ? error : typesError) as ApiError).message}`
+                : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => (isError ? void refetch() : onRetryTypes?.())}
+              className="rounded border border-sig-crit/40 px-2 py-0.5 font-semibold"
+            >
+              Retry
+            </button>
+          </div>
+        ) : isLoading || types.length === 0 ? (
           <p className="p-6 text-center text-xs text-text-dim">Loading toggles and alert types…</p>
         ) : filtered.length === 0 ? (
           <p className="p-6 text-center text-xs text-text-faint">No alert types match.</p>
@@ -210,28 +299,33 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
                   <div className="flex items-center gap-2">
                     <h3 className="text-xs font-semibold text-text">{group.family}</h3>
                     <span className="font-mono text-[10px] text-text-faint">
-                      {counts.on} on · {counts.off} off · {counts.inherit} inherit
+                      {isRoot
+                        ? `${counts.on + counts.inherit} on · ${counts.off} off`
+                        : `${counts.on} on · ${counts.off} off · ${counts.inherit} inherit`}
                     </span>
                   </div>
                   <div className="flex items-center gap-1">
-                    {MODES.map(({ mode, label }) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() =>
-                          setMatrix((current) => setFamilyMode(current, fullFamily, mode))
-                        }
-                        className="rounded border border-border bg-bg-panel px-2 py-0.5 text-[10px] font-medium text-text-dim hover:text-text"
-                        title={`Set every type in ${group.family} to ${label}`}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                    {MODES.filter(({ mode }) => !(isRoot && mode === 'inherit')).map(
+                      ({ mode, label }) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => requestFamilyMode(group.family, fullFamily, mode)}
+                          className="rounded border border-border bg-bg-panel px-2 py-0.5 text-[10px] font-medium text-text-dim hover:text-text"
+                          title={`Set every type in ${group.family} to ${label}`}
+                          aria-label={`Set every type in ${group.family} to ${label}`}
+                        >
+                          All {label}
+                        </button>
+                      ),
+                    )}
                   </div>
                 </div>
                 <div className="divide-y divide-border/60">
                   {group.types.map((info) => {
                     const mode = matrix.get(info.type) ?? 'inherit';
+                    // In the root, a type with no stored row is On.
+                    const shown: ToggleMode = isRoot && mode === 'inherit' ? 'on' : mode;
                     return (
                       <div
                         key={info.type}
@@ -240,28 +334,48 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
                         <div className="min-w-0">
                           <div className="font-mono text-[11px] text-text">{info.type}</div>
                           <div className="text-[10px] text-text-faint">{info.description}</div>
+                          {!isRoot && (
+                            <div className="text-[10px] text-text-mute">
+                              {mode === 'inherit' ? 'Inherits from the next layer' : 'Overridden here'}
+                            </div>
+                          )}
                         </div>
+                        <div className="flex shrink-0 items-center gap-2">
                         <div
                           role="group"
                           aria-label={`${info.type} state`}
                           className="flex shrink-0 items-center gap-1"
                         >
-                          {MODES.map(({ mode: option, label }) => (
-                            <button
-                              key={option}
-                              type="button"
-                              aria-pressed={mode === option}
-                              onClick={() => setMode(info.type, option)}
-                              className={cn(
-                                'rounded border px-2 py-0.5 text-[10px] font-semibold uppercase',
-                                mode === option
-                                  ? MODE_STYLE[option]
-                                  : 'border-border bg-bg-panel text-text-faint hover:text-text',
-                              )}
-                            >
-                              {label}
-                            </button>
-                          ))}
+                          {MODES.filter(({ mode: option }) => !(isRoot && option === 'inherit')).map(
+                            ({ mode: option, label }) => (
+                              <button
+                                key={option}
+                                type="button"
+                                aria-pressed={shown === option}
+                                onClick={() => setMode(info.type, option)}
+                                className={cn(
+                                  'rounded border px-2 py-0.5 text-[10px] font-semibold uppercase',
+                                  shown === option
+                                    ? MODE_STYLE[option]
+                                    : 'border-border bg-bg-panel text-text-faint hover:text-text',
+                                )}
+                              >
+                                {label}
+                              </button>
+                            ),
+                          )}
+                        </div>
+                        {onOpenRule && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenRule(info.type)}
+                            title="Open this type's rule (severity, cooldown, routing, scope)"
+                            aria-label={`Open the rule for ${info.type}`}
+                            className="rounded border border-border bg-bg-panel px-2 py-0.5 text-[10px] font-semibold uppercase text-accent hover:border-accent"
+                          >
+                            Rule
+                          </button>
+                        )}
                         </div>
                       </div>
                     );
@@ -272,6 +386,57 @@ export function ProfileMatrixDrawer({ open, onOpenChange, profile, types, onSave
           })
         )}
       </div>
+
+      <ConfirmDialog
+        open={pending?.kind === 'family-off'}
+        onOpenChange={(next) => !next && setPending(null)}
+        title={pending?.kind === 'family-off' ? `Turn off ${pending.family} everywhere?` : ''}
+        description={
+          pending?.kind === 'family-off'
+            ? `This turns off ${pending.types.length} alert type(s) in the DEFAULT profile — every device without a site or device profile stops alerting on them. Nothing is saved until you save the matrix.`
+            : ''
+        }
+        confirmLabel="Turn off"
+        destructive
+        onConfirm={() => {
+          if (pending?.kind === 'family-off') {
+            const familyTypes = pending.types;
+            setMatrix((current) => setFamilyMode(current, familyTypes, 'off'));
+          }
+          setPending(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pending?.kind === 'save'}
+        onOpenChange={(next) => !next && setPending(null)}
+        title="Change Default alerting?"
+        description={
+          pending?.kind === 'save'
+            ? `Saving turns ${pending.offs} alert type(s) OFF in the DEFAULT profile — the whole fleet inherits that unless a site or device profile overrides it.`
+            : ''
+        }
+        confirmLabel="Save matrix"
+        destructive
+        pending={saving}
+        onConfirm={() => {
+          setPending(null);
+          void save();
+        }}
+      />
+
+      <ConfirmDialog
+        open={pending?.kind === 'discard'}
+        onOpenChange={(next) => !next && setPending(null)}
+        title="Discard unsaved toggle changes?"
+        description={`${dirty} toggle change${dirty === 1 ? ' has' : 's have'} not been saved.`}
+        confirmLabel="Discard changes"
+        destructive
+        onConfirm={() => {
+          setPending(null);
+          onOpenChange(false);
+        }}
+      />
     </SlideOverDrawer>
   );
 }

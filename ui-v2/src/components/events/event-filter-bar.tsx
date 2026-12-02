@@ -1,15 +1,57 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { FilterBar, FilterButton, FilterInput, FilterSelect } from '@/components/ui/filter-bar';
 import { ACTIVITY_NAMES } from '@/lib/events';
-import type { EventFilters } from '@/lib/event-filters';
+import { isIpOrCidr, type EventFilters } from '@/lib/event-filters';
+import { useDebouncedText } from '@/lib/use-debounced-text';
 
 interface DeviceOption {
   id: number;
   name: string;
   site_id?: number | null;
+  retired_at?: string | null;
+}
+
+interface DebouncedFilterInputProps {
+  value: string;
+  onCommit: (next: string) => void;
+  label: string;
+  placeholder: string;
+  /** Text this refuses is never applied (a half-typed address). */
+  validate?: (value: string) => boolean;
+  invalidTitle?: string;
+}
+
+/**
+ * A text filter that is applied when the operator pauses (400 ms), on Enter
+ * or on blur - not once per keystroke.
+ */
+function DebouncedFilterInput({
+  value,
+  onCommit,
+  label,
+  placeholder,
+  validate,
+  invalidTitle,
+}: DebouncedFilterInputProps) {
+  const { draft, setDraft, flush, invalid } = useDebouncedText(value, onCommit, { validate });
+  return (
+    <FilterInput
+      type="text"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={flush}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') flush();
+      }}
+      placeholder={placeholder}
+      aria-label={label}
+      aria-invalid={invalid || undefined}
+      title={invalid ? invalidTitle : undefined}
+    />
+  );
 }
 
 interface ProbeOption {
@@ -126,6 +168,9 @@ export function EventFilterBar({
   });
 
   const set = (patch: Partial<EventFilters>) => onChange({ ...filters, ...patch });
+  // Clear also discards text that was typed but not applied yet: the boxes
+  // are remounted, so a pending draft cannot come back after the pause.
+  const [clearCount, setClearCount] = useState(0);
 
   const active = useMemo(
     () =>
@@ -137,15 +182,40 @@ export function EventFilterBar({
 
   const total = active + extraActiveCount;
 
-  const text = (label: string, key: keyof EventFilters, placeholder: string) => (
-    <FilterInput
-      type="text"
+  const text = (
+    label: string,
+    key: keyof EventFilters,
+    placeholder: string,
+    address = false,
+  ) => (
+    <DebouncedFilterInput
+      key={`${key}-${clearCount}`}
       value={String(filters[key] ?? '')}
-      onChange={(e) => set({ [key]: e.target.value } as Partial<EventFilters>)}
+      onCommit={(next) => set({ [key]: next } as Partial<EventFilters>)}
       placeholder={placeholder}
-      aria-label={label}
+      label={label}
+      // The server answers a malformed address with a 400, so a half-typed
+      // one is not applied - and does not count as an active filter.
+      validate={address ? isIpOrCidr : undefined}
+      invalidTitle={address ? 'Enter a full IP address or a CIDR' : undefined}
     />
   );
+
+  const deviceList = devices ?? [];
+  const siteList = sites ?? [];
+  const probeList = probes ?? [];
+  // A linked id the list does not hold still needs its option, or the select
+  // would read "All ..." while the list is filtered.
+  const unknownOption = (
+    id: string | undefined,
+    list: Array<{ id: number }>,
+    noun: string,
+  ) =>
+    id && !list.some((item) => String(item.id) === id) ? (
+      <option value={id}>
+        {noun} #{id}
+      </option>
+    ) : null;
 
   /*
    * The order is the one the operator already knows from the old console:
@@ -163,7 +233,8 @@ export function EventFilterBar({
           aria-label="Filter by site"
         >
           <option value="">All sites</option>
-          {(sites ?? []).map((s) => (
+          {unknownOption(filters.siteId, siteList, 'Site')}
+          {siteList.map((s) => (
             <option key={s.id} value={String(s.id)}>
               {s.name}
             </option>
@@ -177,9 +248,11 @@ export function EventFilterBar({
         aria-label="Filter by device"
       >
         <option value="">All devices</option>
-        {(devices ?? []).map((d) => (
+        {unknownOption(filters.deviceId, deviceList, 'Device')}
+        {deviceList.map((d) => (
           <option key={d.id} value={String(d.id)}>
             {d.name}
+            {d.retired_at ? ' (retired)' : ''}
           </option>
         ))}
       </FilterSelect>
@@ -191,7 +264,8 @@ export function EventFilterBar({
           aria-label="Filter by probe"
         >
           <option value="">All probes</option>
-          {(probes ?? []).map((p) => (
+          {unknownOption(filters.probeId, probeList, 'Probe')}
+          {probeList.map((p) => (
             <option key={p.id} value={String(p.id)}>
               {p.name}
             </option>
@@ -217,7 +291,9 @@ export function EventFilterBar({
       {children}
       {search}
 
-      {withDestination ? text('Filter by destination address', 'dstIp', 'dst IP') : null}
+      {withDestination
+        ? text('Filter by destination address', 'dstIp', 'dst IP or CIDR', true)
+        : null}
       {withRuleKey ? text('Filter by rule key', 'ruleKey', 'rule key') : null}
       {withSecText ? (
         <>
@@ -231,6 +307,7 @@ export function EventFilterBar({
       {total > 0 ? (
         <FilterButton
           onClick={() => {
+            setClearCount((count) => count + 1);
             onChange({});
             onClear?.();
           }}
