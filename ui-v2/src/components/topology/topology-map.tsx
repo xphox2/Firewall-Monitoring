@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import cytoscape, {
   type Core,
   type EdgeSingular,
@@ -10,7 +10,15 @@ import fcose from 'cytoscape-fcose';
 import { Maximize2, Minus, Plus, RotateCcw, Save } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useTheme } from '@/lib/theme';
-import { bundleEdges, linkColour, normalizePositions, type MapPosition } from '@/lib/topology';
+import {
+  MAP_TYPE_FILTERS,
+  bundleEdges,
+  linkColour,
+  linkState,
+  mapTypeFilterFor,
+  normalizePositions,
+  type MapPosition,
+} from '@/lib/topology';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { TopologyParticles } from '@/components/topology/topology-particles';
 import { Button } from '@/components/ui/button';
@@ -37,6 +45,11 @@ export interface MapEdge {
   status?: string;
   /** Connection row id — set for declared device connections, not VPN tunnels. */
   connectionId?: number;
+  /**
+   * The connection TYPE this edge is filtered by on the map ("ipsec",
+   * "ethernet", "offnet", …). The server's allowlist is the vocabulary.
+   */
+  type?: string;
 }
 
 export interface MapSite {
@@ -538,21 +551,58 @@ export function TopologyMap({
   const [showSites, setShowSites] = useState(true);
   const [linkFilter, setLinkFilter] = useState<LinkFilter>('all');
   const [groupTunnels, setGroupTunnels] = useState(true);
+  // The per-TYPE filters. A type that is switched off is not drawn at all -
+  // the legacy console's "IPSec / SSL / GRE / Direct / VXLAN / L3VLAN /
+  // Off-net" buttons (web/admin/admin.html:398-406).
+  const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(() => new Set());
+  // "Hide DOWN": the down links (and the sublanes of a down bundle) are not
+  // drawn, so a wallboard shows only what works.
+  const [hideDown, setHideDown] = useState(false);
   const [selected, setSelected] = useState<MapNode | null>(null);
   const [dirty, setDirty] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
   const palette = useMemo(
     () => ({ up: colours.up, down: colours.down, unknown: colours.unknown }),
     [colours],
   );
 
+  const toggleType = useCallback((filterId: string) => {
+    setHiddenTypes((prev) => {
+      const next = new Set(prev);
+      if (next.has(filterId)) next.delete(filterId);
+      else next.add(filterId);
+      return next;
+    });
+  }, []);
+
+  /**
+   * Whether an edge survives the type filters and the "Hide DOWN" toggle.
+   *
+   * An edge with a type no button covers is always drawn: a link that could
+   * not be switched off would be a link the operator could never reason
+   * about.
+   */
+  const edgeIsVisible = useCallback(
+    (edge: MapEdge) => {
+      const filterId = mapTypeFilterFor(edge.type);
+      if (filterId && hiddenTypes.has(filterId)) return false;
+      if (hideDown && linkState(edge.status) === 'down') return false;
+      return true;
+    },
+    [hiddenTypes, hideDown],
+  );
+
   const elements = useMemo<ElementDefinition[]>(() => {
     const els: ElementDefinition[] = [];
     // Only the edges that survive the filter count as "linked": an external
     // tunnel peer must disappear when tunnel edges are hidden.
-    const visibleEdges =
-      linkFilter === 'all' ? edges : edges.filter((edge) => edge.kind === linkFilter);
+    const kindVisible = edges.filter(
+      (edge) => linkFilter === 'all' || edge.kind === linkFilter,
+    );
+    const visibleEdges = kindVisible.filter(edgeIsVisible);
     // Collapse parallel tunnels AND parallel direct links between the same
     // device pair into one click-to-expand bundle, like the classic map.
     const drawnEdges = bundleEdges(visibleEdges, groupTunnels);
@@ -571,8 +621,11 @@ export function TopologyMap({
       }
     }
     for (const node of nodes) {
-      // External tunnel peers only make sense while tunnel edges are visible.
-      if (linkFilter !== 'all' && node.kind === 'external' && !linked.has(node.id)) continue;
+      // An external node (a remote peer, the Internet cloud) exists only
+      // because a link ends on it: when every such link is filtered out - by
+      // kind, by type or by "Hide DOWN" - the node goes too, or it would sit
+      // on the map as an orphan.
+      if (node.kind === 'external' && !linked.has(node.id)) continue;
       const parent = showSites && node.siteId ? `site-${node.siteId}` : undefined;
       const ring = severityRing(undefined);
       els.push({
@@ -598,6 +651,10 @@ export function TopologyMap({
           target: `dev-${edge.target}`,
           label: edge.label,
           kind: edge.kind,
+          // The STATUS is the particle layer's filter: only an UP edge carries
+          // traffic dots. Without it on the element the animation never ran.
+          status: edge.status,
+          type: edge.type,
           colour: linkColour(edge.status, palette),
           connectionId: edge.connectionId,
           bundleKey: edge.bundle ? edge.id : undefined,
@@ -607,7 +664,7 @@ export function TopologyMap({
       });
     }
     return els;
-  }, [sites, nodes, edges, showSites, linkFilter, groupTunnels, palette]);
+  }, [sites, nodes, edges, showSites, linkFilter, groupTunnels, palette, edgeIsVisible]);
 
   const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   // The graph lives for the component's lifetime, so its event handlers read
@@ -654,7 +711,10 @@ export function TopologyMap({
       const node = nodeByIdRef.current.get(String(data.id).replace(/^dev-/, ''));
       if (node) {
         setSelected(node);
-        if (node.deviceId) handlersRef.current.onSelectDevice?.(node.deviceId);
+        if (node.deviceId && handlersRef.current.onSelectDevice) {
+          leaveFullscreenRef.current();
+          handlersRef.current.onSelectDevice(node.deviceId);
+        }
       }
     });
     cy.on('tap', 'edge', (event) => {
@@ -673,8 +733,9 @@ export function TopologyMap({
         return;
       }
       const connectionId = Number(data.connectionId);
-      if (Number.isFinite(connectionId) && connectionId > 0) {
-        handlersRef.current.onSelectConnection?.(connectionId);
+      if (Number.isFinite(connectionId) && connectionId > 0 && handlersRef.current.onSelectConnection) {
+        leaveFullscreenRef.current();
+        handlersRef.current.onSelectConnection(connectionId);
       }
     });
     cy.on('tap', (event) => {
@@ -814,8 +875,64 @@ export function TopologyMap({
     cy.fit(undefined, 40);
   };
 
+  // Fullscreen. The map CARD goes fullscreen (as in the legacy console), and
+  // the graph is resized and re-fitted afterwards: Cytoscape keeps the canvas
+  // size it was created with, so without the resize the fullscreen map shows
+  // a small graph in the middle of a large card.
+  const toggleFullscreen = useCallback(() => {
+    const card = cardRef.current;
+    if (!card) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return;
+    }
+    card.requestFullscreen?.().catch(() => {});
+  }, []);
+
+  // Dialogs and drawers are portalled to <body>, which is OUTSIDE the
+  // fullscreen card: the browser would not paint them, while they still trap
+  // focus and block the pointer - the map would look frozen. So anything that
+  // opens one leaves fullscreen first.
+  const leaveFullscreen = useCallback(() => {
+    if (document.fullscreenElement && document.fullscreenElement === cardRef.current) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }, []);
+  const leaveFullscreenRef = useRef(leaveFullscreen);
+
+  useEffect(() => {
+    let timer = 0;
+    const onChange = () => {
+      // Only the CARD counts: another element in fullscreen is not this map.
+      setIsFullscreen(
+        Boolean(document.fullscreenElement) && document.fullscreenElement === cardRef.current,
+      );
+      // The graph has to be resized AFTER the browser has laid the card out.
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const cy = cyRef.current;
+        if (!cy) return;
+        cy.resize();
+        cy.fit(undefined, 40);
+      }, 200);
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, []);
+
   return (
-    <div className="rounded-xl border border-border bg-bg-card overflow-hidden">
+    <div
+      ref={cardRef}
+      className={cn(
+        'rounded-xl border border-border bg-bg-card overflow-hidden',
+        // In fullscreen the card is a column and the graph takes what the
+        // toolbar (which wraps on a narrow screen) leaves.
+        isFullscreen && 'flex h-full flex-col rounded-none',
+      )}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-panel/40 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-0.5 rounded border border-border bg-bg-panel p-0.5">
@@ -842,6 +959,56 @@ export function TopologyMap({
               </button>
             ))}
           </div>
+          {/*
+            The per-TYPE filters. The list is the connection types the server
+            accepts (the same allowlist the connection editor offers), grouped
+            the way the legacy console groups them: the four physical /
+            same-site types share one "Direct" button.
+          */}
+          <div
+            className="flex flex-wrap items-center gap-0.5 rounded border border-border bg-bg-panel p-0.5"
+            role="group"
+            aria-label="Filter links by type"
+          >
+            <button
+              type="button"
+              aria-pressed={hiddenTypes.size === 0}
+              onClick={() => setHiddenTypes(new Set())}
+              title="Show every link type"
+              className={cn(
+                'rounded px-2 py-1 text-[10px] font-semibold uppercase',
+                hiddenTypes.size === 0
+                  ? 'bg-bg-card text-text shadow-xs'
+                  : 'text-text-faint hover:text-text-dim',
+              )}
+            >
+              All
+            </button>
+            {MAP_TYPE_FILTERS.map((filter) => {
+              const on = !hiddenTypes.has(filter.id);
+              return (
+                <button
+                  key={filter.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => toggleType(filter.id)}
+                  title={
+                    on
+                      ? `Hide ${filter.label} links`
+                      : `Show ${filter.label} links`
+                  }
+                  className={cn(
+                    'rounded px-2 py-1 text-[10px] font-semibold uppercase',
+                    on
+                      ? 'bg-bg-card text-text shadow-xs'
+                      : 'text-text-faint line-through hover:text-text-dim',
+                  )}
+                >
+                  {filter.label}
+                </button>
+              );
+            })}
+          </div>
           <label className="inline-flex items-center gap-1.5 text-[11px] text-text-dim">
             <input
               type="checkbox"
@@ -860,6 +1027,17 @@ export function TopologyMap({
               onChange={(e) => setGroupTunnels(e.target.checked)}
             />
             Bundle links
+          </label>
+          <label
+            className="inline-flex items-center gap-1.5 text-[11px] text-text-dim"
+            title="Do not draw the links that are down"
+          >
+            <input
+              type="checkbox"
+              checked={hideDown}
+              onChange={(e) => setHideDown(e.target.checked)}
+            />
+            Hide DOWN
           </label>
           <span className="mx-1 hidden h-4 w-px bg-border sm:inline-block" />
           <button
@@ -880,7 +1058,10 @@ export function TopologyMap({
           </button>
           <button
             type="button"
-            onClick={() => setResetOpen(true)}
+            onClick={() => {
+              leaveFullscreen();
+              setResetOpen(true);
+            }}
             title="Discard saved positions and restore the automatic layout"
             className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim transition-colors hover:text-text"
           >
@@ -914,11 +1095,21 @@ export function TopologyMap({
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </Button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-pressed={isFullscreen}
+            title={isFullscreen ? 'Leave the fullscreen map' : 'Show the map fullscreen'}
+            className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim transition-colors hover:text-text"
+          >
+            <Maximize2 className="h-3 w-3" />
+            {isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          </button>
         </div>
       </div>
 
-      <div className="relative">
-        <div ref={hostRef} className="h-[520px] w-full" />
+      <div className={cn('relative', isFullscreen && 'min-h-0 flex-1')}>
+        <div ref={hostRef} className={cn('w-full', isFullscreen ? 'h-full' : 'h-[520px]')} />
         {/*
           * The traffic particles. They layer a canvas over the graph, so they
           * are mounted as a sibling of the Cytoscape host rather than inside

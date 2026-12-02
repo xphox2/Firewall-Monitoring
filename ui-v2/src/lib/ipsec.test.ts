@@ -8,7 +8,9 @@ import {
   changeCustomCrypto,
   defaultIdentity,
   disabledPathsFrom,
+  duplicateTunnelPartners,
   findingScope,
+  looksLikeIPv6,
   normalisePreview,
   identityError,
   pathKey,
@@ -231,9 +233,126 @@ describe('identityError', () => {
     expect(identityError({ type: 'fqdn', value: '' })).toBeTruthy();
   });
 
-  it('requires a dotted quad for an ip identity', () => {
+  it('requires an address for an ip identity', () => {
     expect(identityError({ type: 'ip', value: 'not-an-ip' })).toBeTruthy();
     expect(identityError({ type: 'ip', value: '203.0.113.9' })).toBeNull();
+  });
+
+  it('accepts an IPv6 address for an ip identity', () => {
+    // The legacy console accepted one (admin-ipsec.js:761-762) and the
+    // server does too, so the V2 console could not author such a tunnel.
+    expect(identityError({ type: 'ip', value: '2001:db8::1' })).toBeNull();
+    expect(identityError({ type: 'ip', value: 'fe80::1' })).toBeNull();
+    expect(identityError({ type: 'ip', value: '::' })).toBeNull();
+    expect(identityError({ type: 'ip', value: '2001:0db8:0000:0000:0000:0000:0000:0001' })).toBeNull();
+  });
+
+  it('still rejects an address range and a malformed address', () => {
+    expect(identityError({ type: 'ip', value: '10.0.0.1-10.0.0.5' })).toBeTruthy();
+    expect(identityError({ type: 'ip', value: '2001:db8:::1' })).toBeTruthy();
+    expect(identityError({ type: 'ip', value: '12345::1' })).toBeTruthy();
+  });
+
+  it('rejects an IPv4 octet above 255 — the server refuses it', () => {
+    // net.ParseIP (internal/ipsec/validation.go) answers "not a valid IP
+    // address" for 256.1.1.1, so the console must refuse it too.
+    expect(identityError({ type: 'ip', value: '256.1.1.1' })).toBeTruthy();
+    expect(identityError({ type: 'ip', value: '192.0.2.999' })).toBeTruthy();
+  });
+
+  it('rejects a leading-zero IPv4 form — the server refuses it too', () => {
+    // Go has read "010.1.1.1" as an octal prefix since 1.17, so it is not an
+    // address for net.ParseIP.
+    expect(identityError({ type: 'ip', value: '010.1.1.1' })).toBeTruthy();
+    expect(identityError({ type: 'ip', value: '192.0.2.09' })).toBeTruthy();
+  });
+
+  it('accepts the boundary values Go accepts', () => {
+    expect(identityError({ type: 'ip', value: '0.0.0.0' })).toBeNull();
+    expect(identityError({ type: 'ip', value: '255.255.255.255' })).toBeNull();
+    expect(identityError({ type: 'ip', value: '192.0.2.1' })).toBeNull();
+  });
+});
+
+describe('looksLikeIPv6', () => {
+  it('tells an IPv6 address from a dotted quad', () => {
+    expect(looksLikeIPv6('2001:db8::1')).toBe(true);
+    expect(looksLikeIPv6('203.0.113.9')).toBe(false);
+    expect(looksLikeIPv6('')).toBe(false);
+  });
+
+  it('rejects a zone identifier', () => {
+    expect(looksLikeIPv6('fe80::1%eth0')).toBe(false);
+  });
+
+  // The cases below are net.ParseIP's answers (the server's validateIdentity):
+  // an identity error blocks the wizard, so the two must agree.
+  it.each([
+    '::',
+    '::1',
+    '1::',
+    '2001:db8::',
+    '2001:DB8:0:0:0:0:0:1',
+    '1:2:3:4:5:6:7::',
+    '::2:3:4:5:6:7:8',
+    '::ffff:192.0.2.1',
+    '64:ff9b::198.51.100.7',
+    '1:2:3:4:5:6:192.0.2.1',
+  ])('accepts %s', (address) => {
+    expect(looksLikeIPv6(address)).toBe(true);
+  });
+
+  it.each([
+    ':',
+    ':::',
+    ':1',
+    '1:',
+    ':1:2:3:4:5:6:7:8',
+    '1:2:3:4:5:6:7:8:',
+    '1:2:3:4:5:6:7',
+    '1:2:3:4:5:6:7:8:9',
+    // "::" must stand for at least one group.
+    '1:2:3:4:5:6:7:8::',
+    '::1:2:3:4:5:6:7:8',
+    '1::2::3',
+    '2001:db8::g',
+    '2001:db8::12345',
+    '2001:db8::1/64',
+    '[2001:db8::1]',
+    '2001:db8::1 2001:db8::2',
+    // The dotted quad is only valid as the LAST 32 bits.
+    '192.0.2.1::1',
+    '::ffff:192.0.2',
+    '::ffff:192.0.2.256',
+    '::ffff:192.0.2.01',
+    '1:2:3:4:5:6:7:192.0.2.1',
+  ])('rejects %s', (address) => {
+    expect(looksLikeIPv6(address)).toBe(false);
+  });
+});
+
+describe('duplicateTunnelPartners', () => {
+  const tunnels = [
+    { id: 1, name: 'fwm-t1', a_device_id: 7, b_device_id: 9 },
+    { id: 2, name: 'fwm-t2', a_device_id: 7, b_device_id: 11 },
+  ];
+
+  it('finds the tunnel that already joins the same two devices', () => {
+    expect(duplicateTunnelPartners(tunnels, 7, 9)).toHaveLength(1);
+  });
+
+  it('does not care which end is A and which is B', () => {
+    expect(duplicateTunnelPartners(tunnels, 9, 7)).toHaveLength(1);
+  });
+
+  it('ignores the tunnel being edited', () => {
+    expect(duplicateTunnelPartners(tunnels, 7, 9, 1)).toHaveLength(0);
+  });
+
+  it('finds nothing for another pair, or for an incomplete selection', () => {
+    expect(duplicateTunnelPartners(tunnels, 7, 12)).toHaveLength(0);
+    expect(duplicateTunnelPartners(tunnels, 0, 9)).toHaveLength(0);
+    expect(duplicateTunnelPartners(tunnels, 7, 7)).toHaveLength(0);
   });
 });
 

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"firewall-mon/internal/models"
@@ -275,13 +276,33 @@ func (d *Database) DeleteMaintenanceWindow(id uint) error {
 
 // --- Enhanced Alert methods ---
 
-func (d *Database) AcknowledgeAlertEnhanced(id uint, notes string) error {
-	now := time.Now()
-	return d.db.Model(&models.Alert{}).Where("id = ?", id).Updates(map[string]interface{}{
+// ackUpdates is the column set every acknowledge writes.
+//
+// Empty notes mean "keep what the row has": the key is left out of the UPDATE,
+// so an acknowledge without a note can never blank one the operator saved
+// earlier (PATCH /alerts/:id/notes writes notes on an open alert). Non-empty
+// notes are set as before.
+func ackUpdates(now time.Time, notes string) map[string]interface{} {
+	updates := map[string]interface{}{
 		"acknowledged":    true,
 		"acknowledged_at": now,
-		"notes":           notes,
-	}).Error
+	}
+	if strings.TrimSpace(notes) != "" {
+		updates["notes"] = notes
+	}
+	return updates
+}
+
+// AcknowledgeAlertEnhanced acknowledges one alert. It only ever makes the
+// open -> acknowledged transition: a row that is already acknowledged is left
+// untouched (its acknowledged_at and notes stand), so a repeated or stale
+// request cannot falsify the ack time or replace the notes - which for an
+// auto-resolved row carry the "Auto-resolved:" marker the MTTA statistic keys
+// on. Notes on an acknowledged alert are edited with UpdateAlertNotes.
+func (d *Database) AcknowledgeAlertEnhanced(id uint, notes string) error {
+	return d.db.Model(&models.Alert{}).
+		Where("id = ? AND acknowledged = ?", id, false).
+		Updates(ackUpdates(time.Now(), notes)).Error
 }
 
 // SnoozeAlert sets SnoozedUntil to the given timestamp (v0.10.218,
@@ -307,11 +328,11 @@ func (d *Database) UnsnoozeAlert(id uint) error {
 	}).Error
 }
 
-// AcknowledgeAlertsBulk flips acknowledged=true for all rows whose ID is in ids,
-// in a single UPDATE statement. Returns the number of rows actually changed
-// (already-acked rows are still in the IN list — the UPDATE just rewrites the
-// flag, so RowsAffected reflects the WHERE match count, which may exceed the
-// number of *transitions*).
+// AcknowledgeAlertsBulk acknowledges the OPEN rows whose ID is in ids, in a
+// single UPDATE, and returns how many rows made the transition. Rows in the
+// list that are already acknowledged are skipped, not rewritten (see
+// AcknowledgeAlertEnhanced), so the count can be lower than len(ids). Empty
+// notes keep each row's existing notes (ackUpdates).
 //
 // Caller is responsible for capping len(ids); a sensible upper bound (e.g. 500)
 // is enforced by the handler so we don't send unbounded SQL parameter lists.
@@ -319,14 +340,10 @@ func (d *Database) AcknowledgeAlertsBulk(ids []uint, notes string) (int64, error
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	now := time.Now()
 	res := d.db.Model(&models.Alert{}).
 		Where("id IN ?", ids).
-		Updates(map[string]interface{}{
-			"acknowledged":    true,
-			"acknowledged_at": now,
-			"notes":           notes,
-		})
+		Where("acknowledged = ?", false).
+		Updates(ackUpdates(time.Now(), notes))
 	return res.RowsAffected, res.Error
 }
 
@@ -368,16 +385,20 @@ func scopeToSite(q *gorm.DB, siteID string) *gorm.DB {
 	}
 }
 
-// AcknowledgeAlertsByFilter flips acknowledged=true for all rows matching the
-// filter. Used by the admin UI's "Select all N matching" → "Acknowledge"
-// flow when the result set is too large to ship as an ID list. Single
-// UPDATE; bounded only by the filter, not by client-side IDs.
+// AcknowledgeAlertsByFilter acknowledges the OPEN rows matching the filter.
+// Used by the admin UI's "Select all N matching" -> "Acknowledge" flow when
+// the result set is too large to ship as an ID list. Single UPDATE; bounded
+// only by the filter, not by client-side IDs.
 //
-// Returns RowsAffected. Note that already-acked rows in the match set will
-// have their notes rewritten by this call.
+// Whatever the filter says, only unacknowledged rows are written: the
+// "acknowledged = false" predicate is unconditional, so a filter that omits
+// Acknowledged - or asks for acknowledged rows - cannot rewrite the ack time
+// and notes of alerts that were acknowledged long ago (Acknowledged=true
+// therefore matches nothing). Empty notes keep each row's existing notes
+// (ackUpdates). Returns the number of rows that made the transition.
 func (d *Database) AcknowledgeAlertsByFilter(f AlertFilter, notes string) (int64, error) {
 	now := time.Now()
-	q := d.db.Model(&models.Alert{})
+	q := d.db.Model(&models.Alert{}).Where("acknowledged = ?", false)
 	if f.DeviceID > 0 {
 		q = q.Where("device_id = ?", f.DeviceID)
 	}
@@ -392,13 +413,9 @@ func (d *Database) AcknowledgeAlertsByFilter(f AlertFilter, notes string) (int64
 		q = q.Where("acknowledged = ?", *f.Acknowledged)
 	}
 	if !f.IncludeSnoozed {
-		q = q.Where("snoozed_until IS NULL OR snoozed_until < ?", time.Now())
+		q = q.Where("snoozed_until IS NULL OR snoozed_until < ?", now)
 	}
-	res := q.Updates(map[string]interface{}{
-		"acknowledged":    true,
-		"acknowledged_at": now,
-		"notes":           notes,
-	})
+	res := q.Updates(ackUpdates(now, notes))
 	return res.RowsAffected, res.Error
 }
 

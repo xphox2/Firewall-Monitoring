@@ -11,9 +11,16 @@ import {
   recurrenceLabel,
   recurrenceValidation,
 } from '@/lib/maintenance';
+import {
+  MAINTENANCE_STATUS_HINT,
+  MAINTENANCE_STATUS_LABEL,
+  maintenanceStatus,
+  type MaintenanceStatus,
+} from '@/lib/maintenance-status';
 import { fromLocalInput, toLocalInput } from '@/lib/datetime';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
 import { ColumnDef } from '@tanstack/react-table';
 import { Input, Select, Textarea } from '@/components/ui/input';
@@ -82,6 +89,9 @@ export function MaintenanceWorkspace() {
   }, [alertTypes]);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // The window a delete is pending for — the trash icon only arms the
+  // confirmation, it never deletes.
+  const [pendingDelete, setPendingDelete] = useState<MaintenanceWindow | null>(null);
   // Scope is an explicit mode, not inferred from the pointer: a selected scope
   // with no id yet must still render its picker.
   const [scopeMode, setScopeMode] = useState<'all' | 'device' | 'site'>('all');
@@ -183,6 +193,7 @@ export function MaintenanceWorkspace() {
       apiFetch(`/admin/api/maintenance-windows/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
       toast({ title: 'Maintenance window deleted', variant: 'info' });
+      setPendingDelete(null);
       queryClient.invalidateQueries({ queryKey: ['maintenance-windows'] });
       queryClient.invalidateQueries({ queryKey: ['maintenance-windows-active'] });
     },
@@ -228,6 +239,28 @@ export function MaintenanceWorkspace() {
 
   const columns = useMemo<ColumnDef<MaintenanceWindow, unknown>[]>(
     () => [
+      {
+        id: 'status',
+        header: 'Status',
+        cell: ({ row }) => {
+          const status: MaintenanceStatus = maintenanceStatus(row.original);
+          return (
+            <span
+              // The badge mirrors the server's rule in the console's display
+              // timezone; the server decides the suppression itself.
+              title={MAINTENANCE_STATUS_HINT}
+              className={cn(
+                'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+                status === 'active' && 'bg-sig-warn/15 text-sig-warn-text',
+                status === 'scheduled' && 'bg-accent/15 text-accent-text',
+                status === 'expired' && 'bg-bg-panel text-text-faint',
+              )}
+            >
+              {MAINTENANCE_STATUS_LABEL[status]}
+            </span>
+          );
+        },
+      },
       {
         accessorKey: 'name',
         header: 'Window Name',
@@ -362,8 +395,8 @@ export function MaintenanceWorkspace() {
             </Button>
             <Button  variant="danger-icon"
               type="button"
-              onClick={() => deleteMutation.mutate(row.original.id)}
-              
+              onClick={() => setPendingDelete(row.original)}
+              aria-label={`Delete ${row.original.name}`}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -427,26 +460,42 @@ export function MaintenanceWorkspace() {
         columns={columns}
         isLoading={isLoading}
         emptyTitle="No maintenance windows scheduled."
-        renderMobileCard={(w) => (
-          <div className="space-y-1">
-            <div className="font-semibold text-sm text-text">{w.name}</div>
-            <div className="text-xs font-mono text-text-dim">
-              {formatDateTime(w.start_time)} → {formatDateTime(w.end_time)}
-            </div>
-            {w.recurring && (
-              <div className="text-[11px] text-accent">
-                {recurrenceLabel(w.recurring, w.recur_rule, w.recur_days)}
+        renderMobileCard={(w) => {
+          const status = maintenanceStatus(w);
+          return (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-sm text-text">{w.name}</div>
+                <span
+                  title={MAINTENANCE_STATUS_HINT}
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+                    status === 'active' && 'bg-sig-warn/15 text-sig-warn-text',
+                    status === 'scheduled' && 'bg-accent/15 text-accent-text',
+                    status === 'expired' && 'bg-bg-panel text-text-faint',
+                  )}
+                >
+                  {MAINTENANCE_STATUS_LABEL[status]}
+                </span>
               </div>
-            )}
-            <div className="text-[11px] text-text-faint">
-              {w.device_id
-                ? devices.find((d) => d.id === w.device_id)?.name ?? `Device #${w.device_id}`
-                : w.site_id
-                  ? `Site: ${sites.find((s) => s.id === w.site_id)?.name ?? `#${w.site_id}`}`
-                  : 'All devices & sites'}
+              <div className="text-xs font-mono text-text-dim">
+                {formatDateTime(w.start_time)} → {formatDateTime(w.end_time)}
+              </div>
+              {w.recurring && (
+                <div className="text-[11px] text-accent">
+                  {recurrenceLabel(w.recurring, w.recur_rule, w.recur_days)}
+                </div>
+              )}
+              <div className="text-[11px] text-text-faint">
+                {w.device_id
+                  ? devices.find((d) => d.id === w.device_id)?.name ?? `Device #${w.device_id}`
+                  : w.site_id
+                    ? `Site: ${sites.find((s) => s.id === w.site_id)?.name ?? `#${w.site_id}`}`
+                    : 'All devices & sites'}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        }}
       />
 
       <SlideOverDrawer
@@ -708,6 +757,21 @@ export function MaintenanceWorkspace() {
           )}
         </div>
       </SlideOverDrawer>
+
+      <ConfirmDialog
+        open={!!pendingDelete}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+        title={`Delete maintenance window "${pendingDelete?.name ?? ''}"?`}
+        description="The window is removed permanently and its alerts stop being suppressed for its scope."
+        confirmLabel="Delete window"
+        destructive
+        pending={deleteMutation.isPending}
+        onConfirm={() => {
+          if (pendingDelete) deleteMutation.mutate(pendingDelete.id);
+        }}
+      />
     </div>
   );
 }

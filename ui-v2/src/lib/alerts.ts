@@ -1,9 +1,93 @@
+/** One row of the alerts list — and of the alert detail drawer. */
+export interface AlertRow {
+  id: number;
+  device_id?: number;
+  site_id?: number | null;
+  site_name?: string;
+  device_name?: string;
+  alert_type: string;
+  severity: string;
+  title?: string;
+  message: string;
+  metric_name?: string;
+  threshold?: number;
+  current_value?: number;
+  acknowledged: boolean;
+  acknowledged_at?: string | null;
+  resolved_at?: string | null;
+  snoozed_until?: string | null;
+  snoozed_reason?: string;
+  notes?: string;
+  source_addr?: string;
+  /** The incident this alert is grouped under (F12), when it is. */
+  incident_id?: number | null;
+  /** Maintenance-suppressed: the alert is not actionable. */
+  suppressed?: boolean;
+  timestamp?: string;
+  created_at?: string;
+}
+
+/** A flow detection linked to an alert. */
+export interface LinkedDetection {
+  id: number;
+  detected_at?: string;
+  detector?: string;
+  category?: string;
+  severity?: string;
+  src_addr?: string;
+  dst_addr?: string;
+  dst_port?: number;
+  score?: number;
+  message?: string;
+  acknowledged?: boolean;
+}
+
+/** One row of the storm-incident list. */
+export interface IncidentRow {
+  id: number;
+  title: string;
+  severity: string;
+  alert_count: number;
+  device_id?: number;
+  started_at: string;
+  resolved_at?: string | null;
+  updated_at?: string;
+}
+
 export interface AlertFilters {
   deviceId: string;
   siteId: string;
   severity: string;
   alertType: string;
   includeSnoozed: boolean;
+}
+
+/**
+ * Whether the operator may select this row for a bulk acknowledge.
+ *
+ * Only an OPEN row: acknowledged, resolved and maintenance-suppressed rows
+ * have nothing left to acknowledge, and offering them a checkbox invites a
+ * bulk action that does nothing (the server skips acknowledged rows) or
+ * that the operator did not mean.
+ *
+ * A SNOOZED row stays selectable: the snooze silences the notification, it
+ * does not acknowledge the alert, and the server's ID-list acknowledge
+ * writes every selected row that is not acknowledged yet. The snoozed rows
+ * show at all only when the operator asks for them (`include_snoozed`).
+ */
+export function isSelectableAlert(alert: {
+  acknowledged?: boolean;
+  resolved_at?: string | null;
+  suppressed?: boolean;
+  snoozed_until?: string | null;
+}): boolean {
+  return !alert.acknowledged && !alert.resolved_at && !alert.suppressed;
+}
+
+/** The incident an alert is grouped under, or null. */
+export function alertIncidentId(alert: { incident_id?: number | null }): number | null {
+  const id = alert.incident_id;
+  return typeof id === 'number' && Number.isFinite(id) && id > 0 ? id : null;
 }
 
 export const EMPTY_ALERT_FILTERS: AlertFilters = {

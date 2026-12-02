@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -15,8 +15,8 @@ import {
   Edit3,
   Terminal,
 } from 'lucide-react';
-import { apiFetch, type MeResponse } from '@/lib/api';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { apiFetch, hasMinRole, type MeResponse } from '@/lib/api';
+import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -26,26 +26,26 @@ import { ColumnDef } from '@tanstack/react-table';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
 import { ProbeDeployDrawer } from '@/components/collectors/probe-deploy-drawer';
+import { ProbeEditDrawer } from '@/components/collectors/probe-edit-drawer';
+import { isRealRegistrationKey } from '@/lib/probe-deploy';
 import { Button } from '@/components/ui/button';
+import {
+  PROBE_FILTERS,
+  REGENERATE_KEY_WARNING,
+  TFTP_HELP,
+  agentVersion,
+  filterProbes,
+  isApprox,
+  probeFilterCounts,
+  probeSiteName,
+  statsProbeIds,
+  type ProbeFilter,
+  type ProbeGlobalStats,
+  type ProbeRecord,
+  type ProbeStats,
+} from '@/lib/probe-list';
 
 type CollectorsTab = 'probes' | 'sites';
-
-// Wire shape of models.Probe. The previous approved/location/ip_address/
-// last_heartbeat names do not exist on the JSON payload, so every probe
-// rendered as "Pending Approval" with dead IP/heartbeat cells and the
-// approve/reject buttons showed for already-approved collectors.
-interface ProbeRecord {
-  id: number;
-  name: string;
-  description?: string;
-  listen_address?: string;
-  status: string;
-  approval_status: string;
-  decommissioned_at?: string | null;
-  agent_version?: string;
-  last_seen?: string;
-  registration_key?: string;
-}
 
 interface SiteRecord {
   id: number;
@@ -65,7 +65,21 @@ export function CollectorsWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = (searchParams.get('tab') as CollectorsTab) || 'probes';
 
+  /*
+   * A registration key is on its way.
+   *
+   * The key is shown ONCE, in the deploy drawer, and the drawer lives in
+   * the Probes tab: switching tabs unmounts it, and a key that is issued
+   * while the drawer is gone is a key nobody ever sees — the collector is
+   * locked out and the key is lost. So the tab switch is refused while a
+   * key request is running or a fresh key is on screen.
+   */
+  const [keyBusy, setKeyBusy] = useState(false);
+  const keyBusyTitle =
+    'A registration key is being issued or is waiting to be copied — finish it before leaving this tab';
+
   const setTab = (tab: CollectorsTab) => {
+    if (keyBusy) return;
     setSearchParams({ tab }, { replace: true });
   };
 
@@ -88,12 +102,15 @@ export function CollectorsWorkspace() {
         <div className="flex items-center gap-1 rounded-lg bg-bg-panel p-1 border border-border self-start">
           <button
             type="button"
+            disabled={keyBusy}
             onClick={() => setTab('probes')}
+            title={keyBusy ? keyBusyTitle : undefined}
             className={cn(
               'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
               activeTab === 'probes'
                 ? 'bg-bg-card text-text shadow-xs border border-border'
-                : 'text-text-dim hover:text-text'
+                : 'text-text-dim hover:text-text',
+              keyBusy && 'disabled:cursor-not-allowed disabled:opacity-40'
             )}
           >
             <Radio className="h-3.5 w-3.5 text-accent" />
@@ -101,12 +118,15 @@ export function CollectorsWorkspace() {
           </button>
           <button
             type="button"
+            disabled={keyBusy}
             onClick={() => setTab('sites')}
+            title={keyBusy ? keyBusyTitle : undefined}
             className={cn(
               'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
               activeTab === 'sites'
                 ? 'bg-bg-card text-text shadow-xs border border-border'
-                : 'text-text-dim hover:text-text'
+                : 'text-text-dim hover:text-text',
+              keyBusy && 'disabled:cursor-not-allowed disabled:opacity-40'
             )}
           >
             <MapPin className="h-3.5 w-3.5 text-accent" />
@@ -115,26 +135,52 @@ export function CollectorsWorkspace() {
         </div>
       </div>
 
-      {activeTab === 'probes' && <ProbesSubTab />}
+      {activeTab === 'probes' && <ProbesSubTab onKeyBusyChange={setKeyBusy} />}
       {activeTab === 'sites' && <SitesSubTab />}
     </div>
   );
 }
 
-function ProbesSubTab() {
-  // Issuing a registration key is ADMIN-ONLY on the server
-  // (cmd/api/main.go's adminOnlyRoutes). Without the role the control is
-  // visible to an operator who then gets a 403.
-  const { data: me } = useQuery({
+function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) => void }) {
+  /*
+   * The role the server demands, per route.
+   *
+   * cmd/api/main.go's RequireRole maps: a route in adminOnlyRoutes needs the
+   * admin role, a route in neither map needs the operator role for every
+   * mutation (and the viewer role for a read). So:
+   *
+   *   - POST   /admin/api/probes                     → operator
+   *   - POST   /admin/api/probes/:id/approve         → operator
+   *   - POST   /admin/api/probes/:id/reject          → operator
+   *   - POST   /admin/api/probes/:id/commands        → operator
+   *   - POST   /admin/api/probes/:id/decommission    → operator
+   *   - POST   /admin/api/probes/:id/recommission    → operator
+   *   - POST   /admin/api/probes/:id/regenerate-key  → ADMIN (adminOnlyRoutes)
+   *   - PUT    /admin/api/probes/:id                 → operator
+   *   - DELETE /admin/api/probes/:id                 → operator
+   *
+   * A control the server would refuse must not be offered: the operator
+   * clicks it and gets a 403 with no explanation.
+   */
+  const { data: me, isLoading: meLoading } = useQuery({
     queryKey: ['me'],
     queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
   });
   const isAdmin = me?.role === 'admin';
+  // Every probe mutation but the key rotation needs the operator role
+  // (RequireRole defaults every unlisted mutation to it): a viewer would
+  // get a 403.
+  const canOperate = hasMinRole(me?.role, 'operator');
+  // Until the role is known the controls stay disabled (they must not flash
+  // enabled for a viewer), but the reason shown is "checking", not a role
+  // the caller may well have.
+  const operatorTitle = meLoading ? 'Checking your role…' : 'Operator role required';
+  const adminTitle = meLoading ? 'Checking your role…' : 'Admin role required';
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: probesList, isLoading } = useQuery({
+  const { data: probesList, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['probes'],
     queryFn: () => apiFetch<ProbeRecord[]>('/admin/api/probes'),
     refetchInterval: 15_000,
@@ -142,35 +188,104 @@ function ProbesSubTab() {
 
   const probes = probesList ?? [];
 
+  /*
+   * The data totals.
+   *
+   * The global card counts EVERY probe's telemetry, including the probes
+   * that no longer exist — so the numbers never drop when a probe is
+   * decommissioned or deleted. The per-probe counts come from one batched
+   * request (AUDIT-064), not one round-trip per probe.
+   */
+  const { data: globalStats, isError: globalStatsError } = useQuery({
+    queryKey: ['probes-stats-global'],
+    queryFn: () => apiFetch<ProbeGlobalStats>('/admin/api/probes/stats/global'),
+  });
+
+  const statIds = useMemo(() => statsProbeIds(probes), [probes]);
+  const {
+    data: probeStats,
+    isError: probeStatsError,
+    error: probeStatsErrorDetail,
+  } = useQuery({
+    queryKey: ['probes-stats', statIds.join(',')],
+    queryFn: () =>
+      apiFetch<ProbeStats[]>(`/admin/api/probes/stats?ids=${statIds.join(',')}`),
+    enabled: statIds.length > 0,
+  });
+  const statsById = useMemo(() => {
+    const map = new Map<number, ProbeStats>();
+    for (const row of probeStats ?? []) map.set(row.probe_id, row);
+    return map;
+  }, [probeStats]);
+
+  const [filter, setFilter] = useState<ProbeFilter>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [probeName, setProbeName] = useState('');
   const [probeLocation, setProbeLocation] = useState('');
-  const [mintedKey, setMintedKey] = useState<string | null>(null);
+  const [probeSiteId, setProbeSiteId] = useState('0');
+  const [probeTftpIp, setProbeTftpIp] = useState('');
   // The collector's deploy information. The legacy console had a "Deploy
   // Info" modal; the console could rotate a key but never show the
   // environment block.
+  //
+  // A one-time key (after a create or a rotation) lives ONLY in this state,
+  // inside the drawer: the drawer refuses to close until Done, and Done
+  // clears it. There is no second copy in a banner that outlives the drawer.
   const [deployProbe, setDeployProbe] = useState<ProbeRecord | null>(null);
   // RejectProbe requires a reason; the old one-click POST sent an empty body
   // and always 400'd.
   const [rejectTarget, setRejectTarget] = useState<ProbeRecord | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  // The probe being edited (name, site, description, TFTP server IP).
+  const [editTarget, setEditTarget] = useState<ProbeRecord | null>(null);
+  // The probe whose key is about to be rotated — the rotation asks first.
+  const [rotateTarget, setRotateTarget] = useState<ProbeRecord | null>(null);
+  // The probe to delete (a pending or rejected one that never collected).
+  const [deleteTarget, setDeleteTarget] = useState<ProbeRecord | null>(null);
+  // The probe to retire — it asks first, as the V1 console did
+  // (admin-probes.js:417): one click on an icon must not take an in-service
+  // collector out of the fleet.
+  const [decommissionTarget, setDecommissionTarget] = useState<ProbeRecord | null>(null);
+
+  const filteredProbes = useMemo(() => filterProbes(probes, filter), [probes, filter]);
+  const filterCounts = useMemo(() => probeFilterCounts(probes), [probes]);
+
+  // The sites a new collector can be placed in (the register form's picker).
+  const { data: sitesList } = useQuery({
+    queryKey: ['sites'],
+    queryFn: () => apiFetch<SiteRecord[]>('/admin/api/sites'),
+  });
+  const sites = sitesList ?? [];
 
   const createProbeMutation = useMutation({
     mutationFn: async () =>
       apiFetch<ProbeRecord & { registration_key?: string }>('/admin/api/probes', {
         method: 'POST',
         // models.Probe has no `location` column; description is the free-text
-        // field the register form is actually filling in.
-        body: { name: probeName.trim(), description: probeLocation.trim() },
+        // field the register form is actually filling in. The site and the
+        // TFTP server IP are the two fields the V1 form had and this one did
+        // not — with no way to set them later.
+        body: {
+          name: probeName.trim(),
+          description: probeLocation.trim(),
+          site_id: Number(probeSiteId) || 0,
+          tftp_server_ip: probeTftpIp.trim(),
+        },
       }),
+    // The answer carries the plaintext key, and a mutation keeps its last
+    // answer for the cache's lifetime: without this the key would sit in
+    // the mutation cache long after the drawer closed.
+    gcTime: 0,
     onSuccess: (res) => {
-      if (res?.registration_key) {
-        setMintedKey(res.registration_key);
-      }
       toast({ title: 'Collector probe registered', variant: 'success' });
       setDrawerOpen(false);
       setProbeName('');
       setProbeLocation('');
+      setProbeSiteId('0');
+      setProbeTftpIp('');
+      // The deploy block is opened right away, with the one-time key in it:
+      // the operator has to paste it into the collector's environment.
+      if (res) setDeployProbe(res);
       queryClient.invalidateQueries({ queryKey: ['probes'] });
     },
     onError: (err: Error) => {
@@ -180,18 +295,110 @@ function ProbesSubTab() {
 
   const actionMutation = useMutation({
     mutationFn: async ({ id, action }: { id: number; action: string }) =>
-      apiFetch<{ registration_key?: string }>(`/admin/api/probes/${id}/${action}`, {
+      apiFetch(`/admin/api/probes/${id}/${action}`, {
         method: 'POST',
       }),
-    onSuccess: (res, vars) => {
-      if (res?.registration_key) {
-        setMintedKey(res.registration_key);
-      }
+    onSuccess: (_res, vars) => {
       toast({ title: `Collector ${vars.action} succeeded`, variant: 'success' });
       queryClient.invalidateQueries({ queryKey: ['probes'] });
     },
     onError: (err: Error) => {
       toast({ title: 'Probe action failed', description: err.message, variant: 'error' });
+    },
+  });
+
+  /*
+   * Rotate a probe's registration key.
+   *
+   * The old key stops working IMMEDIATELY, so the rotation asks first and
+   * then SHOWS the new key: the old console threw it away with a toast that
+   * said "copy it now", which locked the collector out and lost the key.
+   *
+   * The key is shown in the Deploy drawer, which stays open until Done and
+   * rebuilds the environment block with it. A banner on the page could be
+   * overwritten by a second rotation or lost by switching to the Sites tab.
+   */
+  const rotateKeyMutation = useMutation({
+    mutationFn: async (probe: ProbeRecord) =>
+      apiFetch<{ registration_key?: string }>(
+        `/admin/api/probes/${probe.id}/regenerate-key`,
+        { method: 'POST' },
+      ),
+    // The answer carries the plaintext key: it must not outlive the drawer
+    // in the mutation cache.
+    gcTime: 0,
+    onSuccess: (res, probe) => {
+      queryClient.invalidateQueries({ queryKey: ['probes'] });
+      // The confirmation has done its job: the new key is shown in the
+      // deploy drawer, which stays open until the operator says Done.
+      setRotateTarget(null);
+      if (!res?.registration_key) {
+        toast({
+          title: 'Registration key regenerated',
+          description:
+            'The server did not return the new key. The previous key no longer works — regenerate it again.',
+          variant: 'warning',
+        });
+        return;
+      }
+      setDeployProbe({ ...probe, registration_key: res.registration_key });
+      toast({
+        title: 'Registration key regenerated',
+        description: 'The previous key stopped working — give the collector the new one.',
+        variant: 'success',
+      });
+    },
+    onError: (err: Error) => {
+      // The confirmation stays open: the operator has to read the failure
+      // and dismiss it.
+      toast({ title: 'Could not regenerate the key', description: err.message, variant: 'error' });
+    },
+  });
+
+  /*
+   * A fresh registration key is shown ONCE.
+   *
+   * The create and the rotation both answer with the plaintext key, and
+   * the deploy drawer is the only place it is shown. Issuing another key
+   * while that one is still on screen throws it away — the previous key
+   * stops working the moment the new one is issued — so the controls that
+   * issue one are disabled until the operator has taken the key.
+   *
+   * The drawer has its own key request, so its pending state counts too:
+   * the key it is about to receive lands in the drawer, and the drawer
+   * must not be unmounted while it runs.
+   */
+  const [drawerPending, setDrawerPending] = useState(false);
+  const keyOnScreen = isRealRegistrationKey(deployProbe?.registration_key);
+  const keyBusy =
+    createProbeMutation.isPending ||
+    rotateKeyMutation.isPending ||
+    drawerPending ||
+    keyOnScreen;
+  const keyBusyTitle = createProbeMutation.isPending || rotateKeyMutation.isPending || drawerPending
+    ? 'A registration key is being issued…'
+    : 'Copy the key on screen first — issuing another one throws it away';
+
+  /*
+   * The page must know: the tab switch unmounts this component, and a
+   * component that goes away takes the key it is holding with it.
+   */
+  useEffect(() => {
+    onKeyBusyChange(keyBusy);
+    return () => onKeyBusyChange(false);
+  }, [keyBusy, onKeyBusyChange]);
+
+  const deleteMutation = useMutation({
+    mutationFn: async (id: number) => apiFetch(`/admin/api/probes/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      toast({ title: 'Collector deleted', variant: 'info' });
+      setDeleteTarget(null);
+      queryClient.invalidateQueries({ queryKey: ['probes'] });
+    },
+    onError: (err: Error) => {
+      // DeleteProbe answers 409 when the probe still has devices: the
+      // operator has to move them first.
+      toast({ title: 'Collector was not deleted', description: err.message, variant: 'error' });
     },
   });
 
@@ -274,6 +481,82 @@ function ProbesSubTab() {
         ),
       },
       {
+        id: 'site',
+        header: 'Site',
+        meta: { hideUntil: 'sm' },
+        cell: ({ row }) => (
+          <span className="text-[11px] text-text-dim">
+            {probeSiteName(row.original) || '—'}
+          </span>
+        ),
+      },
+      {
+        id: 'version',
+        header: 'Version',
+        meta: { hideUntil: 'lg' },
+        cell: ({ row }) => (
+          <span
+            className={cn(
+              'font-mono text-[11px]',
+              row.original.agent_version ? 'text-text-dim' : 'text-text-faint',
+            )}
+            title={row.original.agent_version ? undefined : 'The collector is too old to report its build'}
+          >
+            {agentVersion(row.original)}
+          </span>
+        ),
+      },
+      {
+        id: 'data',
+        header: 'Data',
+        meta: { hideUntil: 'lg' },
+        cell: ({ row }) => {
+          const stats = statsById.get(row.original.id);
+          if (!stats) {
+            /*
+             * No counts for this collector.
+             *
+             * When the STATS REQUEST failed, that is not the same as "this
+             * collector collected nothing": a dash read as "no data" while
+             * the truth was "the server could not be reached". The cell says
+             * which it is.
+             */
+            if (probeStatsError) {
+              return (
+                <span
+                  className="font-mono text-[11px] font-semibold text-sig-warn-text"
+                  aria-label="The per-collector data counts could not be read"
+                  title={
+                    probeStatsErrorDetail instanceof Error
+                      ? probeStatsErrorDetail.message
+                      : 'The per-collector data counts could not be read.'
+                  }
+                >
+                  !
+                </span>
+              );
+            }
+            return <span className="font-mono text-[11px] text-text-faint">—</span>;
+          }
+          const figure = (key: 'syslog' | 'traps' | 'flows' | 'pings', value: number) => (
+            <span
+              title={isApprox(stats, key) ? 'Approximate — from table statistics' : undefined}
+            >
+              {isApprox(stats, key) ? '~' : ''}
+              {formatNumber(value)}
+            </span>
+          );
+          return (
+            <div className="font-mono text-[10px] text-text-dim">
+              <div>{figure('syslog', stats.syslog)} logs</div>
+              <div>
+                {figure('traps', stats.traps)} traps · {figure('flows', stats.flows)} flows
+              </div>
+            </div>
+          );
+        },
+      },
+      {
         accessorKey: 'last_seen',
         header: 'Last Heartbeat',
         cell: ({ row }) => (
@@ -285,114 +568,266 @@ function ProbesSubTab() {
       {
         id: 'actions',
         header: '',
-        cell: ({ row }) => (
-          <div className="flex items-center justify-end gap-1.5">
-            {row.original.approval_status !== 'approved' && !row.original.decommissioned_at && (
-              <>
+        cell: ({ row }) => {
+          /*
+           * A DECOMMISSIONED collector offers only Restore.
+           *
+           * The V1 console did the same (admin-probes.js:161-179): a retired
+           * collector has no command channel, no deploy block to show and
+           * nothing to edit — the collector is gone from the fleet and only
+           * its data is left. Offering Noop, Deploy Info, Edit or Rotate on
+           * it invites an operator to poke a collector that cannot answer.
+           */
+          if (row.original.decommissioned_at) {
+            return (
+              <div className="flex items-center justify-end gap-1.5">
                 <button
                   type="button"
-                  onClick={() => actionMutation.mutate({ id: row.original.id, action: 'approve' })}
-                  className="flex items-center gap-1 rounded border border-sig-ok/40 bg-sig-ok/10 px-2 py-1 text-[11px] font-semibold text-sig-ok-text"
+                  disabled={!canOperate}
+                  onClick={() => actionMutation.mutate({ id: row.original.id, action: 'recommission' })}
+                  className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] font-semibold text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                  title={canOperate ? 'Restore this collector' : operatorTitle}
                 >
-                  <Check className="h-3 w-3" /> Approve
+                  <RotateCcw className="h-3 w-3" /> Restore
                 </button>
-                <button
+              </div>
+            );
+          }
+          return (
+            <div className="flex items-center justify-end gap-1.5">
+              {row.original.approval_status !== 'approved' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!canOperate}
+                    onClick={() => actionMutation.mutate({ id: row.original.id, action: 'approve' })}
+                    className="flex items-center gap-1 rounded border border-sig-ok/40 bg-sig-ok/10 px-2 py-1 text-[11px] font-semibold text-sig-ok-text disabled:cursor-not-allowed disabled:opacity-40"
+                    title={canOperate ? 'Approve this collector' : operatorTitle}
+                  >
+                    <Check className="h-3 w-3" /> Approve
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canOperate}
+                    onClick={() => {
+                      setRejectTarget(row.original);
+                      setRejectReason('');
+                    }}
+                    className="flex items-center gap-1 rounded border border-sig-crit/40 bg-sig-crit/10 px-2 py-1 text-[11px] font-semibold text-sig-crit-text disabled:cursor-not-allowed disabled:opacity-40"
+                    title={canOperate ? 'Reject this collector' : operatorTitle}
+                  >
+                    <X className="h-3 w-3" /> Reject
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                disabled={!canOperate}
+                onClick={() => pingCommandMutation.mutate(row.original.id)}
+                className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                title={canOperate ? 'Test command channel' : operatorTitle}
+              >
+                <Terminal className="h-3 w-3 inline mr-1" />
+                Noop
+              </button>
+              <button
+                type="button"
+                // The drawer has ONE probe slot: opening it for another row
+                // while a key is being issued (or is still on screen) would
+                // let that key land in, or be replaced by, the wrong drawer.
+                disabled={keyBusy}
+                onClick={() => setDeployProbe(row.original)}
+                className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                title={keyBusy ? keyBusyTitle : "Show the collector's environment"}
+              >
+                <Terminal className="h-3 w-3 inline mr-1" />
+                Deploy Info
+              </button>
+              <Button
+                variant="icon"
+                type="button"
+                disabled={!canOperate}
+                onClick={() => setEditTarget(row.original)}
+                aria-label={`Edit collector ${row.original.name}`}
+                title={
+                  canOperate
+                    ? 'Edit the name, the site, the description and the TFTP server IP'
+                    : operatorTitle
+                }
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+              </Button>
+              <button
+                type="button"
+                disabled={!isAdmin || keyBusy}
+                onClick={() => setRotateTarget(row.original)}
+                className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                title={!isAdmin ? adminTitle : keyBusy ? keyBusyTitle : 'Rotate registration key'}
+              >
+                <Key className="h-3 w-3 inline mr-1" />
+                Rotate Key
+              </button>
+              {row.original.approval_status === 'approved' ? (
+                <Button  variant="icon"
                   type="button"
-                  onClick={() => {
-                    setRejectTarget(row.original);
-                    setRejectReason('');
-                  }}
-                  className="flex items-center gap-1 rounded border border-sig-crit/40 bg-sig-crit/10 px-2 py-1 text-[11px] font-semibold text-sig-crit-text"
+                  disabled={!canOperate}
+                  onClick={() => setDecommissionTarget(row.original)}
+                  aria-label={`Decommission collector ${row.original.name}`}
+                  title={canOperate ? 'Decommission' : operatorTitle}
                 >
-                  <X className="h-3 w-3" /> Reject
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={() => pingCommandMutation.mutate(row.original.id)}
-              className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
-              title="Test command channel"
-            >
-              <Terminal className="h-3 w-3 inline mr-1" />
-              Noop
-            </button>
-            <button
-              type="button"
-              onClick={() => setDeployProbe(row.original)}
-              className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
-              title="Show the collector's environment"
-            >
-              <Terminal className="h-3 w-3 inline mr-1" />
-              Deploy Info
-            </button>
-            <button
-              type="button"
-              disabled={!isAdmin}
-              onClick={() => actionMutation.mutate({ id: row.original.id, action: 'regenerate-key' })}
-              className="rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
-              title={isAdmin ? 'Rotate registration key' : 'Admin role required'}
-            >
-              <Key className="h-3 w-3 inline mr-1" />
-              Rotate Key
-            </button>
-            {row.original.decommissioned_at ? (
-              <Button  variant="icon"
-                type="button"
-                onClick={() => actionMutation.mutate({ id: row.original.id, action: 'recommission' })}
-                
-                title="Recommission"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </Button>
-            ) : (
-              <Button  variant="icon"
-                type="button"
-                onClick={() => actionMutation.mutate({ id: row.original.id, action: 'decommission' })}
-                
-                title="Decommission"
-              >
-                <PowerOff className="h-3.5 w-3.5" />
-              </Button>
-            )}
-          </div>
-        ),
+                  <PowerOff className="h-3.5 w-3.5" />
+                </Button>
+              ) : (
+                // A probe that never collected (pending or rejected) can be
+                // DELETED: decommissioning it would keep a row that never
+                // held anything.
+                <Button
+                  variant="danger-icon"
+                  type="button"
+                  disabled={!canOperate}
+                  onClick={() => setDeleteTarget(row.original)}
+                  aria-label={`Delete collector ${row.original.name}`}
+                  title={canOperate ? 'Delete this collector' : operatorTitle}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+          );
+        },
       },
     ],
-    [actionMutation, pingCommandMutation]
+    [
+      actionMutation,
+      pingCommandMutation,
+      statsById,
+      probeStatsError,
+      probeStatsErrorDetail,
+      isAdmin,
+      canOperate,
+      operatorTitle,
+      adminTitle,
+      keyBusy,
+      keyBusyTitle,
+    ]
   );
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-sm font-semibold text-text">Registered Collectors ({probes.length})</h2>
+          <h2 className="text-sm font-semibold text-text">
+            Registered Collectors ({filterCounts.all})
+          </h2>
           <p className="text-xs text-text-dim">
             Collectors ingest Syslog, SNMP Traps, sFlow/NetFlow, and execute remote SNMP/SSH polling.
           </p>
         </div>
         <button
           type="button"
+          disabled={!canOperate || keyBusy}
           onClick={() => setDrawerOpen(true)}
-          className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
+          className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          title={!canOperate ? operatorTitle : keyBusy ? keyBusyTitle : 'Register a new collector'}
         >
           <Plus className="h-3.5 w-3.5" />
           Register Collector
         </button>
       </div>
 
-      {mintedKey && (
-        <div className="rounded-lg border border-sig-ok/40 bg-sig-ok/10 p-3 text-xs">
-          <div className="font-semibold text-sig-ok-text">One-Time Collector Registration Key:</div>
-          <code className="block mt-1 font-mono text-text break-all">{mintedKey}</code>
+      {/*
+        The data totals: the orphan-safe running total of every probe's
+        telemetry. The all-time figures come from the planner's statistics,
+        so they are marked "~" rather than pretending to be exact.
+      */}
+      {globalStats && typeof globalStats.syslog === 'number' ? (
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {(
+            [
+              ['Syslog', globalStats.syslog, globalStats.syslog_last_hour],
+              ['Traps', globalStats.traps, globalStats.traps_last_hour],
+              ['Flows', globalStats.flows, globalStats.flows_last_hour],
+              ['Pings', globalStats.pings, globalStats.pings_last_hour],
+            ] as Array<[string, number, number]>
+          ).map(([label, total, lastHour]) => (
+            <div
+              key={label}
+              className="rounded-lg border border-border bg-bg-card px-3 py-2"
+            >
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-text-mute">
+                {label}
+              </div>
+              <div
+                className="font-mono text-sm font-semibold text-text"
+                title={globalStats.approx ? 'Approximate — from table statistics' : undefined}
+              >
+                {globalStats.approx ? '~' : ''}
+                {formatNumber(total)}
+              </div>
+              <div className="font-mono text-[10px] text-text-faint">
+                +{formatNumber(lastHour)} last hr
+              </div>
+            </div>
+          ))}
         </div>
+      ) : globalStatsError ? (
+        <p role="alert" className="text-[11px] text-sig-warn-text">
+          The data totals could not be loaded.
+        </p>
+      ) : null}
+
+      {/*
+        The PER-COLLECTOR counts failed.
+        The reason is in the text, not in a tooltip: the operator has to
+        know whether the server refused the request or the network is down.
+      */}
+      {probeStatsError && (
+        <p role="alert" className="text-[11px] text-sig-warn-text">
+          The per-collector data counts could not be loaded:{' '}
+          {probeStatsErrorDetail instanceof Error
+            ? probeStatsErrorDetail.message
+            : 'the request failed.'}
+        </p>
       )}
 
+      {/* The status filter tabs. */}
+      <div
+        role="tablist"
+        aria-label="Collector status filters"
+        className="inline-flex flex-wrap rounded-lg border border-border bg-bg-panel p-1 gap-1"
+      >
+        {PROBE_FILTERS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            role="tab"
+            aria-selected={filter === f.id}
+            onClick={() => setFilter(f.id)}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+              filter === f.id
+                ? 'bg-bg-card text-accent shadow-xs font-semibold'
+                : 'text-text-faint hover:text-text',
+            )}
+          >
+            <span>{f.label}</span>
+            <span className="font-mono text-[10px] text-text-mute">{filterCounts[f.id]}</span>
+          </button>
+        ))}
+      </div>
+
       <ResponsiveDataView
-        data={probes}
+        data={filteredProbes}
         columns={columns}
         isLoading={isLoading}
-        emptyTitle="No remote collectors registered."
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
+        emptyTitle={
+          filter === 'all'
+            ? 'No remote collectors registered.'
+            : `No ${filter} collectors.`
+        }
         renderMobileCard={(p) => (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -403,6 +838,9 @@ function ProbesSubTab() {
             </div>
             <div className="text-xs font-mono text-text-dim">
               {p.listen_address || 'No IP'} • Last seen: {formatRelativeTime(p.last_seen)}
+            </div>
+            <div className="text-[11px] font-mono text-text-faint">
+              {probeSiteName(p) || 'No site'} • {agentVersion(p)}
             </div>
           </div>
         )}
@@ -441,8 +879,23 @@ function ProbesSubTab() {
                 value={probeName}
                 onChange={(e) => setProbeName(e.target.value)}
                 placeholder="us-east-collector-01"
-               
+
               />
+            </Field>
+          </div>
+          <div>
+            <Field label="Site" hint="The site this collector belongs to.">
+              <Select
+                value={probeSiteId}
+                onChange={(e) => setProbeSiteId(e.target.value)}
+              >
+                <option value="0">No site</option>
+                {sites.map((site) => (
+                  <option key={site.id} value={site.id}>
+                    {site.name}
+                  </option>
+                ))}
+              </Select>
             </Field>
           </div>
           <div>
@@ -452,7 +905,18 @@ function ProbesSubTab() {
                 value={probeLocation}
                 onChange={(e) => setProbeLocation(e.target.value)}
                 placeholder="Ashburn, VA (Equinix DC2)"
-               
+
+              />
+            </Field>
+          </div>
+          <div>
+            <Field label="TFTP Server IP" hint={TFTP_HELP}>
+              <Input
+                mono
+                type="text"
+                value={probeTftpIp}
+                onChange={(e) => setProbeTftpIp(e.target.value)}
+                placeholder="192.0.2.10"
               />
             </Field>
           </div>
@@ -500,10 +964,85 @@ function ProbesSubTab() {
         </Field>
       </SlideOverDrawer>
 
+      <ProbeEditDrawer
+        open={!!editTarget}
+        onOpenChange={(open) => {
+          if (!open) setEditTarget(null);
+        }}
+        probe={editTarget}
+      />
+
+      {/*
+        The key rotation asks first: the old key stops working the moment
+        the new one is issued, so the collector is locked out until it is
+        given the new one.
+      */}
+      <ConfirmDialog
+        open={!!rotateTarget}
+        onOpenChange={(open) => {
+          /*
+           * The confirmation stays until the request settles.
+           *
+           * It used to close the moment the operator pressed the button,
+           * which left the drawer free to be dismissed while the rotation
+           * was still running: the key then arrived in a drawer nobody was
+           * looking at. A pending confirmation cannot be dismissed either
+           * — the rotation is already under way.
+           */
+          if (!open && rotateKeyMutation.isPending) return;
+          if (!open) setRotateTarget(null);
+        }}
+        title={`Regenerate the key of ${rotateTarget?.name ?? ''}?`}
+        description={REGENERATE_KEY_WARNING}
+        confirmLabel="Regenerate key"
+        destructive
+        pending={rotateKeyMutation.isPending}
+        onConfirm={() => {
+          if (!rotateTarget) return;
+          rotateKeyMutation.mutate(rotateTarget);
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title={`Delete collector ${deleteTarget?.name ?? ''}?`}
+        description="The collector's row is removed. Its data is kept in the running totals, but the collector can no longer register."
+        confirmLabel="Delete collector"
+        destructive
+        pending={deleteMutation.isPending}
+        onConfirm={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+      />
+
+      <ConfirmDialog
+        open={!!decommissionTarget}
+        onOpenChange={(open) => {
+          if (!open) setDecommissionTarget(null);
+        }}
+        title={`Decommission collector ${decommissionTarget?.name ?? ''}?`}
+        description="Its historical data is kept and still counts toward the totals — the collector is retired and moved to the Decommissioned tab. Reassign its devices to the replacement collector first."
+        confirmLabel="Decommission"
+        destructive
+        pending={actionMutation.isPending}
+        onConfirm={() => {
+          if (!decommissionTarget) return;
+          const target = decommissionTarget;
+          setDecommissionTarget(null);
+          actionMutation.mutate({ id: target.id, action: 'decommission' });
+        }}
+      />
+
       <ProbeDeployDrawer
         open={!!deployProbe}
         onOpenChange={(open) => {
-          if (!open) setDeployProbe(null);
+          if (open) return;
+          setDeployProbe(null);
+          // The create and the rotation answers carry the plaintext key, and
+          // a mutation keeps its last answer: drop it with the drawer.
+          createProbeMutation.reset();
+          rotateKeyMutation.reset();
         }}
         probe={deployProbe}
         // The collector is pointed at the server the console is served
@@ -511,6 +1050,9 @@ function ProbesSubTab() {
         serverUrl={window.location.origin}
         // Issuing a registration key is admin-only.
         canIssueKey={isAdmin}
+        // A key request in flight means the drawer must stay mounted: the
+        // answer carries the only copy of the key.
+        onPendingChange={setDrawerPending}
       />
     </div>
   );

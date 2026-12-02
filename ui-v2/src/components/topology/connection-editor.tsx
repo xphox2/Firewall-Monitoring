@@ -47,9 +47,6 @@ export const CONNECTION_TYPES = [
   'offnet',
 ] as const;
 
-/** The statuses the server accepts on an edit. */
-const CONNECTION_STATUSES = ['unknown', 'up', 'down'] as const;
-
 export interface ConnectionEditorProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -66,7 +63,6 @@ interface FormState {
   dest_device_id: string;
   connection_type: string;
   notes: string;
-  status: string;
 }
 
 const EMPTY: FormState = {
@@ -75,7 +71,6 @@ const EMPTY: FormState = {
   dest_device_id: '',
   connection_type: 'ipsec',
   notes: '',
-  status: 'unknown',
 };
 
 /**
@@ -86,10 +81,11 @@ const EMPTY: FormState = {
  * not be declared or corrected from the V2 console at all.
  *
  * The server owns several fields and this form does not send them: `id`,
- * `match_method`, `auto_detected` and, on create, `status` (the server forces
- * "unknown" — a new link has not been observed yet). On an edit the server
- * accepts only name, source_device_id, dest_device_id, connection_type,
- * notes and status.
+ * `match_method`, `auto_detected` and `status` (the poller owns the status -
+ * the server accepts only unknown/up/down on an update, so a link the poller
+ * marked "stale" could not be edited at all). The form sends exactly the
+ * fields the server binds on an update: name, source_device_id,
+ * dest_device_id, connection_type and notes.
  *
  * There is deliberately no Description field: `models.DeviceConnection` has
  * no such column (only Notes), so a body carrying one was silently dropped
@@ -123,7 +119,6 @@ export function ConnectionEditor({
             dest_device_id: String(connection.dest_device_id ?? ''),
             connection_type: connection.connection_type || 'ipsec',
             notes: connection.notes ?? '',
-            status: connection.status || 'unknown',
           }
         : EMPTY,
     );
@@ -149,9 +144,6 @@ export function ConnectionEditor({
         connection_type: form.connection_type,
         notes: form.notes.trim(),
       };
-      // `status` is server-owned on create (it forces "unknown": a new link
-      // has not been observed yet), and the create handler ignores it anyway.
-      if (connection) body.status = form.status;
 
       const saved = await apiFetch<ConnectionRecord>(
         connection ? `/admin/api/connections/${connection.id}` : '/admin/api/connections',
@@ -280,24 +272,6 @@ export function ConnectionEditor({
               ))}
             </Select>
           </label>
-
-          {connection ? (
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-text-dim">Status</span>
-              <Select
-                value={form.status}
-                onChange={(e) => set('status', e.target.value)}
-                aria-label="Connection status"
-               
-              >
-                {CONNECTION_STATUSES.map((status) => (
-                  <option key={status} value={status}>
-                    {status}
-                  </option>
-                ))}
-              </Select>
-            </label>
-          ) : null}
         </div>
 
         <label className="block">

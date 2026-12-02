@@ -19,7 +19,13 @@ import {
   Lock,
 } from 'lucide-react';
 import { apiFetch, SystemSetting, type MeResponse } from '@/lib/api';
-import { cn, formatDate, formatRelativeTime, setDisplayTimezone } from '@/lib/utils';
+import { cn, formatDate, formatRelativeTime } from '@/lib/utils';
+import { DISPLAY_SETTINGS_QUERY_KEY } from '@/lib/display-timezone';
+import {
+  describeFlowSource,
+  readFlowInternalNetworks,
+  type FlowInternalNetworksPayload,
+} from '@/lib/flow-internal';
 import { StickySaveBar } from '@/components/ui/sticky-save-bar';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -893,6 +899,30 @@ function DisplayAndFlowsSubTab() {
     refetchInterval: 10_000,
   });
 
+  /*
+   * The networks that count as INTERNAL right now.
+   *
+   * `GET /admin/api/flows/internal-networks` answers with the manual list
+   * PLUS everything derived from the monitored devices - their interface
+   * addresses, their subnets and their management address. The operator
+   * needs to see that list, with each entry's source: a provider segment
+   * derived from a device's WAN mask silently turns every outbound flow
+   * into an internal one, and this is the only place that shows it.
+   */
+  const {
+    data: internalNetworks,
+    isLoading: internalNetworksLoading,
+    isError: internalNetworksError,
+    refetch: refetchInternalNetworks,
+  } = useQuery({
+    queryKey: ['flow-internal-networks'],
+    queryFn: () => apiFetch<FlowInternalNetworksPayload>('/admin/api/flows/internal-networks'),
+  });
+  const effectiveNetworks = useMemo(
+    () => readFlowInternalNetworks(internalNetworks),
+    [internalNetworks],
+  );
+
   const serverMap = useMemo(() => {
     const m: Record<string, string> = {
       display_timezone: 'America/New_York',
@@ -916,9 +946,11 @@ function DisplayAndFlowsSubTab() {
 
   useEffect(() => {
     setDraft(serverMap);
-    // Hydrate the shared display-timezone store from the server value so
-    // timestamps elsewhere in the console render in the configured zone.
-    if (serverMap.display_timezone) setDisplayTimezone(serverMap.display_timezone);
+    // The console-wide display timezone is hydrated by the SHELL, from
+    // `/admin/api/display-settings` (every role may read it). This tab must
+    // NOT set it: the list above comes from the ADMIN-only settings
+    // endpoint, so for a non-admin - or after a failed request - it holds the
+    // DEFAULT and would overwrite the real zone with it.
   }, [serverMap]);
 
   const dirtyKeys = useMemo(() => {
@@ -935,11 +967,17 @@ function DisplayAndFlowsSubTab() {
       return apiFetch('/admin/api/settings', { method: 'POST', body: payload });
     },
     onSuccess: () => {
-      if (dirtyKeys.includes('display_timezone')) {
-        setDisplayTimezone(draft.display_timezone);
-      }
       toast({ title: 'Display & classification settings saved', variant: 'success' });
       queryClient.invalidateQueries({ queryKey: ['settings'] });
+      // The shell hydrates the console-wide display timezone from
+      // `/admin/api/display-settings`; invalidate it so the new zone is
+      // picked up (and applied) without a reload. The shell is the only
+      // writer of the timezone: this tab's own settings list is the
+      // ADMIN-only endpoint, so it is not a source every role can read.
+      queryClient.invalidateQueries({ queryKey: DISPLAY_SETTINGS_QUERY_KEY });
+      // The "networks in effect now" list is derived from the setting that
+      // was just saved, so it has to be re-read.
+      queryClient.invalidateQueries({ queryKey: ['flow-internal-networks'] });
     },
     onError: (err: Error) => {
       toast({ title: 'Save failed', description: err.message, variant: 'error' });
@@ -1090,6 +1128,63 @@ function DisplayAndFlowsSubTab() {
               className="w-full rounded-md border border-border bg-bg-panel p-2.5 text-xs font-mono text-text focus:border-accent focus:outline-hidden"
             />
           </Field>
+        </div>
+
+        {/*
+          The networks in effect NOW.
+
+          The list is READ-ONLY: it is what the classifier actually uses,
+          which is not only what was typed above. Everything derived from a
+          device is in it too - the device's own address, its subnet and its
+          management address - with the source and the device named, so a
+          provider segment that was auto-derived into "internal" is visible
+          instead of silently swallowing the outbound detectors.
+        */}
+        <div className="rounded-lg border border-border bg-bg-panel p-3">
+          <div className="text-xs font-semibold text-text">
+            In effect now
+            {effectiveNetworks.length > 0 && (
+              <span className="ml-1.5 font-mono text-[11px] font-normal text-text-faint">
+                ({effectiveNetworks.length})
+              </span>
+            )}
+          </div>
+          {internalNetworksLoading ? (
+            <div className="mt-1 text-[11px] text-text-faint">Loading the networks in effect…</div>
+          ) : internalNetworksError ? (
+            <p role="alert" className="mt-1 text-[11px] text-sig-crit-text">
+              Could not load the networks in effect.{' '}
+              <button
+                type="button"
+                onClick={() => void refetchInternalNetworks()}
+                className="rounded border border-sig-crit/40 bg-bg-panel px-1.5 py-0.5 font-semibold"
+              >
+                Retry
+              </button>
+            </p>
+          ) : effectiveNetworks.length === 0 ? (
+            <p className="mt-1 text-[11px] text-text-dim">
+              Only the private ranges count as yours right now.
+            </p>
+          ) : (
+            <>
+              <p className="mt-0.5 text-[11px] text-text-faint">
+                If a provider segment appears here (a WAN interface with a wide mask), turn off
+                deriving from devices and list your ranges instead.
+              </p>
+              <ul className="mt-1.5 space-y-0.5">
+                {effectiveNetworks.map((net, i) => (
+                  <li key={`${net.cidr}-${i}`} className="text-[11px] text-text-dim">
+                    <code className="font-mono text-text">{net.cidr}</code>{' '}
+                    <span className="text-text-faint">
+                      {describeFlowSource(net.source)}
+                      {net.device ? ` · ${net.device}` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </div>
 
         <div className="pt-3 border-t border-border flex items-center justify-between">
@@ -1249,10 +1344,25 @@ function EmailReportsSubTab() {
     },
   });
 
+  /*
+   * "Send Now" must send the period the operator picked.
+   *
+   * `POST /admin/api/reports/send` reads `{"period":"daily|weekly"}` and
+   * falls back to `daily` when the field is absent (handlers_reports.go:176).
+   * The button used to post no body at all, so a weekly report could never
+   * be sent on demand - the operator asked for the weekly digest and got
+   * the daily one. The classic console sent `period()` - the same value its
+   * preview used - and so does this.
+   */
   const sendNowMutation = useMutation({
-    mutationFn: async () => apiFetch('/admin/api/reports/send', { method: 'POST' }),
-    onSuccess: () => {
-      toast({ title: 'Executive report sent', variant: 'success' });
+    mutationFn: async (period: 'daily' | 'weekly') =>
+      apiFetch('/admin/api/reports/send', { method: 'POST', body: { period } }),
+    // The toast names the period that was SENT, not one picked afterwards.
+    onSuccess: (_data, period) => {
+      toast({
+        title: `Executive report sent (${period})`,
+        variant: 'success',
+      });
     },
     onError: (err: Error) => {
       toast({ title: 'Report send failed', description: err.message, variant: 'error' });
@@ -1366,6 +1476,24 @@ function EmailReportsSubTab() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {/*
+              The period the report is built for. It is the SAME value the
+              preview renders and the same value "Send Now" emails, so what
+              the operator sees is what they send.
+            */}
+            <FilterSelect
+              value={previewPeriod}
+              onChange={(e) => {
+                setPreviewPeriod(e.target.value as 'daily' | 'weekly');
+                // The exports reuse the last rendered preview; one built for
+                // the other period must not go out under this period's name.
+                setPreviewHtml('');
+              }}
+              aria-label="Report period"
+            >
+              <option value="daily">Daily (last 24h)</option>
+              <option value="weekly">Weekly (last 7d)</option>
+            </FilterSelect>
             <button
               type="button"
               onClick={() => void loadPreview()}
@@ -1393,7 +1521,7 @@ function EmailReportsSubTab() {
             <button
               type="button"
               disabled={sendNowMutation.isPending}
-              onClick={() => sendNowMutation.mutate()}
+              onClick={() => sendNowMutation.mutate(previewPeriod)}
               className="flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
@@ -1800,15 +1928,31 @@ function AuditLogSubTab() {
 function MyProfileSubTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const { data: me } = useQuery({
+  const { data: me, isPending: mePending, isError: meError } = useQuery({
     queryKey: ['me'],
     queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
   });
-
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  /*
+   * The identity line must not CLAIM a session it does not have.
+   *
+   * The profile used to fall back to the literal "admin" / "ADMIN" while
+   * `/me` was still loading - and forever, if the request failed. A viewer
+   * would read "ADMIN" on their own profile. When the session is unknown the
+   * field says so instead.
+   */
+  const identityKnown = !!me;
+  const identityHint = identityKnown
+    ? undefined
+    : meError
+      ? 'Session unknown — /me could not be loaded'
+      : mePending
+        ? 'Loading session…'
+        : undefined;
 
   useEffect(() => {
     if (me) {
@@ -1853,11 +1997,25 @@ function MyProfileSubTab() {
       });
       setCurrentPassword('');
       setNewPassword('');
+      setConfirmPassword('');
     },
     onError: (err: Error) => {
       toast({ title: 'Password change failed', description: err.message, variant: 'error' });
     },
   });
+
+  /*
+   * The confirmation must MATCH before the change is sent.
+   *
+   * A typo in the new password ends every session of the account
+   * (handlers_auth.go bumps the token version) and the operator is locked
+   * out. The classic console asked for the field twice and compared the two
+   * values before it sent anything.
+   */
+  const confirmProvided = confirmPassword.length > 0;
+  const passwordsMatch = newPassword.length > 0 && newPassword === confirmPassword;
+  const confirmError =
+    confirmProvided && !passwordsMatch ? 'The new passwords do not match.' : null;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -1870,21 +2028,29 @@ function MyProfileSubTab() {
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <Field label="Username">
+              <Field
+                label="Username"
+                hint={identityHint}
+              >
                 <input
                   type="text"
                   disabled
-                  value={me?.username ?? 'admin'}
+                  value={identityKnown ? me.username : '—'}
+                  aria-label="Username"
                   className="w-full rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-mono text-text-dim"
                 />
               </Field>
             </div>
             <div>
-              <Field label="Assigned Role">
+              <Field
+                label="Assigned Role"
+                hint={identityHint}
+              >
                 <input
                   type="text"
                   disabled
-                  value={(me?.role ?? 'admin').toUpperCase()}
+                  value={identityKnown ? me.role.toUpperCase() : '—'}
+                  aria-label="Assigned role"
                   className="w-full rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-mono text-accent"
                 />
               </Field>
@@ -1931,6 +2097,7 @@ function MyProfileSubTab() {
                   type="password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
                   className="w-full rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-mono text-text"
                 />
               </Field>
@@ -1941,6 +2108,27 @@ function MyProfileSubTab() {
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  className="w-full rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-mono text-text"
+                />
+              </Field>
+            </div>
+            <div className="sm:col-span-2">
+              <Field
+                label="Confirm New Password"
+                error={confirmError}
+                hint={
+                  confirmError
+                    ? undefined
+                    : 'Type the new password again. A password change ends every session on this account.'
+                }
+              >
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                  aria-invalid={confirmError ? true : undefined}
                   className="w-full rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-mono text-text"
                 />
               </Field>
@@ -1949,9 +2137,13 @@ function MyProfileSubTab() {
           <div className="flex justify-end">
             <Button  className="px-4"
               type="button"
-              disabled={!currentPassword || newPassword.length < 8 || changePasswordMutation.isPending}
+              disabled={
+                !currentPassword ||
+                newPassword.length < 8 ||
+                !passwordsMatch ||
+                changePasswordMutation.isPending
+              }
               onClick={() => changePasswordMutation.mutate()}
-              
             >
               Update Password
             </Button>

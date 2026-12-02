@@ -1,4 +1,5 @@
 import { bucketToMs } from './time-buckets';
+import { formatDateTime } from './utils';
 
 export { bucketToMs } from './time-buckets';
 
@@ -611,7 +612,10 @@ export function parseFlowReclassStatus(raw: unknown): FlowReclassStatus | null {
 function summaryWhen(ts?: string): string {
   if (!ts) return '';
   const d = new Date(ts);
-  return !Number.isNaN(d.getTime()) && d.getFullYear() > 2000 ? d.toLocaleString() : '';
+  if (Number.isNaN(d.getTime()) || d.getFullYear() <= 2000) return '';
+  // The console's display timezone, not the browser's: every other
+  // timestamp in the console is shown in it.
+  return formatDateTime(ts);
 }
 
 /**

@@ -12,6 +12,39 @@ export const ME = {
   mfa_prompt_dismissed: true,
 };
 
+export interface MeOverrides {
+  role?: 'viewer' | 'operator' | 'admin';
+  username?: string;
+}
+
+/**
+ * The `/admin/api/display-settings` payload.
+ *
+ * The server answers with the settings MAP (the API client unwraps the
+ * `{ success, data }` envelope), so `display_timezone` sits at the top
+ * level next to the other display keys.
+ */
+export const DISPLAY_SETTINGS = {
+  display_timezone: 'America/New_York',
+  public_show_vpn: 'false',
+  public_show_connections: 'false',
+  public_refresh_interval: '30',
+  public_interfaces: '{}',
+};
+
+/** An empty fleet, in the shape `computeDashboardSummary` publishes. */
+export const DASHBOARD_SUMMARY = {
+  generated_at: '2026-01-01T00:00:00Z',
+  age_seconds: 0,
+  device_counts: { total: 0, online: 0, offline: 0 },
+  devices: [],
+  probe_count_active: 0,
+  probe_count_pending: 0,
+  probe_count_stale: 0,
+  syslog_24h: 0,
+  trap_24h: 0,
+};
+
 export interface RawResponse {
   status?: number;
   contentType: string;
@@ -36,6 +69,14 @@ export interface InstallApiMocksOptions {
    * falling through to the shared `[]` catch-all, while mutations still get `{ ok: true }`.
    */
   strict?: boolean;
+  /**
+   * The role `/admin/api/me` reports.
+   *
+   * The console gates its controls on the caller's role (the server's
+   * RequireRole maps), so a spec that checks the gating needs a role other
+   * than the default admin.
+   */
+  me?: MeOverrides;
 }
 
 function fulfill(route: Route, data: unknown, status = 200) {
@@ -63,7 +104,14 @@ export async function installApiMocks(
     const method = request.method();
 
     if (method === 'GET' && url.pathname === '/admin/api/me') {
-      return fulfill(route, ME);
+      return fulfill(route, { ...ME, ...(options.me ?? {}) });
+    }
+    // The console-wide display timezone. The shell hydrates it for EVERY
+    // role before the pages render their timestamps, so it has to answer
+    // with the settings MAP - the catch-all below answers unknown GETs
+    // with [], which carries no `display_timezone` at all.
+    if (method === 'GET' && url.pathname === '/admin/api/display-settings') {
+      return fulfill(route, DISPLAY_SETTINGS);
     }
     if (url.pathname === '/admin/api/csrf-token') {
       return fulfill(route, { csrf_token: 'e2e-csrf-token' });
@@ -97,6 +145,13 @@ export async function installApiMocks(
       }
     }
     if (method !== 'GET') return fulfill(route, { ok: true });
+    // The shell reads this on every page. The catch-all [] is not a snapshot,
+    // and the console (correctly) reports a non-snapshot as unavailable, so
+    // specs that do not care get an empty but REAL snapshot. A spec's own
+    // handler above still wins.
+    if (!options.strict && url.pathname === '/admin/api/dashboard/summary') {
+      return fulfill(route, DASHBOARD_SUMMARY);
+    }
     if (options.strict) {
       return fulfill(route, { error: `strict mock: unmocked GET ${url.pathname}` }, 404);
     }

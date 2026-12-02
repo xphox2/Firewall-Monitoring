@@ -514,7 +514,7 @@ type AlertsConfig struct {
 	TeamsWebhookURL     string
 	// PublicBaseURL is the externally-reachable base URL of this server (e.g.
 	// https://fwmon.example.net), used to build clickable "view alert" deep-links
-	// in notifications: <PublicBaseURL>/admin/#alert/<id>. Empty = omit the link.
+	// in notifications: <PublicBaseURL>/admin/v2/alerts?alert=<id>. Empty = omit the link.
 	PublicBaseURL string
 	// Flap suppression (F13): when an alert fires and auto-resolves in under
 	// FlapMinActiveSeconds at least FlapMaxFires times within

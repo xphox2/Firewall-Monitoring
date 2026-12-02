@@ -1,13 +1,46 @@
 import { describe, expect, it } from 'vitest';
 import {
   EMPTY_ALERT_FILTERS,
+  alertIncidentId,
   alertState,
   buildAlertBulkFilterQuery,
   buildAlertQuery,
   compactBucket,
+  isSelectableAlert,
   pageRange,
   trendBars,
 } from './alerts';
+
+describe('isSelectableAlert', () => {
+  it('selects an open alert only', () => {
+    // An acknowledged, resolved or maintenance-suppressed row must not be
+    // re-acknowledged: the server rewrites its notes and ack time.
+    expect(isSelectableAlert({ acknowledged: false })).toBe(true);
+    expect(isSelectableAlert({ acknowledged: true })).toBe(false);
+    expect(isSelectableAlert({ acknowledged: false, resolved_at: '2026-10-20T10:00:00Z' })).toBe(false);
+    expect(isSelectableAlert({ acknowledged: false, suppressed: true })).toBe(false);
+  });
+
+  it('keeps a snoozed row selectable — a snooze is not an acknowledgement', () => {
+    // The snooze silences the notification; it does not acknowledge the
+    // row, and the server's ID-list bulk acknowledge writes every selected
+    // row that is not acknowledged yet (internal/database/alerts.go,
+    // AcknowledgeAlertsBulk). So the row keeps its checkbox, and the
+    // snoozed rows show at all only when "Include snoozed" is on.
+    expect(
+      isSelectableAlert({ acknowledged: false, snoozed_until: '2026-10-20T18:00:00Z' }),
+    ).toBe(true);
+  });
+});
+
+describe('alertIncidentId', () => {
+  it('reads the incident an alert is grouped under', () => {
+    expect(alertIncidentId({ incident_id: 12 })).toBe(12);
+    expect(alertIncidentId({ incident_id: null })).toBeNull();
+    expect(alertIncidentId({})).toBeNull();
+    expect(alertIncidentId({ incident_id: 0 })).toBeNull();
+  });
+});
 
 describe('buildAlertBulkFilterQuery', () => {
   it('always sends the acknowledgement state', () => {
@@ -45,6 +78,19 @@ describe('buildAlertBulkFilterQuery', () => {
       buildAlertBulkFilterQuery({ ...EMPTY_ALERT_FILTERS, siteId: 'unassigned' }, false),
     );
     expect(unassigned.get('site_id')).toBe('unassigned');
+  });
+
+  it('scopes the action to the snoozed rows only when the operator asked for them', () => {
+    // The server's by-filter acknowledge skips the snoozed rows unless the
+    // request says include_snoozed (internal/database/alerts.go,
+    // AcknowledgeAlertsByFilter), so the flag has to travel with the
+    // request — otherwise the action would touch rows the list hides.
+    const without = new URLSearchParams(buildAlertBulkFilterQuery(EMPTY_ALERT_FILTERS, false));
+    expect(without.has('include_snoozed')).toBe(false);
+    const withSnoozed = new URLSearchParams(
+      buildAlertBulkFilterQuery({ ...EMPTY_ALERT_FILTERS, includeSnoozed: true }, false),
+    );
+    expect(withSnoozed.get('include_snoozed')).toBe('true');
   });
 
   it('sends exactly the filters the list sends (besides paging)', () => {

@@ -37,6 +37,20 @@ test('creates an event rule from the drawer', async ({ page }) => {
   await page
     .getByPlaceholder('Suppress FortiGate admin login failures')
     .fill('E2E suppress rule');
+
+  // A rule with no conditions matches every event: the save is refused.
+  await page.getByRole('button', { name: 'Create rule' }).click();
+  await expect(
+    page
+      .getByRole('alert')
+      .filter({ hasText: 'a rule with no conditions matches everything' })
+      .first(),
+  ).toBeVisible();
+  expect(created).toHaveLength(0);
+
+  await page.getByRole('tab', { name: /Conditions/ }).click();
+  await page.getByLabel('Condition 1 field').fill('action');
+  await page.getByLabel('Condition 1 value').fill('deny');
   await page.getByRole('button', { name: 'Create rule' }).click();
 
   await expect.poll(() => created.length).toBe(1);
@@ -45,5 +59,6 @@ test('creates an event rule from the drawer', async ({ page }) => {
     source: 'syslog',
     action: 'alert',
     enabled: true,
+    match_json: JSON.stringify({ op: 'contains', field: 'action', value: 'deny' }),
   });
 });

@@ -21,6 +21,35 @@ export function isRealRegistrationKey(key: string | undefined | null): boolean {
   return Boolean(key) && key !== SECRET_MASK;
 }
 
+/**
+ * A registration key issued in this session, and the collector it belongs to.
+ *
+ * The key is the ONLY copy of itself, so it has to be tied to the collector
+ * it was issued for: the deploy drawer is reused for every probe, and a key
+ * that renders under the wrong collector hands a colleague a key that does
+ * not work — for a collector they do not own.
+ */
+export interface IssuedRegistrationKey {
+  probeId: number;
+  key: string;
+}
+
+/**
+ * The issued key that belongs to the probe on screen, or null.
+ *
+ * A key belongs to ONE collector: it is shown only while the drawer is
+ * pointed at the collector it was issued for, and it is not shown at all
+ * when no collector is on screen.
+ */
+export function issuedKeyForProbe(
+  issued: IssuedRegistrationKey | null | undefined,
+  probeId: number | null | undefined,
+): string | null {
+  if (!issued || !issued.key) return null;
+  if (probeId === null || probeId === undefined) return null;
+  return issued.probeId === probeId ? issued.key : null;
+}
+
 export interface ProbeDeployInfo {
   name?: string;
   site_id?: number | null;

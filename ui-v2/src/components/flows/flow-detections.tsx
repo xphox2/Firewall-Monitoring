@@ -427,7 +427,10 @@ export function FlowDetections({ hours, detections }: FlowDetectionsProps) {
                 <div className="mt-0.5">
                   {selected.alert_id ? (
                     <Link
-                      to="/alerts"
+                      // The alert's own deep link: the Alerts page reads
+                      // `alert` out of the URL and opens that alert's
+                      // drawer (the same link a notification carries).
+                      to={`/alerts?alert=${selected.alert_id}`}
                       onClick={() => setSelected(null)}
                       className="font-mono text-accent-text underline"
                     >

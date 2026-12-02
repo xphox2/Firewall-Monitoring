@@ -479,7 +479,7 @@ type Alert struct {
 	// Transient (non-persisted) presentation fields, populated at read/notify
 	// time so alerts identify themselves clearly (device NAME + site) and link to
 	// a detail view. DeviceName/SiteName are resolved from DeviceID; DetailURL is
-	// <PUBLIC_BASE_URL>/admin/#alert/<id> (empty when no base URL is configured).
+	// <PUBLIC_BASE_URL>/admin/v2/alerts?alert=<id> (empty when no base URL is configured).
 	// EventKey is the consolidation key (e.g. "sflow_<src>") used by the
 	// PagerDuty/Opsgenie dedup so a multi-detector event opens ONE incident.
 	DeviceName string `json:"device_name,omitempty" gorm:"-"`

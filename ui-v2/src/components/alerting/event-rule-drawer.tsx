@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '@/lib/api';
+import { formatDateTime } from '@/lib/utils';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { useToast } from '@/components/ui/toast';
 import { FlaskConical, Plus, Trash2 } from 'lucide-react';
@@ -10,13 +11,22 @@ import {
   buildRulePayload,
   draftError,
   draftFromRule,
+  emptyMatchError,
   parseMatch,
   type Draft,
   type EventRuleRecord,
 } from '@/lib/event-rule';
+import {
+  RULE_PREVIEW_LIMIT,
+  RULE_PREVIEW_SAMPLE_LIMIT,
+  VENDOR_OPTIONS,
+  fieldHintsForSource,
+  previewUnavailableNote,
+} from '@/lib/event-rule-fields';
 import { Input, Select } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
 /** Re-exported so pages can type their lists from one place. */
 export type { EventRuleRecord } from '@/lib/event-rule';
@@ -35,6 +45,13 @@ interface Props {
   sites: Option[];
   policies: Option[];
   onSaved: () => void;
+  /**
+   * The profile a NEW rule is created in.
+   *
+   * A rule lives in exactly one profile (its layer), so "+ Add rule" on a
+   * profile's Rules tab must land there and not in the Default layer.
+   */
+  presetProfileId?: number | null;
 }
 
 type Tab = 'basics' | 'match' | 'dampen' | 'preview';
@@ -63,39 +80,11 @@ const OPS = [
   ['exists', 'field exists'],
 ] as const;
 
-const COMMON_FIELDS = [
-  'src_ip',
-  'dst_ip',
-  'src_port',
-  'dst_port',
-  'user',
-  'action',
-  'device',
-  'interface',
-  'tunnel_name',
-  'vendor',
-  'severity',
-  'event_type',
-  'app',
-  'policy',
-];
-
 const SEVERITIES = [
   ['', 'Default'],
   ['info', 'Info'],
   ['warning', 'Warning'],
   ['critical', 'Critical'],
-] as const;
-
-const VENDORS = [
-  ['', 'Any vendor'],
-  ['fortigate', 'FortiGate'],
-  ['paloalto', 'Palo Alto'],
-  ['cisco_asa', 'Cisco ASA'],
-  ['sonicwall', 'SonicWall'],
-  ['opnsense', 'OPNsense'],
-  ['pfsense', 'pfSense'],
-  ['generic', 'Generic'],
 ] as const;
 
 export function EventRuleDrawer({
@@ -107,6 +96,7 @@ export function EventRuleDrawer({
   sites,
   policies,
   onSaved,
+  presetProfileId,
 }: Props) {
   const { toast } = useToast();
   const [tab, setTab] = useState<Tab>('basics');
@@ -115,11 +105,14 @@ export function EventRuleDrawer({
   const [preview, setPreview] = useState<any>(null);
   const [previewing, setPreviewing] = useState(false);
   const [initialisedFor, setInitialisedFor] = useState<number | 'new' | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [confirmSuppress, setConfirmSuppress] = useState(false);
 
   const defaultProfileId = useMemo(() => {
+    if (presetProfileId) return String(presetProfileId);
     const def = profiles.find((p) => (p as any).is_default);
     return def ? String(def.id) : profiles[0] ? String(profiles[0].id) : '';
-  }, [profiles]);
+  }, [profiles, presetProfileId]);
 
   // Initialise once per open/rule change. Profiles load asynchronously, so the
   // guard (not the effect deps) is what prevents a late profile list from
@@ -135,6 +128,9 @@ export function EventRuleDrawer({
     setDraft(draftFromRule(rule, defaultProfileId));
     setTab('basics');
     setPreview(null);
+    // A refusal from the previous rule must not greet the next one.
+    setFormError(null);
+    setConfirmSuppress(false);
   }, [open, key, rule, initialisedFor, defaultProfileId]);
 
   const set = <K extends keyof Draft>(field: K, value: Draft[K]) =>
@@ -142,6 +138,11 @@ export function EventRuleDrawer({
 
   const matchJson = buildMatch(draft);
   const showDampen = ['state', 'metric', 'spike'].includes(draft.source);
+  const fieldHints = useMemo(() => fieldHintsForSource(draft.source), [draft.source]);
+  const previewNote = previewUnavailableNote(draft.source);
+  // Re-checked on every render once a save was refused, so the message goes
+  // away (or changes) as the operator fixes the draft.
+  const shownError = formError ? (draftError(draft) ?? emptyMatchError(draft)) : null;
 
   const runPreview = async () => {
     setPreviewing(true);
@@ -151,7 +152,9 @@ export function EventRuleDrawer({
         body: {
           match_json: matchJson,
           vendor_scope: draft.vendor || '',
-          limit: 200,
+          // The server clamps the limit to [1, 5000] and reads the last 24 h,
+          // so this is the same window V1 scanned.
+          limit: RULE_PREVIEW_LIMIT,
         },
       });
       setPreview(res);
@@ -166,15 +169,10 @@ export function EventRuleDrawer({
     }
   };
 
-  const save = async () => {
-    const problem = draftError(draft);
-    if (problem) {
-      toast({ title: problem, variant: 'error' });
-      return;
-    }
-    const body = buildRulePayload(draft);
+  const persist = async () => {
     setSaving(true);
     try {
+      const body = buildRulePayload(draft);
       if (rule) {
         await apiFetch(`/admin/api/event-rules/${rule.id}`, { method: 'PUT', body });
         toast({ title: 'Event rule updated', variant: 'success' });
@@ -182,6 +180,8 @@ export function EventRuleDrawer({
         await apiFetch('/admin/api/event-rules', { method: 'POST', body });
         toast({ title: 'Event rule created', variant: 'success' });
       }
+      setFormError(null);
+      setConfirmSuppress(false);
       onSaved();
       onOpenChange(false);
     } catch (err) {
@@ -193,6 +193,25 @@ export function EventRuleDrawer({
     } finally {
       setSaving(false);
     }
+  };
+
+  const save = async () => {
+    const problem = draftError(draft) ?? emptyMatchError(draft);
+    if (problem) {
+      // Inline, not only a toast: the operator has to see WHY the rule was
+      // refused while the drawer is still open.
+      setFormError(problem);
+      toast({ title: problem, variant: 'error' });
+      return;
+    }
+    setFormError(null);
+    // A suppress rule silences every matching alert — say so before it goes
+    // live, exactly as V1 did.
+    if (draft.action === 'suppress') {
+      setConfirmSuppress(true);
+      return;
+    }
+    await persist();
   };
 
   return (
@@ -216,11 +235,19 @@ export function EventRuleDrawer({
       onTabChange={(id) => setTab(id as Tab)}
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <span className="text-[11px] text-text-faint">
-            {draft.action === 'suppress'
-              ? 'Suppress rules silence every matching event.'
-              : 'Alert rules fire when the conditions match.'}
-          </span>
+          <div className="min-w-0">
+            {shownError ? (
+              <p role="alert" className="text-[11px] font-medium text-sig-crit-text">
+                {shownError}
+              </p>
+            ) : (
+              <span className="text-[11px] text-text-faint">
+                {draft.action === 'suppress'
+                  ? 'Suppress rules silence every matching event.'
+                  : 'Alert rules fire when the conditions match.'}
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <Button  variant="secondary"
               type="button"
@@ -274,6 +301,23 @@ export function EventRuleDrawer({
              
             />
           </label>
+
+          {rule && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-bg-panel/40 px-3 py-2 text-[11px] text-text-dim">
+              <span className="font-mono">
+                Hits: <span className="text-text">{rule.hit_count ?? 0}</span>
+              </span>
+              <span className="font-mono">
+                Last hit:{' '}
+                <span className="text-text">
+                  {rule.last_hit_at ? formatDateTime(rule.last_hit_at) : 'never'}
+                </span>
+              </span>
+              <span className="text-text-faint">
+                A hit is the rule matching an event — the only evidence a suppress rule works.
+              </span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="block">
@@ -340,7 +384,7 @@ export function EventRuleDrawer({
                   onChange={(e) => set('vendor', e.target.value)}
                  
                 >
-                  {VENDORS.map(([value, label]) => (
+                  {VENDOR_OPTIONS.map(([value, label]) => (
                     <option key={value} value={value}>
                       {label}
                     </option>
@@ -451,9 +495,10 @@ export function EventRuleDrawer({
               <span className="mb-1 block text-xs font-medium text-text-dim">Group by field</span>
               <Input mono
                 type="text"
+                list="event-rule-fields"
                 value={draft.groupBy}
                 onChange={(e) => set('groupBy', e.target.value)}
-                placeholder="src_ip (rate-limit per source)"
+                placeholder="srcip (rate-limit per source)"
                
               />
             </label>
@@ -562,11 +607,13 @@ export function EventRuleDrawer({
                           ),
                         }))
                       }
-                      placeholder="field (src_ip…)"
+                      aria-label={`Condition ${idx + 1} field`}
+                      placeholder="field (srcip…)"
                       className="rounded border border-border bg-bg-panel px-2 py-1.5 font-mono text-[11px] text-text"
                     />
                     <select
                       value={row.op}
+                      aria-label={`Condition ${idx + 1} operator`}
                       onChange={(e) =>
                         setDraft((d) => ({
                           ...d,
@@ -585,6 +632,7 @@ export function EventRuleDrawer({
                     </select>
                     <input
                       value={row.value}
+                      aria-label={`Condition ${idx + 1} value`}
                       disabled={row.op === 'exists'}
                       onChange={(e) =>
                         setDraft((d) => ({
@@ -619,7 +667,7 @@ export function EventRuleDrawer({
               </div>
 
               <datalist id="event-rule-fields">
-                {COMMON_FIELDS.map((f) => (
+                {fieldHints.map((f) => (
                   <option key={f} value={f} />
                 ))}
               </datalist>
@@ -784,21 +832,37 @@ export function EventRuleDrawer({
 
       {tab === 'preview' && (
         <div className="space-y-4">
-          <p className="text-xs text-text-dim">
-            Tests the match expression against up to 200 recent syslog messages using the device
-            vendor the live engine would use. Nothing is saved.
-          </p>
-          <button
-            type="button"
-            disabled={previewing}
-            onClick={runPreview}
-            className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
-          >
-            <FlaskConical className="h-3.5 w-3.5" />
-            {previewing ? 'Scanning…' : 'Run preview'}
-          </button>
+          {previewNote ? (
+            <div className="rounded-lg border border-border bg-bg-panel/40 p-3 text-xs leading-relaxed text-text-dim">
+              {previewNote}
+            </div>
+          ) : (
+            <>
+              <p className="text-xs text-text-dim">
+                Tests the match expression against up to {RULE_PREVIEW_LIMIT} recent syslog
+                messages (the last 24 h) using the device vendor the live engine would use. Nothing
+                is saved.
+              </p>
+              {!matchJson.trim() && (
+                <p className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-xs text-sig-warn-text">
+                  Add at least one condition first — a rule with no conditions matches every
+                  message.
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={previewing || !matchJson.trim()}
+                onClick={runPreview}
+                className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
+              >
+                <FlaskConical className="h-3.5 w-3.5" />
+                {previewing ? 'Scanning…' : 'Run preview'}
+              </button>
+            </>
+          )}
 
-          {preview && (
+          {/* A result scanned for a syslog rule says nothing about a live-only source. */}
+          {preview && !previewNote && (
             <div className="space-y-3">
               <div className="grid grid-cols-3 gap-2">
                 <div className="rounded-lg border border-border bg-bg-panel p-3">
@@ -820,7 +884,7 @@ export function EventRuleDrawer({
                 <div>
                   <div className="mb-1 text-xs font-semibold text-text">Sample matches</div>
                   <ul className="space-y-1">
-                    {preview.samples.slice(0, 8).map((s: string, i: number) => (
+                    {preview.samples.slice(0, RULE_PREVIEW_SAMPLE_LIMIT).map((s: string, i: number) => (
                       <li
                         key={i}
                         className="truncate rounded border border-border bg-bg-panel px-2 py-1 font-mono text-[10px] text-text-dim"
@@ -832,10 +896,24 @@ export function EventRuleDrawer({
                   </ul>
                 </div>
               )}
+              {typeof preview.note === 'string' && preview.note && (
+                <p className="text-[11px] text-text-faint">{preview.note}</p>
+              )}
             </div>
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmSuppress}
+        onOpenChange={(open) => !open && setConfirmSuppress(false)}
+        title={rule ? 'Save this suppress rule?' : 'Create this suppress rule?'}
+        description="A suppress rule silences every matching alert in its scope. Run the preview first to confirm the scope."
+        confirmLabel={rule ? 'Save suppress rule' : 'Create suppress rule'}
+        destructive
+        pending={saving}
+        onConfirm={() => void persist()}
+      />
     </SlideOverDrawer>
   );
 }

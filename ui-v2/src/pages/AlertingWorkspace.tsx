@@ -15,7 +15,26 @@ import {
   FlaskConical,
 } from 'lucide-react';
 import { apiFetch, ApiError, type MeResponse } from '@/lib/api';
-import { buildAlertPolicyBody, type AlertPolicy } from '@/lib/alert-policy';
+import {
+  REDACTED_MASK,
+  buildAlertPolicyBody,
+  draftFromPolicy,
+  type AlertPolicy,
+  type AlertPolicyDraft,
+} from '@/lib/alert-policy';
+import {
+  alertRulesChanged,
+  buildAlertRulesPayload,
+  mergeDraftRows,
+  typesFromStoredRules,
+  type AlertRuleRow,
+} from '@/lib/alert-policy-rules';
+import {
+  buildEscalationSteps,
+  escalationStepsError,
+  parseEscalationSteps,
+  type EscalationStepDraft,
+} from '@/lib/alert-policy-escalation';
 import {
   describeEffectiveState,
   enabledChannels,
@@ -23,7 +42,7 @@ import {
   provenanceLabel,
   type EffectiveAlertConfig,
 } from '@/lib/effective-policy';
-import { cn } from '@/lib/utils';
+import { cn, formatDateTime } from '@/lib/utils';
 import { StickySaveBar } from '@/components/ui/sticky-save-bar';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -36,7 +55,10 @@ import {
 } from '@/components/alerting/event-rule-drawer';
 import { ProfileMatrixDrawer } from '@/components/alerting/profile-matrix-drawer';
 import { ProfileAssignmentsDrawer } from '@/components/alerting/profile-assignments-drawer';
+import { ProfileRulesDrawer } from '@/components/alerting/profile-rules-drawer';
 import { EffectiveCoverageDrawer } from '@/components/alerting/effective-coverage-drawer';
+import { PolicyRulesEditor } from '@/components/alerting/policy-rules-editor';
+import { EscalationStepsEditor } from '@/components/alerting/escalation-steps-editor';
 import {
   RuleTestResultPanel,
   type RuleTestResult,
@@ -472,10 +494,15 @@ export function AlertingWorkspace() {
     enabled: activeTab === 'event-rules' || activeTab === 'effective',
   });
 
-  const { data: alertTypes = [] } = useQuery({
+  const {
+    data: alertTypes = [],
+    isLoading: alertTypesLoading,
+    isError: alertTypesError,
+  } = useQuery({
     queryKey: ['alert-types'],
     queryFn: () => apiFetch<AlertTypeInfo[]>('/admin/api/alert-types'),
-    enabled: activeTab === 'event-rules',
+    // The notification-profile rules table is built from the registry too.
+    enabled: activeTab === 'event-rules' || activeTab === 'notification-profiles',
   });
 
   const { data: eventRules = [], refetch: refetchEventRules } = useQuery({
@@ -516,6 +543,11 @@ export function AlertingWorkspace() {
   const [assignmentsProfile, setAssignmentsProfile] = useState<{ id: number; name: string } | null>(
     null,
   );
+  const [rulesProfile, setRulesProfile] = useState<{ id: number; name: string } | null>(null);
+  // The profile a new event rule is created in (the profile's Rules tab).
+  const [rulePresetProfileId, setRulePresetProfileId] = useState<number | null>(null);
+  // The profile filter of the all-rules table.
+  const [ruleProfileFilter, setRuleProfileFilter] = useState<string>('all');
   const [profileToDelete, setProfileToDelete] = useState<EventRuleProfile | null>(null);
   const [cloneSource, setCloneSource] = useState<EventRuleProfile | null>(null);
   const [cloneName, setCloneName] = useState('');
@@ -729,81 +761,276 @@ export function AlertingWorkspace() {
   // SUB-TAB 3: Notification Profile Slide-Over Drawer (Replaces 2,746px Modal!)
   // =========================================================================
   const [editingPolicy, setEditingPolicy] = useState<AlertPolicy | null>(null);
-  const [policyDrawerTab, setPolicyDrawerTab] = useState<'general' | 'channels' | 'matrix'>('general');
-  const [policyName, setPolicyName] = useState('');
-  const [policyDesc, setPolicyDesc] = useState('');
-  const [policyCooldown, setPolicyCooldown] = useState('15');
-  const [policyEmail, setPolicyEmail] = useState(false);
-  const [policySlack, setPolicySlack] = useState(false);
-  const [policyDiscord, setPolicyDiscord] = useState(false);
-  const [policyTeams, setPolicyTeams] = useState(false);
-  const [policyWebhook, setPolicyWebhook] = useState(false);
-  const [policyPagerduty, setPolicyPagerduty] = useState(false);
-  const [policyRecipients, setPolicyRecipients] = useState('');
+  const [policyDrawerTab, setPolicyDrawerTab] = useState<
+    'general' | 'channels' | 'escalation' | 'rules'
+  >('general');
+  const [policyDraft, setPolicyDraft] = useState<AlertPolicyDraft>(() => draftFromPolicy(null));
+  const [policySteps, setPolicySteps] = useState<EscalationStepDraft[]>([]);
+  const [policyRules, setPolicyRules] = useState<AlertRuleRow[]>([]);
+  const [policyToDelete, setPolicyToDelete] = useState<AlertPolicy | null>(null);
+  const [deletingPolicy, setDeletingPolicy] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
+
+  const setDraft = <K extends keyof AlertPolicyDraft>(
+    field: K,
+    value: AlertPolicyDraft[K],
+  ) => setPolicyDraft((d) => ({ ...d, [field]: value }));
 
   const openPolicyDrawer = (pol?: AlertPolicy) => {
     if (pol) {
       setEditingPolicy(pol);
-      setPolicyName(pol.name || '');
-      setPolicyDesc(pol.description || '');
-      setPolicyCooldown(String(pol.cooldown_minutes ?? 15));
-      setPolicyEmail(!!pol.notify_email);
-      setPolicySlack(!!pol.notify_slack);
-      setPolicyDiscord(!!pol.notify_discord);
-      setPolicyTeams(!!pol.notify_teams);
-      setPolicyWebhook(!!pol.notify_webhook);
-      setPolicyPagerduty(!!pol.notify_pagerduty);
-      setPolicyRecipients(pol.email_recipients || '');
+      setPolicyDraft(draftFromPolicy(pol));
+      setPolicySteps(parseEscalationSteps(pol.escalation_steps));
+      setPolicyRules([]);
     } else {
       setEditingPolicy({ id: 0, name: '' });
-      setPolicyName('');
-      setPolicyDesc('');
-      setPolicyCooldown('15');
-      setPolicyEmail(true);
-      setPolicySlack(false);
-      setPolicyDiscord(false);
-      setPolicyTeams(false);
-      setPolicyWebhook(false);
-      setPolicyPagerduty(false);
-      setPolicyRecipients('');
+      setPolicyDraft({ ...draftFromPolicy(null), email: true });
+      setPolicySteps([]);
+      setPolicyRules([]);
     }
     setPolicyDrawerTab('general');
   };
 
+  // The types the rules table shows. The registry is admin-only on the
+  // server while the policy routes are operator-level, so an operator's
+  // request is refused: the table then falls back to the types that already
+  // have a stored rule, which the policy itself names.
+  const registryRefused = alertTypes.length === 0 && alertTypesError;
+  const policyRuleTypes = useMemo(
+    () =>
+      alertTypes.length > 0
+        ? alertTypes
+        : registryRefused
+          ? typesFromStoredRules(editingPolicy?.rules)
+          : [],
+    [alertTypes, registryRefused, editingPolicy],
+  );
+
+  // The type list can arrive after the drawer opened. Rows the operator has
+  // already edited are kept; the others are read from the stored rules.
+  useEffect(() => {
+    if (!editingPolicy) return;
+    setPolicyRules((rows) => mergeDraftRows(policyRuleTypes, editingPolicy.rules ?? [], rows));
+  }, [policyRuleTypes, editingPolicy]);
+
+  // A webhook URL typed into the drawer is a credential: drop it with the
+  // rest of the draft when the drawer closes.
+  useEffect(() => {
+    if (editingPolicy) return;
+    setPolicyDraft(draftFromPolicy(null));
+    setPolicySteps([]);
+    setPolicyRules([]);
+  }, [editingPolicy]);
+
   const handleSavePolicy = async () => {
     if (!editingPolicy) return;
-    if (!policyName.trim()) {
+    if (!policyDraft.name.trim()) {
       toast.error('Profile name is required');
       return;
     }
-    setSavingPolicy(true);
-    try {
-      const body = buildAlertPolicyBody(editingPolicy, {
-        name: policyName,
-        description: policyDesc,
-        cooldown: policyCooldown,
-        email: policyEmail,
-        slack: policySlack,
-        discord: policyDiscord,
-        teams: policyTeams,
-        webhook: policyWebhook,
-        pagerduty: policyPagerduty,
-        recipients: policyRecipients,
-      });
-      if (editingPolicy.id === 0) {
-        await apiFetch('/admin/api/alert-policies', { method: 'POST', body });
-        toast.success('Notification profile created');
-      } else {
-        await apiFetch(`/admin/api/alert-policies/${editingPolicy.id}`, { method: 'PUT', body });
-        toast.success('Notification profile updated');
+    // A per-policy URL is either blank (use the global one), the untouched
+    // mask (keep the stored one) or a real URL. Anything else - above all a
+    // half-edited mask - would be stored as the live webhook address.
+    for (const [label, value] of [
+      ['Slack', policyDraft.slackUrl],
+      ['Discord', policyDraft.discordUrl],
+      ['Generic webhook', policyDraft.webhookUrl],
+    ] as const) {
+      const url = (value ?? '').trim();
+      const keepsStored = url === REDACTED_MASK && editingPolicy.id !== 0;
+      if (url !== '' && !keepsStored && !/^https?:\/\/\S+$/i.test(url)) {
+        toast.error(`${label} URL must start with http:// or https://`);
+        setPolicyDrawerTab('channels');
+        return;
       }
-      setEditingPolicy(null);
+    }
+    const stepsProblem = escalationStepsError(policySteps);
+    if (stepsProblem) {
+      toast.error(stepsProblem);
+      setPolicyDrawerTab('escalation');
+      return;
+    }
+    setSavingPolicy(true);
+    const wasNew = editingPolicy.id === 0;
+    // How far the save got, so a failure is reported as what it is: the
+    // steps are separate requests and the earlier ones are not undone.
+    let profileSaved = false;
+    let demoteFailed = false;
+    try {
+      const body = buildAlertPolicyBody(editingPolicy.id ? editingPolicy : null, {
+        ...policyDraft,
+        slackUrl: (policyDraft.slackUrl ?? '').trim(),
+        discordUrl: (policyDraft.discordUrl ?? '').trim(),
+        webhookUrl: (policyDraft.webhookUrl ?? '').trim(),
+        escalationSteps: buildEscalationSteps(policySteps),
+      });
+      let policyId = editingPolicy.id;
+
+      /*
+       * The default flag is decided on FRESH data.
+       *
+       * The list on screen can be stale: another tab may have made a
+       * different profile the default while this drawer was open. The
+       * profile list is therefore fetched again before the save decides,
+       * and a profile whose flag the operator did NOT touch keeps the
+       * value the server has. A stale tab must not un-default a profile
+       * (that would drop every device without an override back to the
+       * global channels) and must not steal the default back either.
+       */
+      const freshPolicies =
+        (await apiFetch<AlertPolicy[] | null>('/admin/api/alert-policies')) ?? [];
+      const freshPolicy = policyId
+        ? freshPolicies.find((p) => p.id === policyId)
+        : undefined;
+      const flagChanged = policyDraft.isDefault !== editingPolicy.is_default;
+      const wantsDefault = flagChanged
+        ? policyDraft.isDefault
+        : (freshPolicy?.is_default ?? editingPolicy.is_default ?? false);
+
+      /*
+       * One default profile.
+       *
+       * The server does not enforce it, so the console demotes the others
+       * when a profile is made the default. The order is what makes the
+       * failure mode harmless:
+       *
+       *   1. the target is promoted (its own save carries the flag),
+       *   2. the other defaults are demoted right away,
+       *   3. the rules are saved.
+       *
+       * The rules are the LAST step on purpose. They live behind a
+       * separate endpoint, so they can fail after the profile was already
+       * promoted — and if the demotion came after them, a failed rules
+       * save would leave the target AND the old default both marked
+       * default. Demoting before the rules keeps exactly one default
+       * whatever the rules do.
+       */
+      const demoteOthers = async (keepId: number) => {
+        for (const other of freshPolicies) {
+          if (other.id === keepId || !other.is_default) continue;
+          await apiFetch(`/admin/api/alert-policies/${other.id}`, {
+            method: 'PUT',
+            body: {
+              ...buildAlertPolicyBody(other, draftFromPolicy(other)),
+              is_default: false,
+            },
+          });
+        }
+      };
+
+      if (policyId === 0) {
+        // CreateAlertPolicy zeroes is_default (the server owns that flag on
+        // create), so a new profile is created plain and then updated.
+        const created = await apiFetch<AlertPolicy>('/admin/api/alert-policies', {
+          method: 'POST',
+          body: { ...body, is_default: false },
+        });
+        policyId = created.id;
+        // From here on the profile exists: if a later step fails, a second
+        // Save must update it, not try to create it again.
+        setEditingPolicy({ ...created, rules: [] });
+        if (wantsDefault) {
+          try {
+            await apiFetch(`/admin/api/alert-policies/${policyId}`, {
+              method: 'PUT',
+              body: { ...body, is_default: true },
+            });
+          } catch (err) {
+            /*
+             * The profile EXISTS; only the promotion failed.
+             *
+             * "Failed to save profile" would hide the profile the operator
+             * now owns, and the drawer would look like nothing happened.
+             * The drawer stays on the profile that was created, so the
+             * promotion can simply be saved again.
+             */
+            toast.error(
+              'Profile created, but it could not be made the default',
+              `${err instanceof ApiError ? err.message : 'Error'} — save again to retry.`,
+            );
+            refetchPolicies();
+            return;
+          }
+        }
+      } else {
+        // `body` already carries is_default from the draft; the freshly
+        // fetched value replaces it when the operator did not touch it.
+        await apiFetch(`/admin/api/alert-policies/${policyId}`, {
+          method: 'PUT',
+          body: { ...body, is_default: wantsDefault },
+        });
+      }
+
+      profileSaved = true;
+
+      // The demotion comes BEFORE the rules: a failed rules save must not
+      // leave two profiles marked as the default.
+      if (wantsDefault) {
+        try {
+          await demoteOthers(policyId);
+        } catch {
+          demoteFailed = true;
+        }
+      }
+
+      // The rules are a separate association behind a delete-all-then-insert
+      // endpoint, so they are sent only when the table really changed them.
+      const storedRules = editingPolicy.rules ?? [];
+      const rulesPayload = buildAlertRulesPayload(policyRules, storedRules);
+      if (alertRulesChanged(rulesPayload, storedRules)) {
+        await apiFetch(`/admin/api/alert-policies/${policyId}/rules`, {
+          method: 'PUT',
+          body: rulesPayload,
+        });
+      }
+
+      if (demoteFailed) {
+        toast.error(
+          'Profile saved as the default, but another profile is still marked default',
+          'Save this profile again to clear the flag on the other one.',
+        );
+        // The drawer stays OPEN: the message tells the operator to save
+        // this profile again, and that needs the drawer.
+      } else {
+        toast.success(
+          wasNew ? 'Notification profile created' : 'Notification profile updated',
+        );
+        setEditingPolicy(null);
+      }
       refetchPolicies();
     } catch (err) {
-      toast.error('Failed to save profile', err instanceof ApiError ? err.message : 'Error');
+      const detail = err instanceof ApiError ? err.message : 'Error';
+      if (profileSaved) {
+        // Only the rules request can fail after this point. The drawer
+        // stays open, and a second Save repeats the demotion as well.
+        toast.error(
+          demoteFailed
+            ? 'Profile saved, but its rules were not — and another profile is still marked default'
+            : 'Profile saved, but its rules were not',
+          `${detail} — save again to retry.`,
+        );
+      } else {
+        toast.error('Failed to save profile', detail);
+      }
+      // An earlier step of the save may have gone through.
+      refetchPolicies();
     } finally {
       setSavingPolicy(false);
+    }
+  };
+
+  const deletePolicy = async (policy: AlertPolicy) => {
+    if (deletingPolicy) return;
+    setDeletingPolicy(true);
+    try {
+      await apiFetch(`/admin/api/alert-policies/${policy.id}`, { method: 'DELETE' });
+      toast.success(`Deleted "${policy.name}"`);
+      setPolicyToDelete(null);
+      refetchPolicies();
+    } catch (err) {
+      toast.error('Delete failed', err instanceof ApiError ? err.message : 'Error');
+    } finally {
+      setDeletingPolicy(false);
     }
   };
 
@@ -849,6 +1076,27 @@ export function AlertingWorkspace() {
   }`;
 
   const isAdmin = me?.role === 'admin';
+  // The alert-policy routes are NOT in the server's adminOnlyRoutes, so
+  // RequireRole lets an OPERATOR create and edit a notification profile
+  // (V1's policy page was operator-level too). Only the event-rule routes
+  // are admin-only.
+  const canEditPolicies = me?.role === 'admin' || me?.role === 'operator';
+
+  // The Default profile's real id. The server folds the 0-sentinel into it, so
+  // an unstamped rule belongs to the Default layer.
+  const defaultEventProfileId = eventProfiles.find((p) => p.is_default)?.id ?? 0;
+
+  // The profile filter of the all-rules table.
+  const filteredEventRules = useMemo(() => {
+    if (ruleProfileFilter === 'all') return eventRules;
+    const target = Number(ruleProfileFilter);
+    if (target === defaultEventProfileId) {
+      return eventRules.filter(
+        (rule) => !rule.profile_id || rule.profile_id === defaultEventProfileId,
+      );
+    }
+    return eventRules.filter((rule) => rule.profile_id === target);
+  }, [eventRules, ruleProfileFilter, defaultEventProfileId]);
 
   /*
    * The event rules.
@@ -891,6 +1139,32 @@ export function AlertingWorkspace() {
         header: 'Vendor',
         cell: ({ row }) => (
           <span className="font-mono text-text-faint">{row.original.vendor_scope || 'any'}</span>
+        ),
+      },
+      {
+        id: 'profile',
+        header: 'Profile',
+        cell: ({ row }) => {
+          const profile = eventProfiles.find(
+            (p) => p.id === (row.original.profile_id || defaultEventProfileId),
+          );
+          return (
+            <span className="font-mono text-[11px] text-text-dim">
+              {profile?.name ?? 'Default'}
+            </span>
+          );
+        },
+      },
+      {
+        accessorKey: 'hit_count',
+        header: 'Hits',
+        cell: ({ row }) => (
+          <span
+            className="font-mono text-[11px] text-text-dim"
+            title={row.original.last_hit_at ? `Last hit ${formatDateTime(row.original.last_hit_at)}` : 'Never hit'}
+          >
+            {row.original.hit_count ?? 0}
+          </span>
         ),
       },
       {
@@ -941,7 +1215,7 @@ export function AlertingWorkspace() {
         ),
       },
     ],
-    [isAdmin],
+    [isAdmin, eventProfiles, defaultEventProfileId],
   );
 
 
@@ -1387,6 +1661,14 @@ export function AlertingWorkspace() {
                       <button
                         type="button"
                         disabled={!isAdmin}
+                        onClick={() => setRulesProfile({ id: prof.id, name: prof.name })}
+                        className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-accent hover:border-accent disabled:opacity-40"
+                      >
+                        Rules
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!isAdmin}
                         onClick={() => setAssignmentsProfile({ id: prof.id, name: prof.name })}
                         className="rounded border border-border bg-bg-panel px-2 py-1 text-[10px] font-semibold uppercase text-text-dim hover:text-text disabled:opacity-40"
                       >
@@ -1447,6 +1729,19 @@ export function AlertingWorkspace() {
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                <Select
+                  className="h-7 w-auto min-w-32 max-w-56 py-0 px-2 text-[11px]"
+                  value={ruleProfileFilter}
+                  onChange={(e) => setRuleProfileFilter(e.target.value)}
+                  aria-label="Filter rules by profile"
+                >
+                  <option value="all">All profiles</option>
+                  {eventProfiles.map((prof) => (
+                    <option key={prof.id} value={String(prof.id)}>
+                      {prof.name}
+                    </option>
+                  ))}
+                </Select>
                 <button
                   type="button"
                   onClick={() => setTesterOpen(true)}
@@ -1460,6 +1755,7 @@ export function AlertingWorkspace() {
                     type="button"
                     onClick={() => {
                       setEditingRule(null);
+                      setRulePresetProfileId(null);
                       setRuleDrawerOpen(true);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90"
@@ -1475,9 +1771,13 @@ export function AlertingWorkspace() {
               <div className="p-6 text-center text-xs text-text-faint">
                 No custom event rules configured.
               </div>
+            ) : filteredEventRules.length === 0 ? (
+              <div className="p-6 text-center text-xs text-text-faint">
+                No rules in this profile.
+              </div>
             ) : (
               <ResponsiveDataView
-                data={eventRules}
+                data={filteredEventRules}
                 columns={eventRuleColumns}
                 getRowId={(row) => String(row.id)}
                 renderMobileCard={(r) => (
@@ -1496,7 +1796,11 @@ export function AlertingWorkspace() {
                       </span>
                     </div>
                     <div className="font-mono text-[11px] text-text-faint">
-                      #{r.priority} · {r.vendor_scope || 'any'}
+                      #{r.priority} · {r.vendor_scope || 'any'} ·{' '}
+                      {eventProfiles.find(
+                        (p) => p.id === (r.profile_id || defaultEventProfileId),
+                      )?.name ?? 'Default'}{' '}
+                      · {r.hit_count ?? 0} hits
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -1607,7 +1911,7 @@ export function AlertingWorkspace() {
                 Define delivery channels, cooldowns, and alert-type routing without scrolling a 2,700px modal.
               </p>
             </div>
-            {isAdmin && (
+            {canEditPolicies && (
               <button
                 type="button"
                 onClick={() => openPolicyDrawer()}
@@ -1620,6 +1924,12 @@ export function AlertingWorkspace() {
             )}
           </div>
 
+          {policies.length === 0 && (
+            <div className="rounded-lg border border-border bg-bg-card p-6 text-center text-xs text-text-faint">
+              No notification profiles configured.
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {policies.map((pol) => {
               const activeChannels = [
@@ -1631,6 +1941,9 @@ export function AlertingWorkspace() {
                 pol.notify_pagerduty && 'PagerDuty',
                 pol.notify_opsgenie && 'Opsgenie',
               ].filter(Boolean);
+              const escalation = pol.escalation_enabled
+                ? `${pol.escalation_minutes ?? 30}m (${pol.escalation_repeat ?? 3}x)`
+                : 'Disabled';
 
               return (
                 <div
@@ -1667,47 +1980,54 @@ export function AlertingWorkspace() {
                   </div>
 
                   <div className="flex items-center justify-between border-t border-border pt-3">
-                    <span className="font-mono text-[11px] text-text-faint">
-                      Cooldown: {pol.cooldown_minutes ?? 15}m
-                    </span>
+                    <div className="font-mono text-[11px] text-text-faint">
+                      <div>Cooldown: {pol.cooldown_minutes ?? 15}m</div>
+                      <div>Rules: {pol.rules?.length ?? 0}</div>
+                      <div>Escalate: {escalation}</div>
+                    </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={!canEditPolicies}
                         onClick={() => openPolicyDrawer(pol)}
                         data-testid={`edit-policy-${pol.id}`}
-                        className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1 text-xs font-medium text-text hover:border-accent"
+                        title={canEditPolicies ? undefined : 'Operator role required'}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1 text-xs font-medium text-text hover:border-accent disabled:opacity-40"
                       >
                         <Edit3 className="h-3 w-3 text-accent" />
                         Edit in Drawer
                       </button>
                       <button
                         type="button"
+                        disabled={!canEditPolicies}
                         onClick={async () => {
-                          await apiFetch(`/admin/api/alert-policies/${pol.id}/clone`, {
-                            method: 'POST',
-                          });
-                          toast.success(`Cloned "${pol.name}"`);
-                          refetchPolicies();
+                          try {
+                            await apiFetch(`/admin/api/alert-policies/${pol.id}/clone`, {
+                              method: 'POST',
+                            });
+                            toast.success(`Cloned "${pol.name}"`);
+                            refetchPolicies();
+                          } catch (err) {
+                            toast.error(
+                              'Clone failed',
+                              err instanceof ApiError ? err.message : 'Error',
+                            );
+                          }
                         }}
                         title="Clone profile"
                         aria-label={`Clone ${pol.name}`}
-                        className="rounded border border-border bg-bg-panel p-1 text-text-faint hover:text-text"
+                        className="rounded border border-border bg-bg-panel p-1 text-text-faint hover:text-text disabled:opacity-40"
                       >
                         <Copy className="h-3.5 w-3.5" />
                       </button>
                       {!pol.is_default && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            await apiFetch(`/admin/api/alert-policies/${pol.id}`, {
-                              method: 'DELETE',
-                            });
-                            toast.success(`Deleted "${pol.name}"`);
-                            refetchPolicies();
-                          }}
+                          disabled={!canEditPolicies}
+                          onClick={() => setPolicyToDelete(pol)}
                           title="Delete profile"
                           aria-label={`Delete ${pol.name}`}
-                          className="rounded border border-border bg-bg-panel p-1 text-text-faint hover:text-sig-crit-text"
+                          className="rounded border border-border bg-bg-panel p-1 text-text-faint hover:text-sig-crit-text disabled:opacity-40"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1729,11 +2049,12 @@ export function AlertingWorkspace() {
             subtitle="Configure delivery channels, cooldown window, and alert routing with a permanently pinned save bar."
             size="xl"
             tabs={[
-              { id: 'general', label: '1. General & Cooldown' },
+              { id: 'general', label: '1. General' },
               { id: 'channels', label: '2. Delivery Channels' },
+              { id: 'escalation', label: '3. Escalation' },
               {
-                id: 'matrix',
-                label: '3. Alert Routing Rules',
+                id: 'rules',
+                label: '4. Alert-Type Rules',
                 badge: editingPolicy?.rules?.length || 0,
               },
             ]}
@@ -1773,8 +2094,8 @@ export function AlertingWorkspace() {
                   <Input
                     id="pol-name"
                     type="text"
-                    value={policyName}
-                    onChange={(e) => setPolicyName(e.target.value)}
+                    value={policyDraft.name}
+                    onChange={(e) => setDraft('name', e.target.value)}
                     placeholder="e.g. 24x7 NOC Critical Pager"
                    
                   />
@@ -1789,28 +2110,56 @@ export function AlertingWorkspace() {
                   <Input
                     id="pol-desc"
                     type="text"
-                    value={policyDesc}
-                    onChange={(e) => setPolicyDesc(e.target.value)}
+                    value={policyDraft.description}
+                    onChange={(e) => setDraft('description', e.target.value)}
                     placeholder="Optional notes on which sites/devices use this profile"
                    
                   />
                 </div>
-                <div>
-                  <label
-                    htmlFor="pol-cooldown"
-                    className="block text-xs font-medium text-text-dim mb-1"
-                  >
-                    Repeat Notification Cooldown (Minutes)
-                  </label>
-                  <input
-                    id="pol-cooldown"
-                    type="number"
-                    min={0}
-                    max={1440}
-                    value={policyCooldown}
-                    onChange={(e) => setPolicyCooldown(e.target.value)}
-                    className="w-40 rounded-md border border-border bg-bg-panel px-3 py-2 font-mono text-xs text-text focus:border-accent focus:outline-hidden"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="pol-default"
+                      className="block text-xs font-medium text-text-dim mb-1"
+                    >
+                      Default Policy
+                    </label>
+                    <Select
+                      id="pol-default"
+                      value={policyDraft.isDefault ? 'true' : 'false'}
+                      onChange={(e) => setDraft('isDefault', e.target.value === 'true')}
+                      aria-label="Default policy"
+                      disabled={!!editingPolicy?.is_default}
+                    >
+                      <option value="false">No</option>
+                      <option value="true">Yes</option>
+                    </Select>
+                    <p className="mt-1 text-[11px] text-text-faint">
+                      {editingPolicy?.is_default
+                        ? 'This is the default profile. To change the default, open another profile and make it the default — there must always be one.'
+                        : 'Only one profile can be the default — saving this one as the default clears the flag on the others. The default is used when no device or site override exists.'}
+                    </p>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="pol-cooldown"
+                      className="block text-xs font-medium text-text-dim mb-1"
+                    >
+                      Repeat Notification Cooldown (Minutes)
+                    </label>
+                    <input
+                      id="pol-cooldown"
+                      type="number"
+                      min={0}
+                      max={1440}
+                      value={policyDraft.cooldown}
+                      onChange={(e) => setDraft('cooldown', e.target.value)}
+                      className="w-40 rounded-md border border-border bg-bg-panel px-3 py-2 font-mono text-xs text-text focus:border-accent focus:outline-hidden"
+                    />
+                    <p className="mt-1 text-[11px] text-text-faint">
+                      How long the same alert stays quiet before it notifies again.
+                    </p>
+                  </div>
                 </div>
               </div>
             )}
@@ -1818,12 +2167,48 @@ export function AlertingWorkspace() {
             {policyDrawerTab === 'channels' && (
               <div className="space-y-3">
                 {[
-                  { id: 'email', label: 'SMTP Email Notifications', state: policyEmail, set: setPolicyEmail },
-                  { id: 'slack', label: 'Slack Incoming Webhook', state: policySlack, set: setPolicySlack },
-                  { id: 'discord', label: 'Discord Webhook', state: policyDiscord, set: setPolicyDiscord },
-                  { id: 'teams', label: 'Microsoft Teams Webhook', state: policyTeams, set: setPolicyTeams },
-                  { id: 'webhook', label: 'Generic JSON Webhook (HMAC-SHA256)', state: policyWebhook, set: setPolicyWebhook },
-                  { id: 'pagerduty', label: 'PagerDuty Events API v2', state: policyPagerduty, set: setPolicyPagerduty },
+                  {
+                    id: 'email',
+                    label: 'SMTP Email Notifications',
+                    state: policyDraft.email,
+                    set: (v: boolean) => setDraft('email', v),
+                  },
+                  {
+                    id: 'slack',
+                    label: 'Slack Incoming Webhook',
+                    state: policyDraft.slack,
+                    set: (v: boolean) => setDraft('slack', v),
+                  },
+                  {
+                    id: 'discord',
+                    label: 'Discord Webhook',
+                    state: policyDraft.discord,
+                    set: (v: boolean) => setDraft('discord', v),
+                  },
+                  {
+                    id: 'teams',
+                    label: 'Microsoft Teams Webhook',
+                    state: policyDraft.teams,
+                    set: (v: boolean) => setDraft('teams', v),
+                  },
+                  {
+                    id: 'webhook',
+                    label: 'Generic JSON Webhook (HMAC-SHA256)',
+                    state: policyDraft.webhook,
+                    set: (v: boolean) => setDraft('webhook', v),
+                  },
+                  {
+                    id: 'pagerduty',
+                    label: 'PagerDuty Events API v2',
+                    state: policyDraft.pagerduty,
+                    set: (v: boolean) => setDraft('pagerduty', v),
+                  },
+                  {
+                    id: 'opsgenie',
+                    label: 'Opsgenie Events API',
+                    state: policyDraft.opsgenie ?? false,
+                    set: (v: boolean) => setDraft('opsgenie', v),
+                  },
                 ].map((ch) => (
                   <label
                     key={ch.id}
@@ -1839,7 +2224,7 @@ export function AlertingWorkspace() {
                   </label>
                 ))}
 
-                {policyEmail && (
+                {policyDraft.email && (
                   <div className="pt-2">
                     <label
                       htmlFor="pol-recipients"
@@ -1850,49 +2235,160 @@ export function AlertingWorkspace() {
                     <Input mono
                       id="pol-recipients"
                       type="text"
-                      value={policyRecipients}
-                      onChange={(e) => setPolicyRecipients(e.target.value)}
+                      value={policyDraft.recipients}
+                      onChange={(e) => setDraft('recipients', e.target.value)}
                       placeholder="noc@example.com, oncall@example.com"
                      
                     />
                   </div>
                 )}
+
+                <div className="space-y-3 pt-2">
+                  <p className="text-[11px] text-text-faint">
+                    Per-policy webhook URL overrides. A stored URL comes back masked as
+                    &ldquo;********&rdquo; — leave it unchanged to keep the stored URL, or clear
+                    the field to remove the override. The global URL is used when a field is
+                    blank.
+                  </p>
+                  {(
+                    [
+                      {
+                        id: 'pol-slack-url',
+                        label: 'Slack Webhook URL (override)',
+                        value: policyDraft.slackUrl ?? '',
+                        set: (v: string) => setDraft('slackUrl', v),
+                      },
+                      {
+                        id: 'pol-discord-url',
+                        label: 'Discord Webhook URL (override)',
+                        value: policyDraft.discordUrl ?? '',
+                        set: (v: string) => setDraft('discordUrl', v),
+                      },
+                      {
+                        id: 'pol-webhook-url',
+                        label: 'Generic Webhook URL (override)',
+                        value: policyDraft.webhookUrl ?? '',
+                        set: (v: string) => setDraft('webhookUrl', v),
+                      },
+                    ] as const
+                  ).map((field) => (
+                    <div key={field.id}>
+                      <label
+                        htmlFor={field.id}
+                        className="block text-xs font-medium text-text-dim mb-1"
+                      >
+                        {field.label}
+                      </label>
+                      <Input mono
+                        id={field.id}
+                        type="text"
+                        value={field.value}
+                        onChange={(e) => field.set(e.target.value)}
+                        placeholder="https://hooks.slack.com/services/..."
+                       
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
-            {policyDrawerTab === 'matrix' && (
-              <div className="space-y-3">
-                <p className="text-xs text-text-faint">
-                  Per-alert-type routing overrides for this profile ({editingPolicy?.rules?.length || 0} configured rules).
+            {policyDrawerTab === 'escalation' && (
+              <div className="space-y-4">
+                <label className="flex items-center gap-2 text-xs text-text">
+                  <input
+                    type="checkbox"
+                    checked={policyDraft.escalationEnabled ?? false}
+                    onChange={(e) => setDraft('escalationEnabled', e.target.checked)}
+                    className="h-4 w-4 rounded border-border"
+                  />
+                  <span className="font-medium">Enable Escalation</span>
+                </label>
+                <p className="text-[11px] text-text-faint">
+                  Automatically escalate an alert that is not acknowledged within the escalation
+                  time.
                 </p>
-                {editingPolicy?.rules && editingPolicy.rules.length > 0 ? (
-                  <div className="divide-y divide-border rounded-md border border-border">
-                    {editingPolicy.rules.map((r) => (
-                      <div
-                        key={r.alert_type}
-                        className="flex items-center justify-between px-3 py-2 text-xs"
-                      >
-                        <code className="font-mono text-text">{r.alert_type}</code>
-                        <span
-                          className={cn(
-                            'font-mono text-[10px] uppercase px-1.5 py-0.5 rounded',
-                            r.enabled
-                              ? 'bg-sig-ok/15 text-sig-ok-text'
-                              : 'bg-sig-crit/15 text-sig-crit-text',
-                          )}
-                        >
-                          {r.enabled ? `Enabled (${r.severity || 'any'})` : 'Muted'}
-                        </span>
-                      </div>
-                    ))}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="pol-escalation-minutes"
+                      className="block text-xs font-medium text-text-dim mb-1"
+                    >
+                      Escalate After (Minutes)
+                    </label>
+                    <input
+                      id="pol-escalation-minutes"
+                      type="number"
+                      min={1}
+                      max={1440}
+                      value={policyDraft.escalationMinutes ?? '30'}
+                      onChange={(e) => setDraft('escalationMinutes', e.target.value)}
+                      className="w-40 rounded-md border border-border bg-bg-panel px-3 py-2 font-mono text-xs text-text focus:border-accent focus:outline-hidden"
+                    />
                   </div>
-                ) : (
-                  <div className="rounded-md border border-border bg-bg-panel/40 p-4 text-xs text-text-faint">
-                    All alert types use the profile&apos;s default channel settings.
+                  <div>
+                    <label
+                      htmlFor="pol-escalation-repeat"
+                      className="block text-xs font-medium text-text-dim mb-1"
+                    >
+                      Max Escalation Repeats
+                    </label>
+                    <input
+                      id="pol-escalation-repeat"
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={policyDraft.escalationRepeat ?? '3'}
+                      onChange={(e) => setDraft('escalationRepeat', e.target.value)}
+                      className="w-40 rounded-md border border-border bg-bg-panel px-3 py-2 font-mono text-xs text-text focus:border-accent focus:outline-hidden"
+                    />
                   </div>
-                )}
+                </div>
+
+                <div className="border-t border-border pt-4">
+                  <h3 className="mb-2 font-display text-xs font-bold uppercase tracking-wider text-accent">
+                    Escalation Steps (advanced)
+                  </h3>
+                  <EscalationStepsEditor
+                    steps={policySteps}
+                    onChange={setPolicySteps}
+                  />
+                </div>
               </div>
             )}
+
+            {policyDrawerTab === 'rules' &&
+              (alertTypesLoading ? (
+                <p className="rounded-md border border-border bg-bg-panel/40 p-4 text-xs text-text-faint">
+                  Loading the alert-type registry…
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {registryRefused && (
+                    <p
+                      role="status"
+                      className="rounded-md border border-sig-warn/40 bg-sig-warn/10 p-3 text-xs text-sig-warn-text"
+                    >
+                      The full alert-type list could not be loaded (it needs the admin role), so
+                      only the types that already have a rule in this profile are shown. They can
+                      be edited and saved; adding a rule for another type needs an admin.
+                    </p>
+                  )}
+                  {registryRefused && policyRuleTypes.length === 0 ? (
+                    <p className="rounded-md border border-border bg-bg-panel/40 p-4 text-xs text-text-faint">
+                      This profile has no per-type rules. Every alert type uses the profile&rsquo;s
+                      channels and cooldown.
+                    </p>
+                  ) : (
+                    <PolicyRulesEditor
+                      types={policyRuleTypes}
+                      storedRules={editingPolicy?.rules ?? []}
+                      rows={policyRules}
+                      onChange={setPolicyRules}
+                    />
+                  )}
+                </div>
+              ))}
           </SlideOverDrawer>
         </div>
       )}
@@ -2136,7 +2632,7 @@ export function AlertingWorkspace() {
           if (!open) setCloneSource(null);
         }}
         title={`Clone profile: ${cloneSource?.name ?? ''}`}
-        subtitle="Copies the profile's toggle matrix; rules are not duplicated."
+        subtitle="Copies the profile's toggle matrix and its rules."
         size="md"
         footer={
           <div className="flex items-center justify-end gap-2">
@@ -2204,18 +2700,56 @@ export function AlertingWorkspace() {
         onConfirm={() => profileToDelete && void deleteProfile(profileToDelete)}
       />
 
+      <ProfileRulesDrawer
+        open={!!rulesProfile}
+        onOpenChange={(open) => {
+          if (!open) setRulesProfile(null);
+        }}
+        profile={rulesProfile}
+        onAddRule={(profileId) => {
+          setEditingRule(null);
+          setRulePresetProfileId(profileId);
+          setRuleDrawerOpen(true);
+        }}
+        onEditRule={(rule) => {
+          setEditingRule(rule);
+          setRulePresetProfileId(null);
+          setRuleDrawerOpen(true);
+        }}
+      />
+
       <EventRuleDrawer
         open={ruleDrawerOpen}
-        onOpenChange={setRuleDrawerOpen}
+        onOpenChange={(open) => {
+          setRuleDrawerOpen(open);
+          if (!open) setRulePresetProfileId(null);
+        }}
         rule={editingRule}
+        presetProfileId={rulePresetProfileId}
         profiles={eventProfiles as Array<{ id: number; name: string }>}
         devices={devices}
         sites={sites}
         policies={policies}
         onSaved={() => {
-          refetchEventRules();
+          // By prefix: the per-profile Rules drawer keeps its own
+          // ['event-rules', id] list, and the profile cards show a rule count.
+          void queryClient.invalidateQueries({ queryKey: ['event-rules'] });
+          void queryClient.invalidateQueries({ queryKey: ['event-rule-profiles'] });
           setEditingRule(null);
         }}
+      />
+
+      <ConfirmDialog
+        open={!!policyToDelete}
+        onOpenChange={(open) => {
+          if (!open) setPolicyToDelete(null);
+        }}
+        title={`Delete notification profile "${policyToDelete?.name ?? ''}"?`}
+        description="The profile and its per-alert-type rules are removed permanently. Devices and sites that fall back to it lose its channels, escalation and rules."
+        confirmLabel="Delete profile"
+        destructive
+        pending={deletingPolicy}
+        onConfirm={() => policyToDelete && void deletePolicy(policyToDelete)}
       />
 
       <ConfirmDialog

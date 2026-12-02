@@ -1445,7 +1445,13 @@ func (am *AlertManager) enrichAlert(alert *models.Alert, baseURL string) {
 		}
 	}
 	if alert.DetailURL == "" && baseURL != "" && alert.ID != 0 {
-		alert.DetailURL = baseURL + "/admin/#alert/" + strconv.FormatUint(uint64(alert.ID), 10)
+		// The V2 console owns the alert detail: the deep link opens
+		// /admin/v2/alerts?alert=<id>, which opens that alert's drawer.
+		// The old hash form (an "alert" fragment under /admin) keeps
+		// working as well: /admin still serves the classic console, which
+		// handles the fragment itself, and the V2 app rewrites it when the
+		// link arrives under /admin/v2/ (ui-v2/src/main.tsx).
+		alert.DetailURL = baseURL + "/admin/v2/alerts?alert=" + strconv.FormatUint(uint64(alert.ID), 10)
 	}
 }
 

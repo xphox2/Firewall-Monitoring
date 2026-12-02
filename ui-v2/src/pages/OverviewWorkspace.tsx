@@ -17,9 +17,18 @@ import {
   Tv,
   Maximize2,
   Cpu,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
-import { apiFetch, type DashboardSummary, type SystemHealthSnapshot } from '@/lib/api';
-import { cn, formatBytes, formatCompactNumber, formatRelativeTime } from '@/lib/utils';
+import { apiFetch, type SystemHealthSnapshot } from '@/lib/api';
+import { cn, formatBytes, formatCompactNumber, formatDateTime, formatRelativeTime } from '@/lib/utils';
+import {
+  fleetCaption,
+  resolveSummaryStatus,
+  summaryRefetchInterval,
+  summaryVitals,
+  type DashboardSnapshot,
+} from '@/lib/dashboard-summary';
 import { formatBitsPerSecond } from '@/lib/chart';
 import { bucketToMs } from '@/lib/time-buckets';
 import { TimeSeriesChart } from '@/components/charts/time-series-chart';
@@ -38,24 +47,53 @@ export function OverviewWorkspace() {
     setSearchParams({ tab }, { replace: true });
   };
 
-  const { data: summary, isLoading: summaryLoading } = useQuery({
+  /*
+   * The health snapshot.
+   *
+   * It is served from a BACKGROUND hub: the server computes it off the
+   * request path and publishes it. Until the first snapshot exists the
+   * endpoint answers `{"status":"computing"}` - a truthy object with none of
+   * the fields. Every reader would default those fields to zero, and the
+   * page would then print "All monitored firewalls reachable" on a fleet
+   * nobody had measured. The sentinel is branched on ONCE, here.
+   */
+  const {
+    data: summary,
+    isLoading: summaryLoading,
+    isError: summaryError,
+    error: summaryErrorDetail,
+    refetch: refetchSummary,
+    dataUpdatedAt: summaryUpdatedAt,
+  } = useQuery({
     queryKey: ['dashboard-summary'],
-    queryFn: () => apiFetch<DashboardSummary>('/admin/api/dashboard/summary'),
-    refetchInterval: 30_000,
+    queryFn: () => apiFetch<DashboardSnapshot>('/admin/api/dashboard/summary'),
+    refetchInterval: (query) => summaryRefetchInterval(query.state.data),
   });
 
-  const { data: sysHealth, isLoading: sysHealthLoading } = useQuery({
+  const summaryState = resolveSummaryStatus({
+    isLoading: summaryLoading,
+    isError: summaryError,
+    data: summary,
+  });
+
+  /*
+   * The counts, or null when there is no snapshot to read them from.
+   *
+   * Null is the honest answer for the computing sentinel and for a failed
+   * first load: the numbers are not zero, they are unknown.
+   */
+  const vitals = summaryVitals(summary);
+
+  const {
+    data: sysHealth,
+    isLoading: sysHealthLoading,
+    isError: sysHealthError,
+    refetch: refetchSysHealth,
+  } = useQuery({
     queryKey: ['system-health'],
     queryFn: () => apiFetch<SystemHealthSnapshot>('/admin/api/system'),
     refetchInterval: 30_000,
   });
-
-  const online = summary?.device_counts?.online ?? 0;
-  const total = summary?.device_counts?.total ?? 0;
-  const offline = summary?.device_counts?.offline ?? 0;
-  const probes = summary?.probe_count_active ?? 0;
-  const syslog24 = summary?.syslog_24h ?? 0;
-  const traps24 = summary?.trap_24h ?? 0;
 
   return (
     <div className="space-y-6">
@@ -109,6 +147,70 @@ export function OverviewWorkspace() {
         <LiveNocWallboard />
       ) : (
         <>
+          {/*
+            The state of the health snapshot.
+
+            Three states the numbers cannot describe, so they get their own
+            line: the server is still computing the first snapshot, the very
+            first load FAILED, or a LATER poll failed while an older
+            snapshot is still on screen (stale). In the stale case the data
+            stays - it was measured - but it is labelled, because a snapshot
+            that is minutes old and shown without a marker reads as current.
+          */}
+          {summaryState === 'computing' && (
+            <div
+              role="status"
+              className="flex items-center gap-2.5 rounded-lg border border-sig-warn/30 bg-sig-warn/[0.06] px-3.5 py-2.5 text-[11px] text-sig-warn-text"
+            >
+              <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
+              <span>
+                Health snapshot is being computed. The server publishes it in the background right
+                after a restart; this page keeps polling until it lands.
+              </span>
+            </div>
+          )}
+
+          {summaryState === 'error' && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-2.5 rounded-lg border border-sig-crit/30 bg-sig-crit/[0.06] px-3.5 py-2.5 text-[11px] text-sig-crit-text"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">
+                Could not load the health snapshot.
+                {summaryErrorDetail instanceof Error ? ` ${summaryErrorDetail.message}` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => void refetchSummary()}
+                className="shrink-0 rounded border border-sig-crit/40 bg-bg-panel px-2.5 py-1 text-[11px] font-semibold text-sig-crit-text"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {summaryState === 'stale' && (
+            <div
+              role="status"
+              className="flex items-center gap-2.5 rounded-lg border border-sig-warn/30 bg-sig-warn/[0.06] px-3.5 py-2.5 text-[11px] text-sig-warn-text"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">
+                Stale &mdash; last updated{' '}
+                {summaryUpdatedAt ? formatDateTime(new Date(summaryUpdatedAt).toISOString()) : 'earlier'}.
+                The latest refresh failed, so these numbers may be out of date.
+              </span>
+              <button
+                type="button"
+                onClick={() => void refetchSummary()}
+                className="shrink-0 rounded border border-sig-warn/40 bg-bg-panel px-2.5 py-1 text-[11px] font-semibold text-sig-warn-text"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* KPI Vitals Grid */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
             <div
@@ -117,24 +219,40 @@ export function OverviewWorkspace() {
             >
               <div className="flex items-center justify-between text-xs text-text-faint">
                 <span>Firewalls Online</span>
-                <Server className="h-4 w-4 text-sig-ok-text" />
+                <Server className={vitals ? 'h-4 w-4 text-sig-ok-text' : 'h-4 w-4 text-text-faint'} />
               </div>
               <div className="mt-2 flex items-baseline gap-2">
                 <SkeletonValue loading={summaryLoading} width="w-14" height="2rem" />
-                {summaryLoading ? null : (
-                  <span className="font-display text-2xl font-bold text-sig-ok-text tabular-nums">{online}</span>
+                {summaryLoading ? null : vitals ? (
+                  <span className="font-display text-2xl font-bold text-sig-ok-text tabular-nums">
+                    {vitals.online}
+                  </span>
+                ) : (
+                  <span className="font-display text-2xl font-bold text-text-faint tabular-nums">
+                    &mdash;
+                  </span>
                 )}
                 <span className="font-mono text-xs text-text-mute">
-                  {summaryLoading ? '' : `/ ${total} total`}
+                  {vitals ? `/ ${vitals.total} total` : ''}
                 </span>
               </div>
               <div className="mt-1 text-[11px] text-text-faint">
-                {summaryLoading ? (
-                  ''
-                ) : offline > 0 ? (
-                  <span className="text-sig-crit-text font-medium">{offline} offline</span>
+                {vitals ? (
+                  <>
+                    {vitals.offline > 0 ? (
+                      <span className="text-sig-crit-text font-medium">{vitals.offline} offline</span>
+                    ) : (
+                      fleetCaption(vitals)
+                    )}
+                  </>
+                ) : summaryState === 'computing' ? (
+                  'Health snapshot is being computed'
+                ) : summaryState === 'error' ? (
+                  'Health snapshot unavailable'
+                ) : summaryState === 'stale' ? (
+                  'Health snapshot is stale'
                 ) : (
-                  'All monitored firewalls reachable'
+                  ''
                 )}
               </div>
             </div>
@@ -149,15 +267,23 @@ export function OverviewWorkspace() {
               </div>
               <div className="mt-2 flex items-baseline gap-2">
                 <SkeletonValue loading={summaryLoading} width="w-14" height="2rem" />
-                {summaryLoading ? null : (
-                  <span className="font-display text-2xl font-bold text-text tabular-nums">{probes}</span>
+                {summaryLoading ? null : vitals ? (
+                  <span className="font-display text-2xl font-bold text-text tabular-nums">
+                    {vitals.probesActive}
+                  </span>
+                ) : (
+                  <span className="font-display text-2xl font-bold text-text-faint tabular-nums">
+                    &mdash;
+                  </span>
                 )}
                 <span className="font-mono text-xs text-text-mute">online</span>
               </div>
               <div className="mt-1 text-[11px] text-text-faint">
-                {summary?.probe_count_pending
-                  ? `${summary.probe_count_pending} awaiting approval`
-                  : 'Relay heartbeat nominal'}
+                {vitals && vitals.probesPending > 0
+                  ? `${vitals.probesPending} awaiting approval`
+                  : vitals
+                    ? 'Relay heartbeat nominal'
+                    : ''}
               </div>
             </div>
 
@@ -171,7 +297,7 @@ export function OverviewWorkspace() {
               </div>
               <div className="mt-2 font-display text-2xl font-bold text-text tabular-nums">
                 <SkeletonValue loading={summaryLoading} width="w-20" height="2rem" />
-                {summaryLoading ? null : formatCompactNumber(syslog24)}
+                {summaryLoading ? null : vitals ? formatCompactNumber(vitals.syslog24h) : <>&mdash;</>}
               </div>
               <div className="mt-1 text-[11px] text-text-faint">Messages ingested (last 24h)</div>
             </div>
@@ -186,7 +312,7 @@ export function OverviewWorkspace() {
               </div>
               <div className="mt-2 font-display text-2xl font-bold text-text tabular-nums">
                 <SkeletonValue loading={summaryLoading} width="w-20" height="2rem" />
-                {summaryLoading ? null : formatCompactNumber(traps24)}
+                {summaryLoading ? null : vitals ? formatCompactNumber(vitals.traps24h) : <>&mdash;</>}
               </div>
               <div className="mt-1 text-[11px] text-text-faint">Trap events received (last 24h)</div>
             </div>
@@ -231,6 +357,26 @@ export function OverviewWorkspace() {
                   {sysHealth.db?.pool?.open ?? sysHealth.db_open_connections ?? 0}
                 </div>
               </div>
+            </div>
+          ) : sysHealthError ? (
+            /*
+              A failed `/system` used to hide the tiles SILENTLY: the block
+              rendered nothing at all and the operator read the absence as
+              "there is no telemetry". It is an error, and it says so.
+            */
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-2.5 rounded-lg border border-sig-crit/30 bg-sig-crit/[0.06] px-3.5 py-2.5 text-[11px] text-sig-crit-text"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">Could not load the server runtime telemetry.</span>
+              <button
+                type="button"
+                onClick={() => void refetchSysHealth()}
+                className="shrink-0 rounded border border-sig-crit/40 bg-bg-panel px-2.5 py-1 text-[11px] font-semibold text-sig-crit-text"
+              >
+                Retry
+              </button>
             </div>
           ) : null}
 

@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { ErrorBoundary } from './components/ui/error-boundary';
 import { reloadForStaleChunk } from './lib/stale-chunk';
+import { rewriteLegacyAlertHash } from './lib/alert-link';
 import './styles/globals.css';
 
 // A deploy replaces the JS bundles while a tab can still be open. Vite fires
@@ -16,6 +17,28 @@ window.addEventListener('vite:preloadError', (event) => {
 window.addEventListener('unhandledrejection', (event) => {
   reloadForStaleChunk(event.reason);
 });
+
+/*
+ * The legacy alert deep link.
+ *
+ * Every notification link used to point at `<base>/admin/#alert/<id>`, a
+ * hash fragment the LEGACY console owned. `/admin` still serves that
+ * console today, and it handles `#alert/<id>` itself — so a link that
+ * lands there needs no rewriting.
+ *
+ * This code runs where the V2 app is the one being served: under
+ * `/admin/v2/`, and under `/admin` as well once `/admin` redirects to V2.
+ * There the hash is rewritten into the V2 form before the router renders —
+ * `/admin/v2/alerts?alert=<id>` — which opens that alert's drawer on
+ * whatever tab is active.
+ *
+ * The rewrite is a replaceState, so the browser's back button does not walk
+ * through the dead link.
+ */
+const legacyAlertLink = rewriteLegacyAlertHash(window.location.hash, __FWMON_BASE__);
+if (legacyAlertLink) {
+  window.history.replaceState(null, '', legacyAlertLink);
+}
 
 const rootEl = document.getElementById('v2-root');
 if (rootEl) {
