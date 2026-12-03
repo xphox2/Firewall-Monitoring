@@ -854,6 +854,12 @@ func TestV2RouteCallerMatching(t *testing.T) {
 		{"GET", "/admin/api/archive/settings/folders"},
 		{"PUT", "/admin/api/devices/:id/alert-config"},
 		{"DELETE", "/admin/api/sites/:id"},
+		// GET twins of mutating routes, only so the control cases below can
+		// show a non-apiFetch literal IS seen (as a GET) and the mutating
+		// cases fail on the method, not on a literal the scanner missed.
+		{"GET", "/admin/api/uptime/reset"},
+		{"GET", "/admin/api/sites/:id"},
+		{"GET", "/admin/api/devices/:id/purge"},
 	}
 	cases := []struct {
 		name  string
@@ -894,6 +900,9 @@ func TestV2RouteCallerMatching(t *testing.T) {
 		// Control: the same kind of literal does count as a GET caller, so the
 		// cases above fail for the method, not because the scan missed them.
 		{"raw fetch literal is a GET caller", map[string]string{"a.ts": "fetch('/admin/api/uptime', { method: 'POST' })"}, "GET /admin/api/uptime", true},
+		{"href literal is a GET caller", map[string]string{"a.tsx": "const el = <a href=\"/admin/api/uptime/reset\">reset</a>;"}, "GET /admin/api/uptime/reset", true},
+		{"beacon literal is a GET caller", map[string]string{"a.ts": "navigator.sendBeacon(`/admin/api/sites/${id}`, { method: 'DELETE' })"}, "GET /admin/api/sites/:id", true},
+		{"EventSource literal is a GET caller", map[string]string{"a.ts": "new EventSource(`/admin/api/devices/${id}/purge`)"}, "GET /admin/api/devices/:id/purge", true},
 	}
 	for _, tc := range cases {
 		codes := map[string]string{}

@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -1553,15 +1552,18 @@ func (h *Handler) GetUptime(c *gin.Context) {
 	var historyTotal int64
 	if db != nil {
 		var err error
+		// A failed read is an error, not an empty history: the console's reset
+		// dialog quotes history_total, and a guessed count would understate
+		// what the reset deletes.
 		records, err = db.GetUptimeRecords(deviceID, uptimeHistoryLimit)
 		if err != nil {
-			log.Printf("Failed to get uptime records: %v", err)
+			httputil.InternalError(c, "Failed to get uptime history", err)
+			return
 		}
 		historyTotal, err = db.CountUptimeRecords(deviceID)
 		if err != nil {
-			log.Printf("Failed to count uptime records: %v", err)
-			// Never report fewer rows than were just returned.
-			historyTotal = int64(len(records))
+			httputil.InternalError(c, "Failed to count uptime history", err)
+			return
 		}
 	}
 

@@ -2242,6 +2242,10 @@ function IpsecTunnelsSubTab() {
         confirmLabel="Roll back orphaned tunnels"
         destructive
         pending={orphanMutation.isPending}
+        // Run again opens this dialog too; with nothing left to clean (or the
+        // device list not loaded yet) there is nothing to confirm.
+        confirmDisabled={pendingOrphans === 0}
+        confirmDisabledReason="No orphaned tunnels are left to roll back."
         onConfirm={() => orphanMutation.mutate()}
       >
         <OrphanList orphans={orphans} />
