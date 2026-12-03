@@ -6,7 +6,7 @@ Thanks for considering a contribution. This document covers the dev environment,
 
 - **Go**: 1.26+ (check `go.mod` for the exact module-level Go version).
 - **Postgres**: 14+ (production target). Tests use the in-memory SQLite shim — `:memory:` from `modernc.org/sqlite` — so you can `go test ./...` without a live database.
-- **Node**: 20+ (pinned in `ui-v2/.nvmrc`), only for work on the admin console in `ui-v2/` — `make ui-v2` tests it and rebuilds the committed bundle in `cmd/api/static/v2/`. The Go server needs no Node.
+- **Node**: 22 (pinned in `ui-v2/.nvmrc`; CI uses the same), only for work on the admin console in `ui-v2/` — `make ui-v2` tests it and rebuilds the committed bundle in `cmd/api/static/v2/`. The Go server needs no Node.
 - **OS**: Linux / macOS / WSL2. Native Windows builds work but a few helper scripts (`deploy.sh`, `entrypoint.sh`) assume bash + `su-exec`.
 
 Clone and bootstrap:

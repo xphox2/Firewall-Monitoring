@@ -2,6 +2,7 @@ package guardrails
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -70,22 +71,21 @@ func TestV1Console_FilesStayDeleted(t *testing.T) {
 		"cmd/api/static/css": {"admin-fonts.css", "gridstack.min.css"},
 	}
 	for dir, want := range survivors {
-		entries, err := os.ReadDir(filepath.Join("../..", dir))
-		if err != nil {
-			t.Fatalf("read %s: %v", dir, err)
-		}
-		var got []string
-		for _, e := range entries {
-			got = append(got, e.Name())
-		}
+		// Tracked files only: an untracked .DS_Store or scratch file in a
+		// working copy is not a restored console file.
+		got := trackedFilesIn(t, dir)
 		sort.Strings(got)
 		sort.Strings(want)
 		if strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s holds %v, want exactly %v — the first console's files stay deleted (v0.11.483)", dir, got, want)
 		}
 	}
+	rootFiles := map[string]bool{}
+	for _, f := range trackedFilesIn(t, ".") {
+		rootFiles[f] = true
+	}
 	for _, gone := range []string{"package.json", "package-lock.json", ".nvmrc"} {
-		if _, err := os.Stat(filepath.Join("../..", gone)); err == nil {
+		if rootFiles[gone] {
 			t.Errorf("%s is back at the repository root: the root npm project only built the deleted console's Tailwind CSS (Node is pinned in ui-v2/.nvmrc)", gone)
 		}
 	}
@@ -158,4 +158,33 @@ func TestV1Console_NoRemovedPageRenders(t *testing.T) {
 			t.Errorf("%s renders a removed console page: %s", f, m)
 		}
 	}
+}
+
+// trackedFilesIn lists the git-tracked files directly inside dir (relative
+// to the repository root), not those in its subdirectories.
+func trackedFilesIn(t *testing.T, dir string) []string {
+	t.Helper()
+	top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		t.Skipf("not inside a git work tree: %v", err)
+	}
+	cmd := exec.Command("git", "ls-files", "--full-name", "-z", "--", dir)
+	cmd.Dir = strings.TrimSpace(string(top))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git ls-files %s: %v", dir, err)
+	}
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	if dir == "." {
+		prefix = ""
+	}
+	var names []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		rest := strings.TrimPrefix(f, prefix)
+		if f == "" || rest == f && prefix != "" || strings.Contains(rest, "/") {
+			continue
+		}
+		names = append(names, rest)
+	}
+	return names
 }

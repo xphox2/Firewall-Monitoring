@@ -30,8 +30,8 @@ var dataDirOnce sync.Once
 
 // buildSystemHealth collects the server-platform health snapshot (process +
 // Go runtime + database pool/size/reachability + host CPU/mem/disk/load). Every
-// probe is cheap and non-blocking. Shared by GET /api/system and the cached
-// dashboard health composite. ctx bounds the DB ping.
+// probe is cheap and non-blocking. It feeds the cached dashboard health
+// composite. ctx bounds the DB ping.
 func (h *Handler) buildSystemHealth(ctx context.Context, db database.Store) gin.H {
 	out := gin.H{}
 

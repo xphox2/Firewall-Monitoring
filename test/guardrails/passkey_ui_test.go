@@ -291,16 +291,20 @@ func TestPasskeyUI_NoBrowserStorage(t *testing.T) {
 // /admin/login.
 func TestPasskeyUI_ReissueHoldsAuthRedirect(t *testing.T) {
 	api := readRepoFile(t, apiClientTS)
-	if !strings.Contains(api, "if (res.status === 401 && !options.skipAuthRedirect && !suppressAuthRedirect) {") {
-		t.Error("apiFetch no longer honours setSuppressAuthRedirect on 401")
+	if !strings.Contains(api, "if (res.status === 401 && !options.skipAuthRedirect && !authRedirectSuppressed()) {") {
+		t.Error("apiFetch no longer honours the auth-redirect hold on 401")
+	}
+	if !strings.Contains(api, "return suppressAuthRedirect || authRedirectHolds > 0;") {
+		t.Error("authRedirectSuppressed must honour both setSuppressAuthRedirect and active holds")
 	}
 	// The hold is withAuthRedirectHold, which releases it in a finally
 	// whatever the call does (pinned below and by the vitest suite).
 	hold := section(t, "api.ts withAuthRedirectHold", api, "export async function withAuthRedirectHold<T>(", "\n}\n")
 	for _, sig := range []string{
-		"suppressAuthRedirect = true;",
+		// A counter, so overlapping holds cannot release each other.
+		"authRedirectHolds += 1;",
 		"return await call();",
-		"} finally {\n    suppressAuthRedirect = previous;",
+		"} finally {\n    authRedirectHolds -= 1;",
 	} {
 		if !strings.Contains(hold, sig) {
 			t.Errorf("withAuthRedirectHold missing %q", sig)

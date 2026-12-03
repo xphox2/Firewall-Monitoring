@@ -240,4 +240,28 @@ describe('withAuthRedirectHold', () => {
     await expect(apiFetch('/admin/api/dashboard/summary')).rejects.toBeInstanceOf(ApiError);
     expect(location.href).toBe('');
   });
+
+  it('keeps redirects off until the last of two overlapping holds settles', async () => {
+    const location = fakeWindow();
+    vi.stubGlobal('fetch', unauthorized());
+    let releaseFirst!: () => void;
+    const first = withAuthRedirectHold(() => new Promise<void>((r) => (releaseFirst = r)));
+    await withAuthRedirectHold(async () => {
+      // The first hold settles while the second is still running.
+      releaseFirst();
+      await first;
+      await expect(apiFetch('/admin/api/dashboard/summary')).rejects.toMatchObject({ status: 401 });
+    });
+    expect(location.href).toBe('');
+  });
+
+  it('keeps a setSuppressAuthRedirect made while a hold is running', async () => {
+    const location = fakeWindow();
+    vi.stubGlobal('fetch', unauthorized());
+    await withAuthRedirectHold(async () => {
+      setSuppressAuthRedirect(true);
+    });
+    await expect(apiFetch('/admin/api/dashboard/summary')).rejects.toBeInstanceOf(ApiError);
+    expect(location.href).toBe('');
+  });
 });

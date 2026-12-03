@@ -1,9 +1,10 @@
 # AUDIT-097: this file ships nginx-proxy-manager (a GUI proxy) for operators
 # who prefer point-and-click TLS. It carries NO hardened proxy config of its
 # own — TLS policy, HSTS, gzip and real-client-IP are all configured later
-# through the NPM web UI (port 81), and it's easy to forget HSTS. For a config-as-code alternative, a complete hardened plain-nginx
-# config is shipped at docs/nginx.conf; the commented `nginx` service below
-# mounts it. Pick ONE of the two services.
+# through the NPM web UI (port 81), and it's easy to forget HSTS. For a
+# config-as-code alternative, a complete hardened plain-nginx config is
+# shipped at docs/nginx.conf; the commented `nginx` service below mounts it.
+# Pick ONE of the two services.
 #
 # Real client IP: the API ignores X-Forwarded-For until TRUSTED_PROXIES (in
 # config.env) lists this proxy's single, pinned IP (never a whole subnet) —

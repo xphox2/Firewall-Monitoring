@@ -21,9 +21,15 @@ let csrfInflight: Promise<string> | null = null;
 // already been revoked (token_version bump). The shell's background poller
 // would otherwise 401 and hard-redirect before the operator can save them.
 let suppressAuthRedirect = false;
+// Active withAuthRedirectHold calls; redirects stay off while any is running.
+let authRedirectHolds = 0;
 
 export function setSuppressAuthRedirect(suppress: boolean) {
   suppressAuthRedirect = suppress;
+}
+
+function authRedirectSuppressed(): boolean {
+  return suppressAuthRedirect || authRedirectHolds > 0;
 }
 
 /**
@@ -34,16 +40,18 @@ export function setSuppressAuthRedirect(suppress: boolean) {
  * poll that lands between the bump and the new cookie sees a 401, and
  * without the hold it would send the tab to the sign-in page in the middle
  * of a change that keeps the operator signed in. The hold is released when
- * the call settles, success or failure, and the earlier state comes back (a
- * hold already in place, such as the recovery-code screen's, is kept).
+ * the call settles, success or failure; another hold, or the recovery-code
+ * screen's setSuppressAuthRedirect, stays in force.
  */
 export async function withAuthRedirectHold<T>(call: () => Promise<T>): Promise<T> {
-  const previous = suppressAuthRedirect;
-  suppressAuthRedirect = true;
+  // A counter, not a saved flag: overlapping holds (or a
+  // setSuppressAuthRedirect made while one is running) must not be undone
+  // when an earlier hold settles.
+  authRedirectHolds += 1;
   try {
     return await call();
   } finally {
-    suppressAuthRedirect = previous;
+    authRedirectHolds -= 1;
   }
 }
 
@@ -81,7 +89,7 @@ async function getCsrfToken(forceRefresh = false): Promise<string> {
       headers: { Accept: 'application/json' },
     });
     if (res.status === 401) {
-      if (!suppressAuthRedirect) redirectToLogin();
+      if (!authRedirectSuppressed()) redirectToLogin();
       throw new ApiError('Authentication required', 401);
     }
     if (!res.ok) {
@@ -225,7 +233,7 @@ export async function apiFetch<T = unknown>(
     return undefined as T;
   }
 
-  if (res.status === 401 && !options.skipAuthRedirect && !suppressAuthRedirect) {
+  if (res.status === 401 && !options.skipAuthRedirect && !authRedirectSuppressed()) {
     redirectToLogin();
     throw new ApiError('Authentication required', 401);
   }
