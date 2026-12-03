@@ -18,8 +18,10 @@ integration test races real concurrent transactions on PostgreSQL:
 - a delete racing a promotion of the same profile ends in one of the two
   orders the lock allows, with a default left.
 
-With the lock disabled the test fails on four of its five checks. No
-production code changed.
+With the lock disabled the test fails every time: the wait check, the
+un-default race and the delete race fail on every run, and the
+concurrent-create race whenever the writers overlap. No production code
+changed.
 
 ## [0.11.478] - 2026-12-02
 
