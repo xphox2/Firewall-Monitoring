@@ -1,6 +1,28 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.479] - 2026-12-03
+
+### Tests — the one-default notification-profile lock on PostgreSQL
+
+The rule that exactly one notification profile is the default (0.11.477) is
+kept on PostgreSQL by a transaction-scoped advisory lock. The unit tests run
+on SQLite, which has a single writer, so nothing had exercised the lock. A new
+integration test races real concurrent transactions on PostgreSQL:
+
+- every writer that can move the default flag (create as default, promote,
+  edit, delete) waits while the lock is held elsewhere;
+- concurrent creates-as-default on an empty table, and concurrent promotions,
+  leave exactly one default;
+- un-defaulting the last two defaults at once refuses one of them;
+- a delete racing a promotion of the same profile ends in one of the two
+  orders the lock allows, with a default left.
+
+With the lock disabled the test fails every time: the wait check, the
+un-default race and the delete race fail on every run, and the
+concurrent-create race whenever the writers overlap. No production code
+changed.
+
 ## [0.11.478] - 2026-12-02
 
 ### Changed — V2 console: the rows an independent verification still found partial or open
