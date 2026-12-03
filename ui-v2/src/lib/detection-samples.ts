@@ -18,6 +18,13 @@ export interface FlowSampleRow {
   protocol?: number;
   bytes?: number;
   packets?: number;
+  /** Stored enrichment (the flows list carries it); a live lookup fills gaps. */
+  src_country?: string | null;
+  dst_country?: string | null;
+  src_asn?: number | null;
+  dst_asn?: number | null;
+  src_asn_org?: string | null;
+  dst_asn_org?: string | null;
 }
 
 export interface DetectionEndpoints {

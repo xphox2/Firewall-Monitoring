@@ -5,6 +5,7 @@ import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { useToast } from '@/components/ui/toast';
 import { Input, Select } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { useRouteGate } from '@/lib/role-gate';
 
 export interface ConnectionDevice {
   id: number;
@@ -101,6 +102,7 @@ export function ConnectionEditor({
   const { toast } = useToast();
   const [form, setForm] = useState<FormState>(EMPTY);
   const [saving, setSaving] = useState(false);
+  const saveGate = useRouteGate('POST', '/admin/api/connections');
 
   // A retired device cannot be a connection endpoint — the server rejects it
   // with "Source device is retired" — so it is not offered in the pickers.
@@ -192,7 +194,8 @@ export function ConnectionEditor({
           <Button
             type="button"
             onClick={save}
-            disabled={!canSave}
+            disabled={!canSave || !saveGate.allowed}
+            title={saveGate.reason}
             
           >
             {saving ? 'Saving…' : connection ? 'Save changes' : 'Create connection'}

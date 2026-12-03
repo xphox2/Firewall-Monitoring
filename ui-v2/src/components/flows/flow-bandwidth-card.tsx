@@ -7,12 +7,21 @@ import {
 } from '@/lib/flow-view';
 import { cn } from '@/lib/utils';
 import { TimeSeriesChart } from '@/components/charts/time-series-chart';
+import { filterLoadMessage, type FilterLoadNotice } from '@/lib/filter-load';
 
 export interface FlowBandwidthCardProps {
   stats: FlowStats | undefined;
   hours: number;
   isFetching: boolean;
   partialBadge?: string;
+  /** Stops the statistics load (the chart's overlay Cancel and Escape). */
+  onCancel?: () => void;
+  /** The statistics load was cancelled by the operator. */
+  isCancelled?: boolean;
+  /** The statistics load failed. */
+  isError?: boolean;
+  /** Re-runs the statistics load. */
+  onRetry?: () => void;
 }
 
 export function FlowBandwidthCard({
@@ -20,28 +29,36 @@ export function FlowBandwidthCard({
   hours,
   isFetching,
   partialBadge,
+  onCancel,
+  isCancelled = false,
+  isError = false,
+  onRetry,
 }: FlowBandwidthCardProps) {
   const [mode, setMode] = useState<BandwidthMode>('rate');
 
   // Memoised on (stats, mode, hours) so SSE progress ticks never rebuild uPlot.
   const chart = useMemo(() => bandwidthSeries(stats, mode, hours), [stats, mode, hours]);
 
-  const dimmed = isFetching && Boolean(stats);
+  // A load that did not land says so over the chart it kept, with Retry.
+  const notice: FilterLoadNotice | null =
+    !isFetching && (isCancelled || isError)
+      ? {
+          message: filterLoadMessage(
+            isCancelled ? 'cancelled' : 'failed',
+            Boolean(stats),
+            'flow statistics',
+          ),
+          onRetry,
+        }
+      : null;
 
   return (
     <div
-      aria-busy={dimmed || undefined}
       className={cn(
         'relative rounded-xl border border-border bg-bg-card p-4',
         partialBadge && 'border-dashed border-sig-warn',
       )}
     >
-      {dimmed ? (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-10 rounded-xl bg-bg/50 transition-opacity"
-        />
-      ) : null}
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -87,8 +104,18 @@ export function FlowBandwidthCard({
         timestamps={chart.timestamps}
         series={chart.series}
         kind={chart.kind}
-        isLoading={false}
-        emptyMessage={chart.emptyMessage}
+        // The chart's own overlay (after 250 ms, with Cancel and Escape)
+        // dims the chart it keeps while the statistics reload.
+        isLoading={isFetching}
+        onCancelLoad={isFetching ? onCancel : undefined}
+        notice={notice}
+        emptyMessage={
+          !isFetching && !stats && (isCancelled || isError)
+            ? isCancelled
+              ? 'Load cancelled.'
+              : 'The flow statistics could not be loaded.'
+            : chart.emptyMessage
+        }
         showHoverReadout
       />
     </div>

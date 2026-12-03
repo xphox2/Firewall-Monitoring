@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ScrollText } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatDateTime, formatRelativeTime, formatShortDateTime } from '@/lib/utils';
+import { cn, formatDateTime, formatNumber, formatRelativeTime, formatShortDateTime } from '@/lib/utils';
 import { timeBucketSeries } from '@/lib/events';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { RefreshButton } from '@/components/ui/refresh-button';
@@ -22,6 +22,11 @@ import { parseSyslogKeyValues, syslogTypeTone } from '@/lib/syslog-parse';
 import { parseSyslogUrlFilters, writeSyslogUrlFilters, type SyslogUrlFilters } from '@/lib/syslog-url';
 import { hoursRangeLabel, syslogStatsBasis } from '@/lib/syslog-stats';
 import { useDebouncedText } from '@/lib/use-debounced-text';
+import { useFilterLoad } from '@/lib/use-filter-load';
+import { useChartLoad } from '@/lib/use-chart-load';
+import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { LoadNotice } from '@/components/ui/load-notice';
+import type { FilterChip } from '@/components/ui/filter-chips';
 
 interface SyslogRow {
   id: number;
@@ -142,7 +147,9 @@ export function SyslogWorkspace() {
   // Any filter change - from the bar, the Back button or a link - starts
   // again at the first page. Reset during render so no request goes out
   // with the new filters and the old offset.
-  const filterKey = [hours, deviceId, probeId, severityFilter, search].join('|');
+  const filterKeyOf = (f: SyslogUrlFilters) =>
+    [f.hours, f.deviceId, f.probeId, f.severity, f.search].join('|');
+  const filterKey = filterKeyOf(urlFilters);
   const [seenFilterKey, setSeenFilterKey] = useState(filterKey);
   if (seenFilterKey !== filterKey) {
     setSeenFilterKey(filterKey);
@@ -161,32 +168,69 @@ export function SyslogWorkspace() {
     [severityFilter, search, deviceId, probeId],
   );
 
-  const {
-    data: syslogRes,
-    isLoading,
-    isError: listError,
-    error: listErrorValue,
-    refetch: refetchList,
-  } = useQuery({
-    queryKey: ['raw-syslog', hours, syslogFilters, page],
-    queryFn: () => {
+  const listKey = ['raw-syslog', hours, syslogFilters, page] as const;
+  const listQuery = useQuery({
+    queryKey: listKey,
+    queryFn: ({ signal }) => {
       const params = buildSyslogQuery(syslogFilters, hours, LIST_PAGE_SIZE, page * LIST_PAGE_SIZE);
-      return apiFetch<SyslogListResponse | null>(`/admin/api/syslog?${params.toString()}`);
+      return apiFetch<SyslogListResponse | null>(`/admin/api/syslog?${params.toString()}`, {
+        signal,
+      });
     },
     refetchInterval: autoRefresh ? AUTO_REFRESH_MS : false,
+    // A filter change keeps the previous rows under the loading overlay.
+    placeholderData: keepPreviousData,
   });
+  const { isLoading, error: listErrorValue, refetch: refetchList } = listQuery;
+  // Cancel, a failed load and a failed refresh keep the rows on screen and
+  // say so; Cancel and a failure also put the filters back to those rows.
+  const listLoad = useFilterLoad({
+    query: listQuery,
+    queryKey: listKey,
+    filters: { ...urlFilters, page },
+    restore: (f) => {
+      setSeenFilterKey(filterKeyOf(f));
+      setPage(f.page);
+      setSearchParams(
+        (current) =>
+          writeSyslogUrlFilters(current, {
+            hours: f.hours,
+            deviceId: f.deviceId,
+            probeId: f.probeId,
+            severity: f.severity,
+            search: f.search,
+          }),
+        { replace: true },
+      );
+    },
+    what: 'syslog messages',
+    label: 'Loading syslog messages…',
+  });
+  const syslogRes = listLoad.data;
+  const listHostRef = useRef<HTMLDivElement | null>(null);
 
-  const {
-    data: stats,
-    isError: statsError,
-    error: statsErrorValue,
-    isLoading: statsLoading,
-    refetch: refetchStats,
-  } = useQuery({
-    queryKey: ['syslog-stats', hours],
-    queryFn: () => apiFetch<SyslogStats | null>(`/admin/api/syslog/stats?hours=${hours}`),
+  const statsKey = ['syslog-stats', hours] as const;
+  const statsQuery = useQuery({
+    queryKey: statsKey,
+    queryFn: ({ signal }) =>
+      apiFetch<SyslogStats | null>(`/admin/api/syslog/stats?hours=${hours}`, { signal }),
     refetchInterval: autoRefresh ? 30_000 : false,
+    placeholderData: keepPreviousData,
   });
+  const statsLoad = useChartLoad({
+    query: statsQuery,
+    queryKey: statsKey,
+    what: 'syslog volume',
+    emptyMessage: 'No syslog messages in this window.',
+  });
+  const stats = statsLoad.data;
+  const { error: statsErrorValue, refetch: refetchStats } = statsQuery;
+  // Nothing to draw and the request failed: the page says so, with Retry.
+  const statsError = statsQuery.isError && stats === undefined;
+  // The tiles carry no range of their own, so they only show numbers that
+  // answer the window the pills name now.
+  const statsCurrent = statsQuery.data !== undefined && !statsQuery.isPlaceholderData;
+  const statsLoading = statsQuery.isFetching && !statsCurrent;
 
   const selectedId = selected?.id ?? null;
   const {
@@ -337,6 +381,32 @@ export function SyslogWorkspace() {
     [setSearchParams],
   );
 
+  const extraChips: FilterChip[] = [
+    ...(severityFilter !== ''
+      ? [
+          {
+            key: 'severity',
+            label: `Severity: ${SEVERITY_NAMES[Number(severityFilter)]?.label ?? severityFilter}${
+              severityFilter === '0' ? '' : ' or worse'
+            }`,
+            onRemove: () => updateFilters({ severity: '' }),
+          },
+        ]
+      : []),
+    ...(search !== ''
+      ? [
+          {
+            key: 'search',
+            label: `Search: ${search}`,
+            onRemove: () => {
+              searchBox.setDraft('');
+              updateFilters({ search: '' });
+            },
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-border pb-3">
@@ -397,9 +467,7 @@ export function SyslogWorkspace() {
               timestamps={chart.timestamps}
               series={[{ label: 'Messages', color: 'var(--fwmon-series-1)', values: chart.values }]}
               kind="count"
-              emptyMessage={
-                statsLoading ? 'Loading…' : 'No syslog messages in this window.'
-              }
+              {...statsLoad.chartProps}
             />
           </div>
           <div className="space-y-3">
@@ -407,10 +475,14 @@ export function SyslogWorkspace() {
               <div className="text-[10px] uppercase text-text-faint">Messages in {rangeLabel}</div>
               <div className="mt-0.5 font-mono text-lg font-bold text-text">
                 <SkeletonValue loading={statsLoading} width="w-12" height="1.25rem" />
-                {statsLoading ? null : (stats?.total ?? 0).toLocaleString()}
+                {statsLoading
+                  ? null
+                  : statsCurrent
+                    ? formatNumber(stats?.total ?? 0)
+                    : '—'}
               </div>
               {/* Which counter this is: stored rows, or messages received. */}
-              {!statsLoading && (
+              {statsCurrent && (
                 <div className="mt-0.5 text-[10px] text-text-faint">
                   {syslogStatsBasis(stats, hours, formatShortDateTime)}
                 </div>
@@ -437,6 +509,7 @@ export function SyslogWorkspace() {
         extraActiveCount={
           (severityFilter !== '' ? 1 : 0) + (searchBox.draft.trim() !== '' ? 1 : 0)
         }
+        extraChips={extraChips}
         testId="syslog-filter-bar"
         search={
           // A real box, sized like the search it holds: an element without one
@@ -494,32 +567,37 @@ export function SyslogWorkspace() {
         </FilterSelect>
       </EventFilterBar>
 
-      <ResponsiveDataView
-        data={messages}
-        columns={columns}
-        isLoading={isLoading}
-        // A failed list must not read as "no messages".
-        isError={listError}
-        error={listErrorValue}
-        onRetry={() => void refetchList()}
-        onRowClick={(row) => setSelected(row)}
-        emptyTitle={
-          page > 0 ? 'No more syslog messages in this window.' : 'No raw syslog messages matching filter.'
-        }
-        renderMobileCard={(msg) => (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-xs font-semibold text-accent">
-                {msg.hostname || msg.source_ip}
-              </span>
-              <span className="font-mono text-[11px] text-text-dim">
-                {formatShortDateTime(msg.timestamp)}
-              </span>
+      <LoadNotice notice={listLoad.notice} />
+
+      <div className="fwmon-load-host" ref={listHostRef}>
+        <ResponsiveDataView
+          data={messages}
+          columns={columns}
+          isLoading={isLoading}
+          // A failed list must not read as "no messages".
+          isError={listLoad.showError}
+          error={listErrorValue}
+          onRetry={() => void refetchList()}
+          onRowClick={(row) => setSelected(row)}
+          emptyTitle={
+            page > 0 ? 'No more syslog messages in this window.' : 'No raw syslog messages matching filter.'
+          }
+          renderMobileCard={(msg) => (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs font-semibold text-accent">
+                  {msg.hostname || msg.source_ip}
+                </span>
+                <span className="font-mono text-[11px] text-text-dim">
+                  {formatShortDateTime(msg.timestamp)}
+                </span>
+              </div>
+              <div className="font-mono text-xs text-text line-clamp-2 break-all">{msg.message}</div>
             </div>
-            <div className="font-mono text-xs text-text line-clamp-2 break-all">{msg.message}</div>
-          </div>
-        )}
-      />
+          )}
+        />
+        <LoadingOverlay {...listLoad.overlay} hostRef={listHostRef} />
+      </div>
 
       <EventPager
         page={page}

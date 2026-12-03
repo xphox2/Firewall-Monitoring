@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
   Flame,
@@ -42,6 +42,11 @@ import {
 } from '@/lib/alerts-url';
 import { useAlertRoles } from '@/components/alerts/use-alert-roles';
 import { EventPager } from '@/components/events/event-pager';
+import { useFilterLoad } from '@/lib/use-filter-load';
+import { useChartLoad } from '@/lib/use-chart-load';
+import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { LoadNotice } from '@/components/ui/load-notice';
+import { FilterChips, type FilterChip } from '@/components/ui/filter-chips';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { BarList } from '@/components/ui/bar-list';
@@ -53,6 +58,7 @@ import { ColumnDef } from '@tanstack/react-table';
 import { Input, Textarea } from '@/components/ui/input';
 import { FilterBar, FilterButton, FilterSelect } from '@/components/ui/filter-bar';
 import { Button } from '@/components/ui/button';
+import { deviceOptionLabel, retiredSuffix } from '@/lib/device-label';
 
 type AlertsTab = 'open' | 'incidents' | 'history';
 
@@ -358,8 +364,10 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   });
   const devices = useMemo(() => devicesRes ?? [], [devicesRes]);
   const sites = useMemo(() => sitesRes ?? [], [sitesRes]);
+  // id → retirement time, so a label can name the day (two retirements of
+  // the same name are told apart).
   const retiredDeviceIds = useMemo(
-    () => new Set(devices.filter((d) => d.retired_at).map((d) => d.id)),
+    () => new Map(devices.filter((d) => d.retired_at).map((d) => [d.id, d.retired_at ?? null])),
     [devices],
   );
 
@@ -381,43 +389,69 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   const rawAlertType = sanitizeAlertType(searchParams.get('alert_type'));
   const urlFilters = useMemo(() => parseAlertUrlFilters(searchParams), [searchParams]);
 
-  const {
-    data: stats,
-    isLoading: statsLoading,
-    isError: statsError,
-    error: statsErrorValue,
-    refetch: refetchStats,
-  } = useQuery({
-    queryKey: ['alert-stats', hours, urlFilters.deviceId],
-    queryFn: () =>
+  const statsKey = ['alert-stats', hours, urlFilters.deviceId] as const;
+  const statsQuery = useQuery({
+    queryKey: statsKey,
+    queryFn: ({ signal }) =>
       apiFetch<AlertStats>(
         `/admin/api/alerts/stats?hours=${hours}${urlFilters.deviceId ? `&device_id=${urlFilters.deviceId}` : ''}`,
+        { signal },
       ),
     refetchInterval: 30_000,
+    // A new window keeps the previous chart under the overlay (with Cancel).
+    placeholderData: keepPreviousData,
   });
+  const statsLoad = useChartLoad({
+    query: statsQuery,
+    queryKey: statsKey,
+    what: 'alert volume',
+    emptyMessage: 'No alerts in this window.',
+    enabled: !trendType,
+  });
+  const stats = statsLoad.data;
+  const { error: statsErrorValue, refetch: refetchStats } = statsQuery;
+  // Nothing to show and the request failed: say so, with Retry.
+  const statsError = statsQuery.isError && stats === undefined;
 
-  const {
-    data: typeStats,
-    isFetching: typeStatsLoading,
-    isError: typeStatsError,
-    error: typeStatsErrorValue,
-    refetch: refetchTypeStats,
-  } = useQuery({
-    queryKey: ['alert-stats-type', hours, urlFilters.deviceId, trendType],
-    queryFn: () =>
+  const typeStatsKey = ['alert-stats-type', hours, urlFilters.deviceId, trendType] as const;
+  const typeStatsQuery = useQuery({
+    queryKey: typeStatsKey,
+    queryFn: ({ signal }) =>
       apiFetch<AlertStats>(
         `/admin/api/alerts/stats?hours=${hours}&alert_type=${encodeURIComponent(trendType)}${
           urlFilters.deviceId ? `&device_id=${urlFilters.deviceId}` : ''
         }`,
+        { signal },
       ),
     enabled: Boolean(trendType),
     refetchInterval: 30_000,
-    placeholderData: (previous) => previous,
+    placeholderData: keepPreviousData,
   });
+  const typeStatsLoad = useChartLoad({
+    query: typeStatsQuery,
+    queryKey: typeStatsKey,
+    what: `volume for ${trendType}`,
+    emptyMessage: 'No alerts in this window.',
+    enabled: Boolean(trendType),
+  });
+  const typeStats = typeStatsLoad.data;
+  const {
+    isFetching: typeStatsLoading,
+    error: typeStatsErrorValue,
+    refetch: refetchTypeStats,
+  } = typeStatsQuery;
+  const typeStatsError = typeStatsQuery.isError && typeStats === undefined;
 
   // The volume card, total and severity tiles follow the selected type; the
   // by-type distribution always stays fleet-wide.
   const activeStats = trendType ? typeStats : stats;
+  const activeLoad = trendType ? typeStatsLoad : statsLoad;
+  const volumeHostRef = useRef<HTMLDivElement | null>(null);
+  const activeQuery = trendType ? typeStatsQuery : statsQuery;
+  // The tiles carry no window of their own: they show numbers only when
+  // they answer the window (and type) the controls name now.
+  const tilesCurrent = activeQuery.data !== undefined && !activeQuery.isPlaceholderData;
+  const statsLoading = activeQuery.isFetching && !tilesCurrent;
 
   /*
    * The types the page offers.
@@ -459,12 +493,9 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
    * Reset during render (not in an effect), so no request goes out with the
    * new filters and the stale offset.
    */
-  const filterKey = [
-    urlFilters.deviceId,
-    urlFilters.siteId,
-    urlFilters.severity,
-    urlFilters.alertType,
-  ].join('|');
+  const filterKeyOf = (f: { deviceId: string; siteId: string; severity: string; alertType: string }) =>
+    [f.deviceId, f.siteId, f.severity, f.alertType].join('|');
+  const filterKey = filterKeyOf(urlFilters);
   const [seenFilterKey, setSeenFilterKey] = useState(filterKey);
   if (seenFilterKey !== filterKey) {
     setSeenFilterKey(filterKey);
@@ -474,20 +505,53 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   }
 
   const offset = page * PAGE_SIZE;
-  const {
-    data: listRes,
-    isLoading,
-    isError: listError,
-    error: listErrorValue,
-    refetch: refetchList,
-  } = useQuery({
-    queryKey: ['alerts-list', acknowledged, filters, page],
-    queryFn: () =>
+  const listKey = ['alerts-list', acknowledged, filters, page] as const;
+  const listQuery = useQuery({
+    queryKey: listKey,
+    queryFn: ({ signal }) =>
       apiFetch<{ alerts?: AlertRow[]; total?: number }>(
         `/admin/api/alerts?${buildAlertQuery({ acknowledged, filters, offset, limit: PAGE_SIZE })}`,
+        { signal },
       ),
     refetchInterval: 15_000,
+    // A filter or page change keeps the previous rows under the overlay.
+    placeholderData: keepPreviousData,
   });
+  const { isLoading, error: listErrorValue, refetch: refetchList } = listQuery;
+  // Cancel and a failed load put the filters (the snoozed toggle and the
+  // page included) back to the rows on screen and say so, with Retry.
+  const listLoad = useFilterLoad({
+    query: listQuery,
+    queryKey: listKey,
+    filters: { filters, page },
+    restore: ({ filters: f, page: p }) => {
+      setIncludeSnoozed(f.includeSnoozed);
+      setSeenFilterKey(filterKeyOf(f));
+      setPage(p);
+      setSelected(new Set());
+      setSelectAllMatching(false);
+      setSearchParams(
+        (current) =>
+          writeAlertUrlFilters(
+            current,
+            {
+              deviceId: f.deviceId,
+              siteId: f.siteId,
+              severity: f.severity,
+              alertType: f.alertType,
+              acknowledged: acknowledged ? 'true' : 'false',
+            },
+            { alertTypes: knownTypes },
+          ),
+        { replace: true },
+      );
+    },
+    what: 'alerts',
+    label: 'Loading alerts…',
+  });
+  const listRes = listLoad.data;
+  const listError = listLoad.showError;
+  const listHostRef = useRef<HTMLDivElement | null>(null);
 
   const alerts = useMemo(() => listRes?.alerts ?? [], [listRes]);
   const total = listRes?.total ?? 0;
@@ -848,7 +912,9 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
                 {device.text}
               </Link>
               {retiredDeviceIds.has(device.deviceId) ? (
-                <span className="ml-1 text-text-faint">(retired)</span>
+                <span className="ml-1 text-text-faint">
+                  {retiredSuffix(retiredDeviceIds.get(device.deviceId)).trim()}
+                </span>
               ) : null}
             </span>
           );
@@ -954,6 +1020,48 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   );
   const maxBar = Math.max(1, ...bars.map((b) => b.count));
 
+  // The active filters at a glance, each removable on its own.
+  const filterChips: FilterChip[] = [];
+  if (filters.deviceId) {
+    const device = devices.find((d) => String(d.id) === filters.deviceId);
+    filterChips.push({
+      key: 'device',
+      label: `Device: ${device ? deviceOptionLabel(device) : `#${filters.deviceId}`}`,
+      onRemove: () => updateFilters({ deviceId: '' }),
+    });
+  }
+  if (filters.siteId) {
+    const site = sites.find((x) => String(x.id) === filters.siteId);
+    filterChips.push({
+      key: 'site',
+      label: `Site: ${
+        filters.siteId === 'unassigned' ? 'Unassigned' : (site?.name ?? `#${filters.siteId}`)
+      }`,
+      onRemove: () => updateFilters({ siteId: '' }),
+    });
+  }
+  if (filters.severity) {
+    filterChips.push({
+      key: 'severity',
+      label: `Severity: ${filters.severity}`,
+      onRemove: () => updateFilters({ severity: '' }),
+    });
+  }
+  if (filters.alertType) {
+    filterChips.push({
+      key: 'type',
+      label: `Type: ${filters.alertType}`,
+      onRemove: () => updateFilters({ alertType: '' }),
+    });
+  }
+  if (filters.includeSnoozed) {
+    filterChips.push({
+      key: 'snoozed',
+      label: 'Including snoozed',
+      onRemove: () => updateFilters({ includeSnoozed: false }),
+    });
+  }
+
   // A range/device change can drop the selected type from the window; leaving
   // the state set would render a controlled select with no matching option.
   useEffect(() => {
@@ -995,28 +1103,28 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
               <div className="text-[10px] uppercase text-text-faint">Alerts in {range}</div>
               <div className="mt-0.5 font-mono text-xl font-bold text-text">
                 <SkeletonValue loading={statsLoading} width="w-12" />
-                {statsLoading ? null : (activeStats?.total ?? 0)}
+                {statsLoading ? null : tilesCurrent ? (activeStats?.total ?? 0) : '—'}
               </div>
             </div>
             <div className="rounded-xl border border-border bg-bg-card p-3.5">
               <div className="text-[10px] uppercase text-text-faint">Critical</div>
               <div className="mt-0.5 font-mono text-xl font-bold text-sig-crit-text">
                 <SkeletonValue loading={statsLoading} width="w-10" />
-                {statsLoading ? null : severityCounts.critical}
+                {statsLoading ? null : tilesCurrent ? severityCounts.critical : '—'}
               </div>
             </div>
             <div className="rounded-xl border border-border bg-bg-card p-3.5">
               <div className="text-[10px] uppercase text-text-faint">Warning</div>
               <div className="mt-0.5 font-mono text-xl font-bold text-sig-warn-text">
                 <SkeletonValue loading={statsLoading} width="w-10" />
-                {statsLoading ? null : severityCounts.warning}
+                {statsLoading ? null : tilesCurrent ? severityCounts.warning : '—'}
               </div>
             </div>
             <div className="rounded-xl border border-border bg-bg-card p-3.5">
               <div className="text-[10px] uppercase text-text-faint">Info</div>
               <div className="mt-0.5 font-mono text-xl font-bold text-accent">
                 <SkeletonValue loading={statsLoading} width="w-10" />
-                {statsLoading ? null : severityCounts.info}
+                {statsLoading ? null : tilesCurrent ? severityCounts.info : '—'}
               </div>
             </div>
           </div>
@@ -1062,7 +1170,8 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
                 </div>
               </div>
             </div>
-            {typeStatsError ? (
+            <LoadNotice notice={activeLoad.chartProps.notice} className="mb-2" />
+            {trendType && typeStatsError ? (
               <div
                 role="alert"
                 className="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px] text-sig-crit-text"
@@ -1081,29 +1190,42 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
                   Retry
                 </button>
               </div>
-            ) : bars.length === 0 ? (
-              <p className="py-3 text-center text-[11px] text-text-faint">
-                No alerts in this window.
-              </p>
             ) : (
-              <div
-                className="flex items-end gap-1.5 overflow-x-auto pb-1"
-                style={{ height: 90 }}
-              >
-                {bars.map((bar, idx) => (
+              <div className="fwmon-load-host" ref={volumeHostRef}>
+                {bars.length === 0 ? (
+                  <p className="py-3 text-center text-[11px] text-text-faint">
+                    {activeLoad.chartProps.isLoading
+                      ? 'Loading…'
+                      : (activeLoad.chartProps.emptyMessage ?? 'No alerts in this window.')}
+                  </p>
+                ) : (
                   <div
-                    key={`${bar.label}-${idx}`}
-                    className="flex min-w-[28px] flex-1 flex-col items-center gap-1"
+                    className="flex items-end gap-1.5 overflow-x-auto pb-1"
+                    style={{ height: 90 }}
                   >
-                    <div className="text-[9px] font-mono text-text-faint">{bar.count}</div>
-                    <div
-                      className="w-full rounded-t bg-accent/70"
-                      style={{ height: `${Math.max(2, (bar.count / maxBar) * 52)}px` }}
-                      title={`${bar.label}: ${bar.count}`}
-                    />
-                    <div className="font-mono text-[9px] text-text-faint">{bar.label}</div>
+                    {bars.map((bar, idx) => (
+                      <div
+                        key={`${bar.label}-${idx}`}
+                        className="flex min-w-[28px] flex-1 flex-col items-center gap-1"
+                      >
+                        <div className="text-[9px] font-mono text-text-faint">{bar.count}</div>
+                        <div
+                          className="w-full rounded-t bg-accent/70"
+                          style={{ height: `${Math.max(2, (bar.count / maxBar) * 52)}px` }}
+                          title={`${bar.label}: ${bar.count}`}
+                        />
+                        <div className="font-mono text-[9px] text-text-faint">{bar.label}</div>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
+                <LoadingOverlay
+                  active={activeLoad.chartProps.isLoading}
+                  label="Loading alert volume…"
+                  dim={bars.length > 0}
+                  hostRef={volumeHostRef}
+                  onCancel={activeLoad.chartProps.onCancelLoad}
+                />
               </div>
             )}
           </div>
@@ -1139,8 +1261,7 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
           )}
           {devices.map((d) => (
             <option key={d.id} value={d.id}>
-              {d.name}
-              {d.retired_at ? ' (retired)' : ''}
+              {deviceOptionLabel(d)}
             </option>
           ))}
         </FilterSelect>
@@ -1203,6 +1324,11 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
           Clear
         </FilterButton>
       </FilterBar>
+      <FilterChips
+        chips={filterChips}
+        onClearAll={() => updateFilters(EMPTY_ALERT_FILTERS)}
+        testId="alerts-filter-chips"
+      />
 
       {selected.size > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2">
@@ -1269,57 +1395,62 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
         </div>
       )}
 
-      <ResponsiveDataView
-        data={alerts}
-        columns={columns}
-        isLoading={isLoading}
-        isError={listError}
-        error={listErrorValue}
-        onRetry={() => void refetchList()}
-        getRowId={(row) => String(row.id)}
-        onRowClick={(row) => onOpenAlert(row)}
-        emptyTitle={acknowledged ? 'No acknowledged alerts.' : 'No open alerts.'}
-        emptyDescription="Adjust the filters or widen the stats window."
-        renderMobileCard={(a) => {
-          const incidentId = alertIncidentId(a);
-          return (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-text">{a.alert_type}</span>
-                <span
-                  className={cn(
-                    'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
-                    SEVERITY_STYLE[a.severity] ?? 'bg-bg-panel text-text-dim',
-                  )}
-                >
-                  {a.severity}
-                </span>
+      <LoadNotice notice={listLoad.notice} />
+
+      <div className="fwmon-load-host" ref={listHostRef}>
+        <ResponsiveDataView
+          data={alerts}
+          columns={columns}
+          isLoading={isLoading}
+          isError={listError}
+          error={listErrorValue}
+          onRetry={() => void refetchList()}
+          getRowId={(row) => String(row.id)}
+          onRowClick={(row) => onOpenAlert(row)}
+          emptyTitle={acknowledged ? 'No acknowledged alerts.' : 'No open alerts.'}
+          emptyDescription="Adjust the filters or widen the stats window."
+          renderMobileCard={(a) => {
+            const incidentId = alertIncidentId(a);
+            return (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-text">{a.alert_type}</span>
+                  <span
+                    className={cn(
+                      'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
+                      SEVERITY_STYLE[a.severity] ?? 'bg-bg-panel text-text-dim',
+                    )}
+                  >
+                    {a.severity}
+                  </span>
+                </div>
+                {incidentId !== null && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenIncident(null, incidentId);
+                    }}
+                    aria-label={`Open incident ${incidentId}`}
+                    className="rounded bg-sig-crit/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sig-crit-text"
+                  >
+                    INC#{incidentId}
+                  </button>
+                )}
+                <p className="line-clamp-2 text-[11px] text-text-dim">{a.message}</p>
+                <div className="flex items-center justify-between font-mono text-[10px] text-text-faint">
+                  <span>
+                    {alertDeviceLabel(a).text}
+                    {a.site_name ? ` · ${a.site_name}` : ''}
+                  </span>
+                  <span>{formatShortDateTime(a.timestamp || a.created_at)}</span>
+                </div>
               </div>
-              {incidentId !== null && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenIncident(null, incidentId);
-                  }}
-                  aria-label={`Open incident ${incidentId}`}
-                  className="rounded bg-sig-crit/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sig-crit-text"
-                >
-                  INC#{incidentId}
-                </button>
-              )}
-              <p className="line-clamp-2 text-[11px] text-text-dim">{a.message}</p>
-              <div className="flex items-center justify-between font-mono text-[10px] text-text-faint">
-                <span>
-                  {alertDeviceLabel(a).text}
-                  {a.site_name ? ` · ${a.site_name}` : ''}
-                </span>
-                <span>{formatShortDateTime(a.timestamp || a.created_at)}</span>
-              </div>
-            </div>
-          );
-        }}
-      />
+            );
+          }}
+        />
+        <LoadingOverlay {...listLoad.overlay} hostRef={listHostRef} />
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] text-text-dim">

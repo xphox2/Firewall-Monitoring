@@ -478,6 +478,26 @@ export function flowReclassText(v?: FlowReclassStatus | null): string {
   }
 }
 
+/** The classic console's hint for a reclassification run with no networks listed. */
+export const FLOW_RECLASS_EMPTY_LIST_HINT =
+  'Add your public networks above, save, and press Reapply — the running job restarts with them.';
+
+/**
+ * Whether to show FLOW_RECLASS_EMPTY_LIST_HINT (port of `loadFlowReclassStatus`,
+ * admin-main.js): a reclassification is running (not done, not the summary
+ * rebuild that follows it) while the SAVED network list is empty - the run is
+ * then rewriting history with the private ranges only, which is rarely what
+ * the operator meant.
+ */
+export function flowReclassNeedsNetworks(
+  v: FlowReclassStatus | null | undefined,
+  savedNetworks: string,
+): boolean {
+  if (!v || Array.isArray(v) || !v.phase) return false;
+  if (v.phase === 'done' || v.phase === 'rebuilding') return false;
+  return savedNetworks.trim() === '';
+}
+
 export function samplingChipText(stats: FlowStats | undefined, isError = false): string {
   if (!stats || isError) return '--';
   const lo = Math.max(1, Math.round(stats.sampling_rate_min || 0));

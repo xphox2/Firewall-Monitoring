@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  connectionTypeBadge,
   CONNECTION_TRAFFIC_RANGES,
   buildTunnelPathModel,
   connectionDeviceName,
@@ -271,5 +272,25 @@ describe('buildTunnelPathModel', () => {
   it('is empty for no detail and for null lists', () => {
     expect(buildTunnelPathModel(undefined)).toEqual([]);
     expect(buildTunnelPathModel({ source_tunnels: null, dest_tunnels: null, phase2_matches: null })).toEqual([]);
+  });
+});
+
+describe('connectionTypeBadge', () => {
+  it('names the types the way the classic console did', () => {
+    expect(connectionTypeBadge('ipsec').label).toBe('IPSec');
+    expect(connectionTypeBadge('ssl').label).toBe('SSL VPN');
+    expect(connectionTypeBadge('L2VLAN').label).toBe('L2VLAN');
+    expect(connectionTypeBadge('l3ipvlan').label).toBe('L3IPVLAN');
+  });
+
+  it('colours a type with a theme token, never a raw hex', () => {
+    expect(connectionTypeBadge('ipsec').colour).toMatch(/^var\(--fwmon-/);
+    expect(connectionTypeBadge('mystery').colour).toMatch(/^var\(--fwmon-/);
+  });
+
+  it('keeps an unknown type as written and an empty one as Unknown', () => {
+    expect(connectionTypeBadge('mystery').label).toBe('mystery');
+    expect(connectionTypeBadge('').label).toBe('Unknown');
+    expect(connectionTypeBadge(null).label).toBe('Unknown');
   });
 });

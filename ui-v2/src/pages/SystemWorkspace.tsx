@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams } from 'react-router';
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -24,7 +24,11 @@ import { roleGate, roleRequirement, useSession } from '@/lib/role-gate';
 import { leaveGuardMessage, useLeaveGuard } from '@/lib/leave-guard';
 import { usePasskeyConfig } from '@/lib/passkey-config';
 import { timezoneError, timezoneOptions } from '@/lib/timezones';
-import { flowReclassText } from '@/lib/flow-view';
+import {
+  FLOW_RECLASS_EMPTY_LIST_HINT,
+  flowReclassNeedsNetworks,
+  flowReclassText,
+} from '@/lib/flow-view';
 import type { FlowReclassStatus } from '@/lib/flows';
 import { useTheme } from '@/lib/theme';
 import {
@@ -52,8 +56,22 @@ import { useToast } from '@/components/ui/toast';
 import { ColumnDef } from '@tanstack/react-table';
 import { Field } from '@/components/ui/field';
 import { Input, Select } from '@/components/ui/input';
-import { FilterButton, FilterSelect } from '@/components/ui/filter-bar';
+import { FilterSelect } from '@/components/ui/filter-bar';
 import { Button } from '@/components/ui/button';
+import { useFilterLoad } from '@/lib/use-filter-load';
+import {
+  REPORT_PREVIEW_DEBOUNCE_MS,
+  reportExportName,
+  reportFrameHeight,
+  reportPreviewPath,
+  sameReportChoice,
+  type ReportChoice,
+  type ReportLayout,
+  type ReportPeriod,
+  type ReportTheme,
+} from '@/lib/report-preview';
+import { LoadNotice } from '@/components/ui/load-notice';
+import { FilterChips, type FilterChip } from '@/components/ui/filter-chips';
 
 type SystemSubTab = 'users' | 'tokens' | 'display' | 'reports' | 'audit' | 'profile';
 
@@ -1436,6 +1454,16 @@ function DisplayAndFlowsSubTab() {
             {reclassText}
           </p>
         )}
+        {/* Judged on the SAVED list, once it is known (an unloaded list reads empty). */}
+        {settingsList !== undefined &&
+          flowReclassNeedsNetworks(reclassStatus, serverMap.flow_internal_networks ?? '') && (
+            <p
+              data-testid="flow-reclass-empty-hint"
+              className="rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text"
+            >
+              {FLOW_RECLASS_EMPTY_LIST_HINT}
+            </p>
+          )}
 
         <div>
           <Field
@@ -1729,16 +1757,89 @@ function EmailReportsSubTab() {
   }, [settingsList]);
 
   const [draft, setDraft] = useState<Record<string, string>>({});
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewHtml, setPreviewHtml] = useState('');
   // The preview's own parameters. The server takes `period`, `theme` and
   // `layout`; without them the preview is always the daily dark web one.
-  const [previewPeriod, setPreviewPeriod] = useState<'daily' | 'weekly'>('daily');
+  const [previewPeriod, setPreviewPeriod] = useState<ReportPeriod>('daily');
   // The preview follows the console's Day/Night theme until a theme is picked.
-  const [pickedPreviewTheme, setPickedPreviewTheme] = useState<'dark' | 'light' | null>(null);
-  const previewTheme: 'dark' | 'light' = pickedPreviewTheme ?? (appTheme === 'light' ? 'light' : 'dark');
-  const setPreviewTheme = setPickedPreviewTheme;
-  const [previewLayout, setPreviewLayout] = useState<'web' | 'email'>('web');
+  const [pickedPreviewTheme, setPickedPreviewTheme] = useState<ReportTheme | null>(null);
+  const appReportTheme: ReportTheme = appTheme === 'light' ? 'light' : 'dark';
+  const previewTheme: ReportTheme = pickedPreviewTheme ?? appReportTheme;
+  const [previewLayout, setPreviewLayout] = useState<ReportLayout>('web');
+
+  /*
+   * The report is built inline, as the classic console did, and rebuilt when
+   * the period, theme or layout changes - after a short pause, so stepping
+   * through the choices builds once. `applied` is the choice the build is
+   * for; the controls above may run ahead of it for that pause.
+   */
+  const wanted: ReportChoice = useMemo(
+    () => ({ period: previewPeriod, theme: previewTheme, layout: previewLayout }),
+    [previewPeriod, previewTheme, previewLayout],
+  );
+  const [applied, setApplied] = useState<ReportChoice>(wanted);
+  useEffect(() => {
+    if (sameReportChoice(wanted, applied)) return undefined;
+    const timer = window.setTimeout(() => setApplied(wanted), REPORT_PREVIEW_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [wanted, applied]);
+
+  const previewKey = ['report-preview', applied.period, applied.theme, applied.layout] as const;
+  const previewQuery = useQuery({
+    queryKey: previewKey,
+    // PreviewReport answers {subject, html} in the envelope. The signal makes
+    // Cancel (and leaving the tab) really stop the fleet-wide build.
+    queryFn: async ({ signal }) => {
+      const res = await apiFetch<{ subject?: string; html?: string } | null>(
+        reportPreviewPath(applied),
+        { signal },
+      );
+      if (!res?.html) throw new Error('The server returned an empty report');
+      return { html: res.html, period: applied.period };
+    },
+    // The previous report stays on screen under the overlay while the next
+    // one builds; the build is expensive, so it is not repeated on focus.
+    placeholderData: keepPreviousData,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const previewLoad = useFilterLoad({
+    query: previewQuery,
+    queryKey: previewKey,
+    filters: applied,
+    // Cancel / failure: the controls go back to the report on screen.
+    restore: (choice) => {
+      setPreviewPeriod(choice.period);
+      setPreviewLayout(choice.layout);
+      // Still "follow the console theme" when that is what the shown report has.
+      setPickedPreviewTheme((picked) =>
+        picked === null && choice.theme === appReportTheme ? null : choice.theme,
+      );
+      setApplied(choice);
+    },
+    what: 'report',
+    label: 'Building the report…',
+  });
+  const shownReport = previewLoad.data;
+  // The shared overlay covers a CHANGE of choice; the first build and a
+  // Rebuild of the same choice are just as long, so every build is covered
+  // and cancellable (nothing refetches in the background).
+  const firstBuild = previewQuery.isFetching && !shownReport;
+  const previewHost = useRef<HTMLDivElement | null>(null);
+  const previewFrame = useRef<HTMLIFrameElement | null>(null);
+  const [frameHeight, setFrameHeight] = useState(reportFrameHeight(0));
+  const measureFrame = useCallback(() => {
+    // Same-origin (sandbox allows it, scripts stay off) so the height can be read.
+    const doc = previewFrame.current?.contentDocument;
+    if (!doc?.documentElement) return;
+    setFrameHeight(
+      reportFrameHeight(Math.max(doc.documentElement.scrollHeight, doc.body?.scrollHeight ?? 0)),
+    );
+  }, []);
+  useEffect(() => {
+    window.addEventListener('resize', measureFrame);
+    return () => window.removeEventListener('resize', measureFrame);
+  }, [measureFrame]);
 
   useEffect(() => {
     setDraft(serverMap);
@@ -1799,32 +1900,16 @@ function EmailReportsSubTab() {
     },
   });
 
-  const loadPreview = async (): Promise<string> => {
-    try {
-      // PreviewReport returns {success, data:{subject, html}} as JSON; putting
-      // the raw body in srcDoc rendered the JSON, not the report.
-      const params = new URLSearchParams({
-        period: previewPeriod,
-        theme: previewTheme,
-        layout: previewLayout,
-      });
-      const res = await fetch(`/admin/api/reports/preview?${params.toString()}`, {
-        credentials: 'same-origin',
-      });
-      if (!res.ok) throw new Error(`Preview failed (${res.status})`);
-      const body = (await res.json()) as { data?: { html?: string } };
-      const html = body.data?.html ?? '<p>Report preview returned no HTML.</p>';
-      setPreviewHtml(html);
-      setPreviewOpen(true);
-      return html;
-    } catch (err) {
-      toast({
-        title: 'Preview failed',
-        description: err instanceof Error ? err.message : 'Unable to load preview',
-        variant: 'error',
-      });
-      return '';
-    }
+  // The exports use the report ON SCREEN (and its period), never a build
+  // that is still running or was cancelled.
+  const reportOnScreen = (): { html: string; period: ReportPeriod } | null => {
+    if (shownReport?.html) return shownReport;
+    toast({
+      title: 'Load the report first',
+      description: 'The preview has not been built yet.',
+      variant: 'warning',
+    });
+    return null;
   };
 
   /**
@@ -1834,9 +1919,10 @@ function EmailReportsSubTab() {
    * iframe, which is why the report HTML carries the print stylesheet. So
    * the PDF is the browser's own print-to-PDF of the preview.
    */
-  const exportPdf = async () => {
-    const html = previewHtml || (await loadPreview());
-    if (!html) return;
+  const exportPdf = () => {
+    const report = reportOnScreen();
+    if (!report) return;
+    const { html } = report;
     // A hidden iframe with the report, printed and removed. Printing the
     // visible preview would print the drawer around it.
     const frame = document.createElement('iframe');
@@ -1879,14 +1965,14 @@ function EmailReportsSubTab() {
    * The legacy console downloaded the report as a file. It is a Blob of the
    * same HTML the preview renders.
    */
-  const exportHtml = async () => {
-    const html = previewHtml || (await loadPreview());
-    if (!html) return;
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const exportHtml = () => {
+    const report = reportOnScreen();
+    if (!report) return;
+    const blob = new Blob([report.html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `fwmon-report-${previewPeriod}-${new Date().toISOString().slice(0, 10)}.html`;
+    link.download = reportExportName(report.period, new Date());
     // Safari will not download from a detached anchor, and revoking the URL
     // before the download starts aborts it in Firefox.
     document.body.appendChild(link);
@@ -1905,7 +1991,7 @@ function EmailReportsSubTab() {
               Automated daily or weekly fleet health, bandwidth, SLA, and alert digest emails.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/*
               The period the report is built for. It is the SAME value the
               preview renders and the same value "Send Now" emails, so what
@@ -1913,28 +1999,41 @@ function EmailReportsSubTab() {
             */}
             <FilterSelect
               value={previewPeriod}
-              onChange={(e) => {
-                setPreviewPeriod(e.target.value as 'daily' | 'weekly');
-                // The exports reuse the last rendered preview; one built for
-                // the other period must not go out under this period's name.
-                setPreviewHtml('');
-              }}
+              onChange={(e) => setPreviewPeriod(e.target.value as ReportPeriod)}
               aria-label="Report period"
             >
               <option value="daily">Daily (last 24h)</option>
               <option value="weekly">Weekly (last 7d)</option>
             </FilterSelect>
+            <FilterSelect
+              value={previewTheme}
+              onChange={(e) => setPickedPreviewTheme(e.target.value as ReportTheme)}
+              aria-label="Report preview theme"
+            >
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+            </FilterSelect>
+            <FilterSelect
+              value={previewLayout}
+              onChange={(e) => setPreviewLayout(e.target.value as ReportLayout)}
+              aria-label="Report preview layout"
+              title="Web = interactive preview; Email = the exact HTML recipients get, including chart images"
+            >
+              <option value="web">Web</option>
+              <option value="email">Email</option>
+            </FilterSelect>
             <button
               type="button"
-              onClick={() => void loadPreview()}
-              className="flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-hover"
+              disabled={previewQuery.isFetching}
+              onClick={() => void previewQuery.refetch()}
+              className="flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-hover disabled:opacity-50"
             >
               <Eye className="h-3.5 w-3.5 text-accent" />
-              Preview HTML
+              Rebuild
             </button>
             <button
               type="button"
-              onClick={() => void exportPdf()}
+              onClick={exportPdf}
               className="flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-hover"
             >
               <FileDown className="h-3.5 w-3.5 text-accent" />
@@ -1942,7 +2041,7 @@ function EmailReportsSubTab() {
             </button>
             <button
               type="button"
-              onClick={() => void exportHtml()}
+              onClick={exportHtml}
               className="flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-hover"
             >
               <FileDown className="h-3.5 w-3.5 text-accent" />
@@ -2078,50 +2177,61 @@ function EmailReportsSubTab() {
         </fieldset>
       </div>
 
-      <SlideOverDrawer
-        open={previewOpen}
-        onOpenChange={setPreviewOpen}
-        title="Executive Report HTML Preview"
-        size="2xl"
+      <section
+        aria-labelledby="report-preview-heading"
+        className="rounded-xl border border-border bg-bg-card p-3 space-y-2"
       >
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <FilterSelect
-            value={previewPeriod}
-            onChange={(e) => setPreviewPeriod(e.target.value as 'daily' | 'weekly')}
-            aria-label="Preview period"
-          >
-            <option value="daily">Daily</option>
-            <option value="weekly">Weekly</option>
-          </FilterSelect>
-          <FilterSelect
-            value={previewTheme}
-            onChange={(e) => setPreviewTheme(e.target.value as 'dark' | 'light')}
-            aria-label="Preview theme"
-          >
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </FilterSelect>
-          <FilterSelect
-            value={previewLayout}
-            onChange={(e) => setPreviewLayout(e.target.value as 'web' | 'email')}
-            aria-label="Preview layout"
-          >
-            <option value="web">Web</option>
-            <option value="email">Email</option>
-          </FilterSelect>
-          <FilterButton onClick={() => void loadPreview()}>
-            Re-render
-          </FilterButton>
-        </div>
-        <div className="rounded-lg border border-border overflow-hidden bg-white">
-          <iframe
-            title="Report Preview"
-            srcDoc={previewHtml}
-            className="w-full h-[640px] border-0"
-            sandbox=""
+        <h3 id="report-preview-heading" className="px-1 text-xs font-semibold text-text">
+          Report preview
+        </h3>
+        <LoadNotice notice={previewLoad.notice} />
+        <div
+          ref={previewHost}
+          className="fwmon-load-host relative overflow-hidden rounded-lg border border-border bg-bg-panel"
+          data-testid="report-preview"
+        >
+          {shownReport ? (
+            <iframe
+              ref={previewFrame}
+              title="Report preview"
+              srcDoc={shownReport.html}
+              onLoad={() => {
+                measureFrame();
+                // Charts and images settle a moment after load.
+                window.setTimeout(measureFrame, 250);
+              }}
+              style={{ height: frameHeight }}
+              className="block w-full border-0"
+              // Same-origin only, so the frame can be measured; no scripts,
+              // forms, popups or navigation of this page.
+              sandbox="allow-same-origin"
+            />
+          ) : previewLoad.showError ? (
+            <div role="alert" className="flex flex-col items-center gap-2 p-10 text-center text-xs text-sig-crit-text">
+              <span>
+                Could not build the report:{' '}
+                {previewQuery.error instanceof Error ? previewQuery.error.message : 'error'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void previewQuery.refetch()}
+                className="rounded border border-sig-crit/40 bg-bg-panel px-2 py-0.5 font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <p className="p-10 text-center text-xs text-text-dim">
+              {previewLoad.notice && !firstBuild ? 'Load cancelled.' : 'Building the report…'}
+            </p>
+          )}
+          <LoadingOverlay
+            {...previewLoad.overlay}
+            active={previewQuery.isFetching}
+            hostRef={previewHost}
           />
         </div>
-      </SlideOverDrawer>
+      </section>
 
       <StickySaveBar
         isDirty={scheduleGate.allowed && dirtyKeys.length > 0}
@@ -2160,13 +2270,18 @@ function AuditLogSubTab() {
   const [selectedEntry, setSelectedEntry] = useState<AuditLogEntry | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
 
+  // A Cancel or a failed load puts the filters back to the rows on screen,
+  // page included: the page reset below then lands on that page, not 0.
+  const restoringPage = useRef<number | null>(null);
+
   // Back/Forward (or a pasted link) changed the URL: the boxes follow it.
   useEffect(() => {
     // Only when the URL really differs from the box: a trailing space typed
     // mid-word must not be eaten by the committed (trimmed) value.
     setActorText((text) => (text.trim() === filters.actor ? text : filters.actor));
     setActionText((text) => (text.trim() === filters.action ? text : filters.action));
-    setPage(0);
+    setPage(restoringPage.current ?? 0);
+    restoringPage.current = null;
   }, [filters.actor, filters.action, filters.hours]);
 
   const commit = (next: Partial<typeof filters>) => {
@@ -2186,17 +2301,8 @@ function AuditLogSubTab() {
   }, [actorText, actionText]);
 
   const offset = page * AUDIT_PAGE_SIZE;
-  const queryClient = useQueryClient();
   const queryKey = ['audit-logs', filters.actor, filters.action, filters.hours, page] as const;
-  const {
-    data: auditRes,
-    isLoading,
-    isError,
-    error,
-    isFetching,
-    isPlaceholderData,
-    refetch,
-  } = useQuery({
+  const auditQuery = useQuery({
     queryKey,
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({
@@ -2215,6 +2321,25 @@ function AuditLogSubTab() {
     // instead of blanking the table.
     placeholderData: keepPreviousData,
   });
+  const { isLoading, error, isFetching, refetch } = auditQuery;
+  const auditLoad = useFilterLoad({
+    query: auditQuery,
+    queryKey,
+    filters: { ...filters, page },
+    restore: (f) => {
+      const changed =
+        f.actor !== filters.actor || f.action !== filters.action || f.hours !== filters.hours;
+      if (changed) {
+        restoringPage.current = f.page;
+        commit({ actor: f.actor, action: f.action, hours: f.hours });
+      } else {
+        setPage(f.page);
+      }
+    },
+    what: 'audit log',
+    label: 'Loading audit entries…',
+  });
+  const auditRes = auditLoad.data;
 
   const logs: AuditLogEntry[] = useMemo(() => {
     if (Array.isArray(auditRes)) return auditRes;
@@ -2226,10 +2351,11 @@ function AuditLogSubTab() {
       offset + logs.length + (logs.length === AUDIT_PAGE_SIZE ? 1 : 0)
     : Number(auditRes?.total ?? logs.length) || 0;
 
-  const loadingNewFilter = isFetching && isPlaceholderData;
-  const chips = auditFilterChips(filters);
-  // A failed reload with rows still on screen: say so, keep the rows.
-  const staleError = isError && logs.length > 0;
+  const chips: FilterChip[] = auditFilterChips(filters).map((chip) => ({
+    key: chip.key,
+    label: chip.label,
+    onRemove: () => commit({ [chip.key]: DEFAULT_AUDIT_FILTERS[chip.key] }),
+  }));
 
   const columns = useMemo<ColumnDef<AuditLogEntry, unknown>[]>(
     () => [
@@ -2361,54 +2487,16 @@ function AuditLogSubTab() {
       </div>
 
       {/* The active filters at a glance, each removable on its own. */}
-      {chips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5" aria-label="Active filters">
-          {chips.map((chip) => (
-            <button
-              key={chip.key}
-              type="button"
-              onClick={() => commit({ [chip.key]: DEFAULT_AUDIT_FILTERS[chip.key] })}
-              aria-label={`Remove filter ${chip.label}`}
-              className="inline-flex items-center gap-1 rounded-full border border-border bg-bg-panel px-2 py-0.5 text-[11px] text-text-dim hover:text-text"
-            >
-              {chip.label}
-              <span aria-hidden="true">×</span>
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => commit(DEFAULT_AUDIT_FILTERS)}
-            className="text-[11px] font-medium text-accent-text underline-offset-2 hover:underline"
-          >
-            Clear all
-          </button>
-        </div>
-      )}
+      <FilterChips chips={chips} onClearAll={() => commit(DEFAULT_AUDIT_FILTERS)} />
 
-      {staleError && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text"
-        >
-          <span className="min-w-0 flex-1">
-            Could not load the audit log — showing the previous results.
-          </span>
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            className="rounded border border-sig-warn/40 bg-bg-panel px-2 py-0.5 font-semibold"
-          >
-            Retry
-          </button>
-        </div>
-      )}
+      <LoadNotice notice={auditLoad.notice} />
 
       <div className="fwmon-load-host" ref={hostRef}>
         <ResponsiveDataView
           data={logs}
           columns={columns}
           isLoading={isLoading}
-          isError={isError && logs.length === 0}
+          isError={auditLoad.showError}
           error={error}
           onRetry={() => void refetch()}
           onRowClick={(row) => setSelectedEntry(row)}
@@ -2430,12 +2518,7 @@ function AuditLogSubTab() {
             </div>
           )}
         />
-        <LoadingOverlay
-          active={loadingNewFilter}
-          label="Loading audit entries…"
-          hostRef={hostRef}
-          onCancel={() => void queryClient.cancelQueries({ queryKey: ['audit-logs'] })}
-        />
+        <LoadingOverlay {...auditLoad.overlay} hostRef={hostRef} />
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">

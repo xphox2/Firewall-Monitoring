@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { RadioTower } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { cn, formatDateTime, formatRelativeTime, formatShortDateTime } from '@/lib/utils';
+import { cn, formatDateTime, formatNumber, formatRelativeTime, formatShortDateTime } from '@/lib/utils';
 import { timeBucketSeries } from '@/lib/events';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { RefreshButton } from '@/components/ui/refresh-button';
@@ -20,6 +20,11 @@ import { FilterInput, FilterSearch, FilterSelect } from '@/components/ui/filter-
 import { parseTrapsUrlFilters, writeTrapsUrlFilters, type TrapsUrlFilters } from '@/lib/traps-url';
 import { hoursRangeLabel } from '@/lib/syslog-stats';
 import { useDebouncedText } from '@/lib/use-debounced-text';
+import { useFilterLoad } from '@/lib/use-filter-load';
+import { useChartLoad } from '@/lib/use-chart-load';
+import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { LoadNotice } from '@/components/ui/load-notice';
+import type { FilterChip } from '@/components/ui/filter-chips';
 
 interface TrapRow {
   id: number;
@@ -82,7 +87,8 @@ export function TrapsWorkspace() {
 
   // Any filter change - from the bar, the Back button or a link - starts
   // again at the first page.
-  const filterKey = [hours, deviceId, trapType, severityFilter].join('|');
+  const filterKeyOf = (f: TrapsUrlFilters) => [f.hours, f.deviceId, f.trapType, f.severity].join('|');
+  const filterKey = filterKeyOf(urlFilters);
   const [seenFilterKey, setSeenFilterKey] = useState(filterKey);
   if (seenFilterKey !== filterKey) {
     setSeenFilterKey(filterKey);
@@ -99,34 +105,65 @@ export function TrapsWorkspace() {
     [severityFilter, deviceId, trapType],
   );
 
-  const {
-    data: trapsRes,
-    isLoading,
-    isError: listError,
-    error: listErrorValue,
-    refetch: refetchList,
-  } = useQuery({
-    // `search` is client-side over the loaded page (the server ignores it).
-    queryKey: ['snmp-traps', hours, trapFilters, page],
-    queryFn: () => {
+  // `search` is client-side over the loaded page (the server ignores it).
+  const listKey = ['snmp-traps', hours, trapFilters, page] as const;
+  const listQuery = useQuery({
+    queryKey: listKey,
+    queryFn: ({ signal }) => {
       const params = buildTrapQuery(trapFilters, hours, LIST_PAGE_SIZE, page * LIST_PAGE_SIZE);
       // The endpoint answers a bare array (null for a nil slice).
-      return apiFetch<TrapRow[] | null>(`/admin/api/traps?${params.toString()}`);
+      return apiFetch<TrapRow[] | null>(`/admin/api/traps?${params.toString()}`, { signal });
     },
     refetchInterval: 15_000,
+    // A filter change keeps the previous rows under the loading overlay.
+    placeholderData: keepPreviousData,
   });
+  const { isLoading, error: listErrorValue, refetch: refetchList } = listQuery;
+  const listLoad = useFilterLoad({
+    query: listQuery,
+    queryKey: listKey,
+    filters: { ...urlFilters, page },
+    restore: (f) => {
+      setSeenFilterKey(filterKeyOf(f));
+      setPage(f.page);
+      setSearchParams(
+        (current) =>
+          writeTrapsUrlFilters(current, {
+            hours: f.hours,
+            deviceId: f.deviceId,
+            trapType: f.trapType,
+            severity: f.severity,
+          }),
+        { replace: true },
+      );
+    },
+    what: 'traps',
+    label: 'Loading traps…',
+  });
+  const trapsRes = listLoad.data;
+  const listHostRef = useRef<HTMLDivElement | null>(null);
 
-  const {
-    data: stats,
-    isError: statsError,
-    error: statsErrorValue,
-    isLoading: statsLoading,
-    refetch: refetchStats,
-  } = useQuery({
-    queryKey: ['trap-stats', hours],
-    queryFn: () => apiFetch<TrapStats | null>(`/admin/api/traps/stats?hours=${hours}`),
+  const statsKey = ['trap-stats', hours] as const;
+  const statsQuery = useQuery({
+    queryKey: statsKey,
+    queryFn: ({ signal }) =>
+      apiFetch<TrapStats | null>(`/admin/api/traps/stats?hours=${hours}`, { signal }),
     refetchInterval: 30_000,
+    placeholderData: keepPreviousData,
   });
+  const statsLoad = useChartLoad({
+    query: statsQuery,
+    queryKey: statsKey,
+    what: 'trap volume',
+    emptyMessage: 'No traps in this window.',
+  });
+  const stats = statsLoad.data;
+  const { error: statsErrorValue, refetch: refetchStats } = statsQuery;
+  const statsError = statsQuery.isError && stats === undefined;
+  // The tile carries no range of its own: it only shows a number that
+  // answers the window the pills name now.
+  const statsCurrent = statsQuery.data !== undefined && !statsQuery.isPlaceholderData;
+  const statsLoading = statsQuery.isFetching && !statsCurrent;
 
   const allTraps: TrapRow[] = useMemo(() => trapsRes ?? [], [trapsRes]);
 
@@ -237,6 +274,33 @@ export function TrapsWorkspace() {
     [],
   );
 
+  const extraChips: FilterChip[] = [
+    ...(severityFilter !== ''
+      ? [
+          {
+            key: 'severity',
+            label: `Severity: ${severityFilter}`,
+            onRemove: () => updateFilters({ severity: '' }),
+          },
+        ]
+      : []),
+    ...(trapType !== ''
+      ? [
+          {
+            key: 'trapType',
+            label: `Trap type: ${trapType}`,
+            onRemove: () => {
+              trapTypeBox.setDraft('');
+              updateFilters({ trapType: '' });
+            },
+          },
+        ]
+      : []),
+    ...(searchQuery.trim() !== ''
+      ? [{ key: 'search', label: `Search: ${searchQuery.trim()}`, onRemove: () => setSearchQuery('') }]
+      : []),
+  ];
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-border pb-3">
@@ -301,7 +365,7 @@ export function TrapsWorkspace() {
                 timestamps={chart.timestamps}
                 series={[{ label: 'Traps', color: 'var(--fwmon-series-3)', values: chart.values }]}
                 kind="count"
-                emptyMessage={statsLoading ? 'Loading…' : 'No traps in this window.'}
+                {...statsLoad.chartProps}
               />
             </div>
             <div className="space-y-3">
@@ -309,7 +373,7 @@ export function TrapsWorkspace() {
                 <div className="text-[10px] uppercase text-text-faint">Traps in {range}</div>
                 <div className="mt-0.5 font-mono text-lg font-bold text-text">
                   <SkeletonValue loading={statsLoading} width="w-12" height="1.25rem" />
-                  {statsLoading ? null : (stats?.total ?? 0).toLocaleString()}
+                  {statsLoading ? null : statsCurrent ? formatNumber(stats?.total ?? 0) : '—'}
                 </div>
               </div>
               <BarList title="Severity" rows={severityRows} empty="No severity data." />
@@ -336,6 +400,7 @@ export function TrapsWorkspace() {
           (trapTypeBox.draft.trim() !== '' ? 1 : 0) +
           (searchQuery.trim() !== '' ? 1 : 0)
         }
+        extraChips={extraChips}
         // The trap endpoint has no probe parameter.
         withProbe={false}
         testId="traps-filter-bar"
@@ -384,34 +449,39 @@ export function TrapsWorkspace() {
         />
       </EventFilterBar>
 
-      <ResponsiveDataView
-        data={traps}
-        columns={columns}
-        isLoading={isLoading}
-        isError={listError}
-        error={listErrorValue}
-        onRetry={() => void refetchList()}
-        onRowClick={(row) => setSelectedTrap(row)}
-        // With no total, a last page that came back exactly full leads to an
-        // empty one: that is the end of the list, not an empty window.
-        emptyTitle={
-          page > 0 && !needle
-            ? 'No more traps in this window.'
-            : 'No SNMP traps received in this window.'
-        }
-        renderMobileCard={(t) => (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-xs text-text">{t.trap_type || 'SNMP Trap'}</span>
-              <span className="font-mono text-[11px] text-text-dim">
-                {formatShortDateTime(t.timestamp)}
-              </span>
+      <LoadNotice notice={listLoad.notice} />
+
+      <div className="fwmon-load-host" ref={listHostRef}>
+        <ResponsiveDataView
+          data={traps}
+          columns={columns}
+          isLoading={isLoading}
+          isError={listLoad.showError}
+          error={listErrorValue}
+          onRetry={() => void refetchList()}
+          onRowClick={(row) => setSelectedTrap(row)}
+          // With no total, a last page that came back exactly full leads to an
+          // empty one: that is the end of the list, not an empty window.
+          emptyTitle={
+            page > 0 && !needle
+              ? 'No more traps in this window.'
+              : 'No SNMP traps received in this window.'
+          }
+          renderMobileCard={(t) => (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-xs text-text">{t.trap_type || 'SNMP Trap'}</span>
+                <span className="font-mono text-[11px] text-text-dim">
+                  {formatShortDateTime(t.timestamp)}
+                </span>
+              </div>
+              <div className="font-mono text-xs text-accent break-all">{t.trap_oid}</div>
+              {t.message && <div className="text-[11px] text-text-dim">{t.message}</div>}
             </div>
-            <div className="font-mono text-xs text-accent break-all">{t.trap_oid}</div>
-            {t.message && <div className="text-[11px] text-text-dim">{t.message}</div>}
-          </div>
-        )}
-      />
+          )}
+        />
+        <LoadingOverlay {...listLoad.overlay} hostRef={listHostRef} />
+      </div>
 
       <EventPager
         page={page}

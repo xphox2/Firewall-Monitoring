@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -13,6 +13,14 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   destructive?: boolean;
   pending?: boolean;
+  /**
+   * Holds the confirm button back (a check the action depends on has not
+   * passed); `confirmDisabledReason` says why, on the button.
+   */
+  confirmDisabled?: boolean;
+  confirmDisabledReason?: string;
+  /** What the operator must see before confirming, under the description. */
+  children?: ReactNode;
   onConfirm: () => void;
 }
 
@@ -30,6 +38,9 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   destructive = false,
   pending = false,
+  confirmDisabled = false,
+  confirmDisabledReason,
+  children,
   onConfirm,
 }: ConfirmDialogProps) {
   const contentRef = useRef<HTMLDivElement>(null);
@@ -71,6 +82,7 @@ export function ConfirmDialog({
               <Dialog.Description className="mt-1 text-xs leading-relaxed text-text-dim">
                 {description}
               </Dialog.Description>
+              {children ? <div className="mt-3">{children}</div> : null}
             </div>
           </div>
 
@@ -79,7 +91,8 @@ export function ConfirmDialog({
               <Button variant="secondary">{cancelLabel}</Button>
             </Dialog.Close>
             <Button
-              disabled={pending}
+              disabled={pending || confirmDisabled}
+              title={confirmDisabled ? confirmDisabledReason : undefined}
               onClick={onConfirm}
               variant={destructive ? 'destructive' : 'default'}
             >

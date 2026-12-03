@@ -232,7 +232,9 @@ export const WORKSPACES: NavWorkspace[] = [
         v1Path: '/admin/settings#retention',
         icon: HardDrive,
         description: 'Hot retention matrix, S3/B2/Local raw archive health, staging restores, and target config',
-        minRole: 'admin',
+        // Every role may read the retention windows (the server serves
+        // GET /settings/retention and /settings/syslog-retention to viewers);
+        // the archive tabs and every write stay admin-only on the page.
         keywords: ['retention', 'archive', 's3', 'backblaze', 'restore', 'storage', 'syslog months'],
       },
       {

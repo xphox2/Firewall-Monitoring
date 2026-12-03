@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
   deviceMatchedTunnels,
+  deviceOpenAlertsPath,
   formatUpDuration,
   linkState,
   offnetPeers,
@@ -122,7 +123,7 @@ export function MapVpnPanel({
             Open device
           </Link>
           <Link
-            to={`/alerts?device_id=${device.id}&acknowledged=false`}
+            to={deviceOpenAlertsPath(device.id)}
             className="rounded border border-border bg-bg-panel px-2.5 py-1 text-[11px] text-text hover:bg-bg-hover"
           >
             Open alerts

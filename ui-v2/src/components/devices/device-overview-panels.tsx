@@ -6,6 +6,14 @@ import { ZoomableChart, ZoomChip } from '@/components/devices/zoomable-chart';
 import type { ChartSeries } from '@/lib/chart';
 import type { ChartZoom } from '@/lib/device-charts';
 import type { DeviceSensor, DeviceSystemStatus } from '@/lib/device-detail';
+import type { FilterLoadNotice } from '@/lib/filter-load';
+
+/**
+ * The three telemetry charts share one hover cursor, as they did in the
+ * classic console: pointing at a CPU spike shows the traffic and the CPU
+ * breakdown at the same moment.
+ */
+const TELEMETRY_SYNC_KEY = 'device-telemetry';
 
 export interface DeviceOverviewCharts {
   timestamps: number[];
@@ -33,6 +41,9 @@ export function DeviceOverviewPanels({
   isLoading,
   error,
   onRetry,
+  onCancelLoad,
+  notice = null,
+  failedEmptyMessage,
   zoom = null,
   onZoom,
   onResetZoom,
@@ -45,6 +56,12 @@ export function DeviceOverviewPanels({
   error?: string | null;
   /** Re-run the failed history query. */
   onRetry?: () => void;
+  /** Stops the history request (the overlay's Cancel, and Escape). */
+  onCancelLoad?: () => void;
+  /** A load that did not land, shown once over the first chart. */
+  notice?: FilterLoadNotice | null;
+  /** Replaces the charts' "no history" text when the load was cancelled. */
+  failedEmptyMessage?: string;
   /**
    * The zoom window the three charts share, or null for the range preset.
    * A drag on ANY of the three re-queries the history for that window.
@@ -150,8 +167,12 @@ export function DeviceOverviewPanels({
                   series={charts.overview}
                   kind="percent"
                   isLoading={isLoading}
+                  onCancelLoad={onCancelLoad}
+                  notice={notice}
                   showHoverReadout
-                  emptyMessage="No status history in this range."
+                  syncKey={TELEMETRY_SYNC_KEY}
+                  seriesToggle
+                  emptyMessage={failedEmptyMessage ?? 'No status history in this range.'}
                 />,
               )}
             </div>
@@ -163,8 +184,11 @@ export function DeviceOverviewPanels({
                   series={charts.network}
                   kind="bps"
                   isLoading={isLoading}
+                  onCancelLoad={onCancelLoad}
                   showHoverReadout
-                  emptyMessage="No network history in this range."
+                  syncKey={TELEMETRY_SYNC_KEY}
+                  seriesToggle
+                  emptyMessage={failedEmptyMessage ?? 'No network history in this range.'}
                 />,
               )}
             </div>
@@ -179,8 +203,11 @@ export function DeviceOverviewPanels({
                   series={charts.cpu}
                   kind="percent"
                   isLoading={isLoading}
+                  onCancelLoad={onCancelLoad}
                   showHoverReadout
-                  emptyMessage="This device does not report a CPU breakdown."
+                  syncKey={TELEMETRY_SYNC_KEY}
+                  seriesToggle
+                  emptyMessage={failedEmptyMessage ?? 'This device does not report a CPU breakdown.'}
                 />,
               )}
             </div>

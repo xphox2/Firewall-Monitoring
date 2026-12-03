@@ -27,7 +27,10 @@ export function parseSyslogKeyValues(raw: string | null | undefined): ParsedSysl
   return parsed;
 }
 
-/** The fields worth showing first, in the classic console's order. */
+/**
+ * The labelled fields the detail panel shows, in the classic console's order
+ * (the same 37 keys). Everything else stays in the raw payload below the panel.
+ */
 export const SYSLOG_KEY_FIELDS = [
   'srcip',
   'srcport',
@@ -52,8 +55,20 @@ export const SYSLOG_KEY_FIELDS = [
   'virus',
   'file',
   'sig_name',
-  'service',
+  'signature',
+  'quarantined',
+  'url',
+  'method',
+  'user',
+  'srcuser',
+  'dstuser',
   'ha_role',
+  'cluster_state',
+  'change_reason',
+  'service',
+  'transport',
+  'srcname',
+  'dstname',
 ];
 
 export const SYSLOG_FIELD_LABELS: Record<string, string> = {
@@ -80,8 +95,20 @@ export const SYSLOG_FIELD_LABELS: Record<string, string> = {
   virus: 'Virus',
   file: 'File',
   sig_name: 'Signature',
-  service: 'Service',
+  signature: 'Signature ID',
+  quarantined: 'Quarantined',
+  url: 'URL',
+  method: 'Method',
+  user: 'User',
+  srcuser: 'Src User',
+  dstuser: 'Dst User',
   ha_role: 'HA Role',
+  cluster_state: 'Cluster State',
+  change_reason: 'Change Reason',
+  service: 'Service',
+  transport: 'Transport',
+  srcname: 'Src Name',
+  dstname: 'Dst Name',
 };
 
 export type SyslogSeverityTone = 'crit' | 'warn' | 'notice' | 'info';

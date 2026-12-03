@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import type React from 'react';
 import { useParams, useNavigate, Link } from 'react-router';
 import { keepPreviousData, useQuery, useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
@@ -24,11 +24,26 @@ import {
   X,
   Terminal,
   Copy,
+  Bell,
 } from 'lucide-react';
-import { apiFetch, type MeResponse } from '@/lib/api';
-import { hasStoredCredential, isMaskedSecret } from '@/lib/device-secrets';
+import { ApiError, apiFetch, type MeResponse } from '@/lib/api';
+import {
+  latestPurgeJobs,
+  newlyFinishedPurges,
+  purgeBadge,
+  purgeJobActive,
+  purgeProgressText,
+} from '@/lib/device-purge';
+import {
+  hasStoredCredential,
+  isMaskedSecret,
+  opnsenseCredentialValue,
+  splitOpnsenseCredential,
+  type OpnsenseCredential,
+} from '@/lib/device-secrets';
 import { cn, formatBytes, formatDateTime, formatRelativeTime } from '@/lib/utils';
-import { roleGate } from '@/lib/role-gate';
+import { roleGate, routeGate } from '@/lib/role-gate';
+import { deviceInitials } from '@/lib/device-label';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { StatusDot } from '@/components/ui/status-dot';
 import { DeviceCapabilitiesPanel } from '@/components/devices/capability-matrix';
@@ -77,7 +92,14 @@ import {
   NameClashDialog,
   RenameOnRestoreDialog,
 } from '@/components/devices/device-name-clash-dialogs';
-import { DEVICE_VENDORS, DEFAULT_VENDOR } from '@/lib/device-vendors';
+import {
+  DEVICE_VENDORS,
+  DEFAULT_VENDOR,
+  DEFAULT_WAN_SPEED_MBPS,
+  apiSetupHint,
+  apiVendor,
+  wanSpeedOptions,
+} from '@/lib/device-vendors';
 import {
   DEFAULT_SNMP_V3_AUTH_PROTOCOL,
   DEFAULT_SNMP_V3_PRIV_PROTOCOL,
@@ -121,6 +143,7 @@ import { ColumnDef } from '@tanstack/react-table';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
 import { Button } from '@/components/ui/button';
+import { useChartLoad } from '@/lib/use-chart-load';
 
 export interface DeviceRecord {
   id: number;
@@ -152,6 +175,8 @@ export interface DeviceRecord {
   ssh_password?: string;
   api_port?: number;
   api_token?: string;
+  /** The WAN link speed in Mbps (0 = auto-detect). */
+  wan_speed_mbps?: number;
   api_insecure_tls?: boolean;
   location?: string;
   /** Free text about the device, shown under its name in the inventory. */
@@ -341,6 +366,107 @@ function DeviceInventoryView() {
   // applies: a mutation needs the operator role). A viewer's click would
   // only earn a 403, so the controls are disabled with the reason.
   const editGate = roleGate(me?.role, 'operator');
+  // The row actions, each gated on the role the server checks: retire and
+  // restore are operator routes, the purge is admin-only end to end, and
+  // `public_visible` is admin-only inside the device update.
+  const retireGate = routeGate(me?.role, 'POST', '/admin/api/devices/:id/retire');
+  const restoreGate = routeGate(me?.role, 'POST', '/admin/api/devices/:id/restore');
+  const purgeGate = routeGate(me?.role, 'POST', '/admin/api/devices/:id/purge');
+  const publicGate = roleGate(me?.role, 'admin');
+
+  /**
+   * The purge jobs, for the retired rows' badges and actions.
+   *
+   * One request for the whole fleet (the running-jobs panel shares it). A
+   * job that finishes removes its device: the list is reloaded and says so
+   * once, as V1 did.
+   */
+  const { data: purgeJobsList } = useQuery({
+    queryKey: ['purge-jobs'],
+    queryFn: () => apiFetch<PurgeJob[] | null>('/admin/api/purge-jobs'),
+    refetchInterval: 10_000,
+    // Admin-only on the server, the read included.
+    enabled: isAdmin,
+  });
+  const purgeJobs = useMemo(() => latestPurgeJobs(purgeJobsList), [purgeJobsList]);
+  const seenPurgeJobs = useRef<Map<number, PurgeJob> | null>(null);
+  useEffect(() => {
+    if (!purgeJobsList) return;
+    const finished = newlyFinishedPurges(seenPurgeJobs.current, purgeJobs);
+    seenPurgeJobs.current = purgeJobs;
+    if (finished.length === 0) return;
+    for (const job of finished) {
+      toast({
+        title: `"${job.device_name || `device ${job.device_id}`}" permanently deleted`,
+        variant: 'success',
+      });
+    }
+    void queryClient.invalidateQueries({ queryKey: ['devices'] });
+  }, [purgeJobsList, purgeJobs, queryClient, toast]);
+
+  const [retireTarget, setRetireTarget] = useState<DeviceRecord | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<DeviceRecord | null>(null);
+  const [cancelPurgeTarget, setCancelPurgeTarget] = useState<DeviceRecord | null>(null);
+  const [alertTarget, setAlertTarget] = useState<DeviceRecord | null>(null);
+  // The Public box as clicked, until the server has answered: a failure puts
+  // it back.
+  const [publicPending, setPublicPending] = useState<Record<number, boolean>>({});
+
+  const retireRowMutation = useMutation({
+    mutationFn: (device: DeviceRecord) =>
+      apiFetch(`/admin/api/devices/${device.id}/retire`, { method: 'POST' }),
+    onSuccess: (_data, device) => {
+      toast({ title: `${device.name} retired`, description: 'History is kept; it can be restored.', variant: 'success' });
+      setRetireTarget(null);
+      void queryClient.invalidateQueries({ queryKey: ['devices'] });
+      void queryClient.invalidateQueries({ queryKey: ['device-detail', device.id] });
+    },
+    onError: (err: Error) =>
+      toast({ title: 'Could not retire the device', description: err.message, variant: 'error' }),
+  });
+
+  const cancelPurgeRowMutation = useMutation({
+    mutationFn: (device: DeviceRecord) =>
+      apiFetch(`/admin/api/devices/${device.id}/purge/cancel`, { method: 'POST' }),
+    onSuccess: (_data, device) => {
+      toast({ title: 'Purge cancellation requested', variant: 'info' });
+      setCancelPurgeTarget(null);
+      void queryClient.invalidateQueries({ queryKey: ['purge-jobs'] });
+      void queryClient.invalidateQueries({ queryKey: ['device-purge-job', device.id] });
+    },
+    onError: (err: Error) =>
+      toast({ title: 'Could not cancel the purge', description: err.message, variant: 'error' }),
+  });
+
+  const publicMutation = useMutation({
+    mutationFn: (v: { device: DeviceRecord; publish: boolean }) =>
+      apiFetch(`/admin/api/devices/${v.device.id}`, {
+        method: 'PUT',
+        // Only the one field: the update is partial on the server, and
+        // anything else in the body would be a second change.
+        body: { public_visible: v.publish },
+      }),
+    onMutate: (v) => setPublicPending((cur) => ({ ...cur, [v.device.id]: v.publish })),
+    onSuccess: async (_data, v) => {
+      toast({
+        title: v.publish
+          ? `${v.device.name} is published on the public dashboard`
+          : `${v.device.name} is no longer on the public dashboard`,
+        variant: 'success',
+      });
+      await queryClient.invalidateQueries({ queryKey: ['devices'] });
+    },
+    onError: (err: Error) =>
+      toast({ title: 'Failed to update public visibility', description: err.message, variant: 'error' }),
+    // Success or failure, the box goes back to what the list says: the new
+    // value after the reload, the old one after a refusal.
+    onSettled: (_data, _err, v) =>
+      setPublicPending((cur) => {
+        const next = { ...cur };
+        delete next[v.device.id];
+        return next;
+      }),
+  });
 
   /**
    * The per-device alert indicator.
@@ -391,6 +517,9 @@ function DeviceInventoryView() {
   // Step-up secret reveal
   const [revealField, setRevealField] = useState<string | null>(null);
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
+  // The OPNsense key and secret as typed, or null while untouched (the
+  // inputs then show the revealed credential split in two, or nothing).
+  const [opnDraft, setOpnDraft] = useState<OpnsenseCredential | null>(null);
 
   // The credentials to REMOVE.
   //
@@ -456,6 +585,25 @@ function DeviceInventoryView() {
     setRevealedSecrets({});
     setPendingClearSecrets([]);
     setClearSecretTarget(null);
+    setOpnDraft(null);
+  };
+
+  /** What the OPNsense key and secret inputs show. */
+  const opnShown: OpnsenseCredential =
+    opnDraft ??
+    (revealedSecrets.api_token !== undefined
+      ? splitOpnsenseCredential(revealedSecrets.api_token)
+      : { key: '', secret: '' });
+  /**
+   * An edit of either half. The two are stored as ONE "key:secret" value
+   * (what the collector splits for HTTP basic auth), so the combined value
+   * goes through the same edit path as any credential: a revealed one is
+   * edited in place, and typing withdraws a pending Clear.
+   */
+  const editOpnsense = (part: keyof OpnsenseCredential) => (value: string) => {
+    const next = { ...opnShown, [part]: value };
+    setOpnDraft(next);
+    editSecret('api_token')(opnsenseCredentialValue(next).value);
   };
   const [testResult, setTestResult] = useState<{ success?: boolean; message?: string } | null>(null);
 
@@ -562,7 +710,11 @@ function DeviceInventoryView() {
   };
 
   const requestSave = () => {
-    const problem = sshProblem();
+    // A half-typed OPNsense credential would be stored as "key:" or
+    // ":secret" and fail on the collector; V1 refused it here.
+    const problem =
+      sshProblem() ??
+      (editingDevice.vendor === 'opnsense' && opnDraft ? opnsenseCredentialValue(opnDraft).problem : null);
     if (problem) {
       setEditorTab('credentials');
       toast({ title: 'The device was not saved', description: problem, variant: 'error' });
@@ -809,7 +961,18 @@ function DeviceInventoryView() {
                 }
                 label={row.original.retired_at ? 'retired' : row.original.status || 'unknown'}
               />
-              <span className="font-semibold text-text">{row.original.name}</span>
+              {/*
+                A real link: Ctrl/middle-click opens the device in a new tab
+                and "copy link" works. The click stops here so the row's own
+                navigation does not also run.
+              */}
+              <Link
+                to={`/devices/${row.original.id}`}
+                onClick={(e) => e.stopPropagation()}
+                className="font-semibold text-text underline-offset-2 hover:text-accent-text hover:underline"
+              >
+                {row.original.name}
+              </Link>
               {/*
                 The alert indicator. A device whose alerts are DISABLED has
                 to be spotable from the list, or a silent device looks like a
@@ -838,6 +1001,7 @@ function DeviceInventoryView() {
                   Retired
                 </span>
               )}
+              {row.original.retired_at ? <PurgeRowBadge job={purgeJobs.get(row.original.id)} /> : null}
             </div>
             <div className="text-[11px] font-mono text-text-dim pl-4">
               {row.original.ip_address} {row.original.vendor ? `• ${row.original.vendor}` : ''}
@@ -926,21 +1090,17 @@ function DeviceInventoryView() {
           if (row.original.retired_at) {
             return <span className="text-[10px] uppercase text-text-faint">Retired</span>;
           }
-          const published = row.original.public_visible !== false;
+          const pending = publicPending[row.original.id];
+          const published = pending ?? row.original.public_visible !== false;
           return (
-            <span
-              className={cn(
-                'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
-                published ? 'bg-sig-warn/15 text-sig-warn-text' : 'bg-bg-panel text-text-faint',
-              )}
-              title={
-                published
-                  ? 'Published on the unauthenticated public dashboard'
-                  : 'Not published on the public dashboard'
-              }
-            >
-              {published ? 'Public' : 'Private'}
-            </span>
+            <PublicToggle
+              name={row.original.name}
+              published={published}
+              busy={pending !== undefined}
+              allowed={publicGate.allowed}
+              reason={publicGate.reason}
+              onToggle={(publish) => publicMutation.mutate({ device: row.original, publish })}
+            />
           );
         },
       },
@@ -949,29 +1109,86 @@ function DeviceInventoryView() {
         header: '',
         cell: ({ row }) => (
           <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => navigate(`/devices/${row.original.id}`)}
+            <Link
+              to={`/devices/${row.original.id}`}
+              aria-label={`Inspect ${row.original.name}`}
               className="rounded border border-border bg-bg-panel px-2.5 py-1 text-xs font-medium text-text hover:bg-bg-hover"
             >
               Inspect
-            </button>
-            <SshLaunchLink device={row.original} iconOnly />
-            <button
-              type="button"
-              onClick={() => openEditDrawer(row.original)}
-              disabled={!editGate.allowed}
-              aria-label="Edit device"
-              className="rounded border border-border bg-bg-panel p-1.5 text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
-              title={editGate.reason ?? 'Edit device'}
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-            </button>
+            </Link>
+            {row.original.retired_at ? (
+              <RetiredRowActions
+                device={row.original}
+                job={purgeJobs.get(row.original.id)}
+                restoreGate={restoreGate}
+                purgeGate={purgeGate}
+                restorePending={restoreMutation.isPending}
+                onRestore={() =>
+                  restoreMutation.mutate({ deviceId: row.original.id, name: row.original.name })
+                }
+                onPurge={() => setPurgeTarget(row.original)}
+                onCancelPurge={() => setCancelPurgeTarget(row.original)}
+              />
+            ) : (
+              <>
+                <SshLaunchLink device={row.original} iconOnly />
+                {/* The device's alert overrides (read for anyone; the drawer
+                    gates its own save). */}
+                <button
+                  type="button"
+                  onClick={() => setAlertTarget(row.original)}
+                  aria-label={`Alert settings for ${row.original.name}`}
+                  title="Alert settings"
+                  className="rounded border border-border bg-bg-panel p-1.5 text-text-dim hover:text-text"
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEditDrawer(row.original)}
+                  disabled={!editGate.allowed}
+                  aria-label="Edit device"
+                  className="rounded border border-border bg-bg-panel p-1.5 text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                  title={editGate.reason ?? 'Edit device'}
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRetireTarget(row.original)}
+                  disabled={!retireGate.allowed}
+                  aria-label={`Retire ${row.original.name}`}
+                  title={retireGate.reason ?? 'Retire device (keeps history)'}
+                  className="rounded border border-sig-warn/40 bg-sig-warn/10 p-1.5 text-sig-warn-text hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
           </div>
         ),
       },
     ],
-    [navigate, enrichments, alertIndicators, liveState, editGate.allowed, editGate.reason]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      navigate,
+      enrichments,
+      alertIndicators,
+      liveState,
+      editGate.allowed,
+      editGate.reason,
+      purgeJobs,
+      publicPending,
+      publicGate.allowed,
+      publicGate.reason,
+      retireGate.allowed,
+      retireGate.reason,
+      restoreGate.allowed,
+      restoreGate.reason,
+      purgeGate.allowed,
+      purgeGate.reason,
+      restoreMutation.isPending,
+    ]
   );
 
   const drawerTabs: DrawerTab[] = [
@@ -1083,6 +1300,8 @@ function DeviceInventoryView() {
                       {indicator === 'muted' ? 'Alerts off' : 'Custom alerts'}
                     </span>
                   ) : null}
+                  {/* The purge state the table row shows beside the name. */}
+                  {dev.retired_at ? <PurgeRowBadge job={purgeJobs.get(dev.id)} /> : null}
                 </div>
                 <span className="shrink-0 font-mono text-xs text-text-dim">{dev.ip_address}</span>
               </div>
@@ -1123,8 +1342,17 @@ function DeviceInventoryView() {
                 </MobileFact>
                 <MobileFact label="Last polled">{formatRelativeTime(dev.last_polled)}</MobileFact>
                 {!dev.retired_at ? (
+                  // The same one-click switch as the table's Public column,
+                  // not a read-only label: a phone operator can change it too.
                   <MobileFact label="Public dashboard">
-                    {dev.public_visible !== false ? 'Published' : 'Private'}
+                    <PublicToggle
+                      name={dev.name}
+                      published={publicPending[dev.id] ?? dev.public_visible !== false}
+                      busy={publicPending[dev.id] !== undefined}
+                      allowed={publicGate.allowed}
+                      reason={publicGate.reason}
+                      onToggle={(publish) => publicMutation.mutate({ device: dev, publish })}
+                    />
                   </MobileFact>
                 ) : null}
               </dl>
@@ -1336,6 +1564,25 @@ function DeviceInventoryView() {
                 onChange={(e) => setEditingDevice((p) => ({ ...p, description: e.target.value }))}
                 placeholder="What this device is for, who owns it…"
               />
+            </Field>
+
+            {/*
+              The WAN link speed the public dashboard sizes utilisation
+              against (V1's select; 0 = auto-detect).
+            */}
+            <Field label="WAN Speed" hint="The link speed utilisation is measured against.">
+              <Select
+                value={String(editingDevice.wan_speed_mbps ?? DEFAULT_WAN_SPEED_MBPS)}
+                onChange={(e) =>
+                  setEditingDevice((p) => ({ ...p, wan_speed_mbps: Number(e.target.value) }))
+                }
+              >
+                {wanSpeedOptions(editingDevice.wan_speed_mbps).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
             </Field>
 
             {/*
@@ -1624,13 +1871,19 @@ function DeviceInventoryView() {
               </div>
             </div>
 
+            {!apiVendor(editingDevice.vendor) &&
+            !hasStoredCredential(openedDevice.api_token) ? (
+              // Only FortiGate and OPNsense have a REST API driver; for
+              // any other vendor a token would be stored and never used.
+              <p className="border-t border-border pt-4 text-[11px] text-text-faint">
+                Config automation over a REST API is available for FortiGate and OPNsense devices.
+              </p>
+            ) : (
             <div className="border-t border-border pt-4 space-y-4">
               <div>
-                <h3 className="text-xs font-semibold text-text">REST API</h3>
+                <h3 className="text-xs font-semibold text-text">Config Automation (REST API)</h3>
                 <p className="text-[11px] text-text-faint">
-                  The API token is what the IPSec provisioning and configuration
-                  backup paths authenticate with. Without it a device can be
-                  monitored but never configured.
+                  {apiSetupHint(editingDevice.vendor)}
                 </p>
               </div>
 
@@ -1645,25 +1898,43 @@ function DeviceInventoryView() {
                     />
                   </Field>
                 </div>
-                <DeviceSecretField
-                  label="API Token"
-                  field="api_token"
-                  editingDevice={editingDevice}
-                  openedDevice={openedDevice}
-                  revealedSecrets={revealedSecrets}
-                  pendingClear={pendingClearSecrets.includes('api_token')}
-                  onChange={editSecret('api_token')}
-                  onReveal={setRevealField}
-                  onClear={requestClearSecret}
-                  canClear={isAdmin}
-                  canReveal={isAdmin}
-                  hint={
-                    editingDevice.vendor === 'opnsense'
-                      ? 'OPNsense stores a key and a secret in this ONE field, separated by a colon. Enter them as "key:secret".'
-                      : undefined
-                  }
-                />
+                {editingDevice.vendor === 'opnsense' ? null : (
+                  <DeviceSecretField
+                    label="API Token"
+                    field="api_token"
+                    editingDevice={editingDevice}
+                    openedDevice={openedDevice}
+                    revealedSecrets={revealedSecrets}
+                    pendingClear={pendingClearSecrets.includes('api_token')}
+                    onChange={editSecret('api_token')}
+                    onReveal={setRevealField}
+                    onClear={requestClearSecret}
+                    canClear={isAdmin}
+                    canReveal={isAdmin}
+                  />
+                )}
               </div>
+
+              {editingDevice.vendor === 'opnsense' ? (
+                <OpnsenseCredentialFields
+                  shown={opnShown}
+                  stored={
+                    revealedSecrets.api_token !== undefined ||
+                    (hasStoredCredential(openedDevice.api_token) &&
+                      !pendingClearSecrets.includes('api_token'))
+                  }
+                  revealed={revealedSecrets.api_token !== undefined}
+                  canEdit={Boolean(editingDevice.id)}
+                  pendingClear={pendingClearSecrets.includes('api_token')}
+                  problem={opnDraft ? opnsenseCredentialValue(opnDraft).problem : null}
+                  onKey={editOpnsense('key')}
+                  onSecret={editOpnsense('secret')}
+                  onReveal={() => setRevealField('api_token')}
+                  onClear={() => requestClearSecret('api_token')}
+                  canReveal={isAdmin}
+                  canClear={isAdmin}
+                />
+              ) : null}
 
               <label
                 className={cn(
@@ -1690,6 +1961,7 @@ function DeviceInventoryView() {
                 </span>
               </label>
             </div>
+            )}
           </div>
         )}
 
@@ -1756,6 +2028,8 @@ function DeviceInventoryView() {
           );
           if (res?.secret) {
             setRevealedSecrets((prev) => ({ ...prev, [revealField]: res.secret }));
+            // The OPNsense pair shows the revealed credential, not a draft.
+            if (revealField === 'api_token') setOpnDraft(null);
             // Revealing a credential means keeping it: the field now shows
             // it, so a pending Clear for it must not remove it on save.
             setPendingClearSecrets((current) => current.filter((f) => f !== revealField));
@@ -1824,7 +2098,187 @@ function DeviceInventoryView() {
           });
         }}
       />
+
+      {/* The row actions' confirmations and dialogs. */}
+      <ConfirmDialog
+        open={retireTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRetireTarget(null);
+        }}
+        title={`Retire ${retireTarget?.name ?? 'this device'}?`}
+        description="Polling stops within a few minutes. All history is kept, and the device can be restored later."
+        confirmLabel="Retire"
+        destructive
+        pending={retireRowMutation.isPending}
+        onConfirm={() => retireTarget && retireRowMutation.mutate(retireTarget)}
+      />
+      <CancelPurgeConfirm
+        open={cancelPurgeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setCancelPurgeTarget(null);
+        }}
+        pending={cancelPurgeRowMutation.isPending}
+        onConfirm={() => cancelPurgeTarget && cancelPurgeRowMutation.mutate(cancelPurgeTarget)}
+      />
+      {purgeTarget ? (
+        <PurgeDeviceDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setPurgeTarget(null);
+          }}
+          deviceId={purgeTarget.id}
+          deviceName={purgeTarget.name}
+          totpEnabled={me?.totp_enabled}
+        />
+      ) : null}
+      {alertTarget ? (
+        <AlertConfigDrawer
+          open
+          onOpenChange={(open) => {
+            if (!open) setAlertTarget(null);
+          }}
+          scope="device"
+          id={alertTarget.id}
+          name={alertTarget.name}
+          // The Event Profile is assigned through an ADMIN-ONLY endpoint.
+          canAssignEventProfile={isAdmin}
+        />
+      ) : null}
     </div>
+  );
+}
+
+/** The purge state on a retired device's row (none for no job or a finished one). */
+function PurgeRowBadge({ job }: { job: PurgeJob | undefined }) {
+  const badge = purgeBadge(job);
+  if (!badge) return null;
+  return (
+    <span
+      className={cn(
+        'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
+        badge.tone === 'crit' ? 'bg-sig-crit/15 text-sig-crit-text' : 'bg-bg-panel text-text-dim',
+      )}
+      title={badge.title}
+    >
+      {badge.label}
+      <span className="sr-only"> — {badge.title}</span>
+    </span>
+  );
+}
+
+/**
+ * A retired row's actions, as V1 had them on the list: while a purge runs,
+ * only "Cancel purge"; otherwise Restore and Delete permanently.
+ */
+function RetiredRowActions({
+  device,
+  job,
+  restoreGate,
+  purgeGate,
+  restorePending,
+  onRestore,
+  onPurge,
+  onCancelPurge,
+}: {
+  device: DeviceRecord;
+  job: PurgeJob | undefined;
+  restoreGate: { allowed: boolean; reason?: string };
+  purgeGate: { allowed: boolean; reason?: string };
+  restorePending: boolean;
+  onRestore: () => void;
+  onPurge: () => void;
+  onCancelPurge: () => void;
+}) {
+  if (job && purgeJobActive(job.status)) {
+    return job.status === 'cancelling' ? (
+      <span className="text-[10px] uppercase text-text-faint">Cancelling…</span>
+    ) : (
+      <button
+        type="button"
+        onClick={onCancelPurge}
+        disabled={!purgeGate.allowed}
+        title={purgeGate.reason ?? `Stop the running purge — ${purgeProgressText(job)}`}
+        aria-label={`Cancel the purge of ${device.name}`}
+        className="rounded border border-sig-crit/40 bg-sig-crit/10 px-2 py-1 text-[11px] font-medium text-sig-crit-text disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        Cancel purge
+      </button>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        onClick={onRestore}
+        disabled={!restoreGate.allowed || restorePending}
+        title={restoreGate.reason ?? 'Restore this device and resume polling'}
+        aria-label={`Restore ${device.name}`}
+        className="inline-flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] font-medium text-text hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <RotateCcw className="h-3 w-3" />
+        Restore
+      </button>
+      <button
+        type="button"
+        onClick={onPurge}
+        disabled={!purgeGate.allowed}
+        title={purgeGate.reason ?? 'Delete permanently'}
+        aria-label={`Delete ${device.name} permanently`}
+        className="rounded border border-sig-crit/40 bg-sig-crit/10 p-1.5 text-sig-crit-text disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    </>
+  );
+}
+
+/**
+ * The one-click Public switch of a device row (V1's checkbox). The public
+ * dashboard is unauthenticated, so the state stays loud; changing it is
+ * admin-only on the server, and a refused change puts the switch back.
+ */
+function PublicToggle({
+  name,
+  published,
+  busy,
+  allowed,
+  reason,
+  onToggle,
+}: {
+  name: string;
+  published: boolean;
+  busy: boolean;
+  allowed: boolean;
+  reason?: string;
+  onToggle: (publish: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={published}
+      aria-label={`Show ${name} on the public dashboard`}
+      disabled={!allowed || busy}
+      onClick={(event) => {
+        // The row itself opens the device; this click is only the switch.
+        event.stopPropagation();
+        onToggle(!published);
+      }}
+      title={
+        reason ??
+        (published
+          ? 'Published on the unauthenticated public dashboard — click to make it private'
+          : 'Not published on the public dashboard — click to publish it')
+      }
+      className={cn(
+        'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase disabled:cursor-not-allowed',
+        published ? 'bg-sig-warn/15 text-sig-warn-text' : 'bg-bg-panel text-text-faint',
+        busy && 'opacity-60',
+        !allowed && 'opacity-80',
+      )}
+    >
+      {published ? 'Public' : 'Private'}
+    </button>
   );
 }
 
@@ -1948,7 +2402,10 @@ function PurgeJobPanel({ deviceId, isAdmin }: { deviceId: number; isAdmin: boole
       toast({ title: 'Could not cancel the purge', description: err.message, variant: 'error' }),
   });
 
-  if (!job) return null;
+  // No job (the server answers 404 when the device was never queued), or a
+  // body that is not a job: nothing to show, rather than a panel that throws
+  // and takes the whole device page down with it.
+  if (!job || job.id == null) return null;
 
   const running = isPurgeActive(job.status);
   return (
@@ -1969,7 +2426,7 @@ function PurgeJobPanel({ deviceId, isAdmin }: { deviceId: number; isAdmin: boole
         </span>
       </div>
       <div className="text-[11px] text-text-dim">
-        {job.rows_deleted.toLocaleString()} row(s) deleted · {job.tables_done}/
+        {(job.rows_deleted ?? 0).toLocaleString()} row(s) deleted · {job.tables_done}/
         {job.tables_total} table(s)
         {job.current_table ? ` · on ${job.current_table}` : ''}
       </div>
@@ -2102,9 +2559,7 @@ function DeviceUuid({ uuid, hint, compact = false }: { uuid: string; hint?: stri
  * the job is running until the worker has
  * (internal/models/models.go — the purge job states).
  */
-function isPurgeActive(status: string | null | undefined): boolean {
-  return status === 'pending' || status === 'running' || status === 'cancelling';
-}
+const isPurgeActive = purgeJobActive;
 
 /** The confirmation before a running purge is cancelled. */
 function CancelPurgeConfirm({
@@ -2411,6 +2866,123 @@ function DeviceSecretField({
   );
 }
 
+/**
+ * OPNsense's API credential: a key and a secret, as V1 asked for them.
+ *
+ * The device stores the pair as ONE `api_token` ("key:secret", split by the
+ * collector on the first colon for HTTP basic auth). Two inputs mean the
+ * operator pastes each value where OPNsense shows it instead of joining
+ * them by hand; the page combines them and refuses one without the other.
+ * Reveal shows the stored pair split in two; Clear removes it. The mask is
+ * never put in either input.
+ */
+function OpnsenseCredentialFields({
+  shown,
+  stored,
+  revealed,
+  canEdit,
+  pendingClear,
+  problem,
+  onKey,
+  onSecret,
+  onReveal,
+  onClear,
+  canReveal,
+  canClear,
+}: {
+  shown: OpnsenseCredential;
+  /** The device holds a credential (or one was revealed). */
+  stored: boolean;
+  revealed: boolean;
+  /** An existing device: Reveal and Clear apply to what it stores. */
+  canEdit: boolean;
+  pendingClear: boolean;
+  problem: string | null;
+  onKey: (value: string) => void;
+  onSecret: (value: string) => void;
+  onReveal: () => void;
+  onClear: () => void;
+  canReveal: boolean;
+  canClear: boolean;
+}) {
+  const placeholder = pendingClear ? 'Removed when you save' : stored ? 'Unchanged' : '';
+  const inputClass =
+    'w-full rounded-md border border-border bg-bg-panel px-3 py-2 text-xs font-mono text-text';
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-text-dim">OPNsense API key and secret</span>
+        {canEdit ? (
+          <div className="flex items-center gap-1.5">
+            {stored ? (
+              <button
+                type="button"
+                onClick={onClear}
+                disabled={!canClear}
+                title={canClear ? 'Remove the stored key and secret' : 'Admin only — removing a credential is an admin action'}
+                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1.5 text-xs text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <X className="h-3.5 w-3.5" /> Clear
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onReveal}
+              disabled={!canReveal}
+              title={
+                canReveal
+                  ? 'Reveal the stored key and secret (requires admin password verification)'
+                  : 'Admin only — revealing a stored credential is an admin action'
+              }
+              className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2.5 py-1.5 text-xs text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Eye className="h-3.5 w-3.5" /> Reveal
+            </button>
+          </div>
+        ) : null}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <Field label="API Key">
+          <input
+            type={revealed ? 'text' : 'password'}
+            value={shown.key}
+            onChange={(e) => onKey(e.target.value)}
+            placeholder={placeholder}
+            autoComplete="one-time-code"
+            aria-invalid={problem ? true : undefined}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="API Secret">
+          <input
+            type={revealed ? 'text' : 'password'}
+            value={shown.secret}
+            onChange={(e) => onSecret(e.target.value)}
+            placeholder={placeholder}
+            autoComplete="new-password"
+            aria-invalid={problem ? true : undefined}
+            className={inputClass}
+          />
+        </Field>
+      </div>
+      {problem ? (
+        <p role="alert" className="text-[11px] text-sig-crit-text">
+          {problem}
+        </p>
+      ) : (
+        <p className="text-[10px] text-text-faint">
+          Enter both to change the credential, or leave both blank to keep the stored one.
+        </p>
+      )}
+      {pendingClear ? (
+        <p className="text-[10px] text-sig-warn-text">
+          The stored key and secret will be removed when you save. Type both to keep a credential instead.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 // ============================================================================
 // INLINE 7-TAB DEVICE DETAIL VIEW (/admin/v2/devices/:id)
 // ============================================================================
@@ -2422,6 +2994,39 @@ type DetailTab =
   | 'diagnostics'
   | 'config'
   | 'lifecycle';
+
+/** A chart's range preset and zoom window. */
+interface ShownWindow {
+  range: string;
+  zoom: ChartZoom | null;
+}
+
+/**
+ * Remembers the window whose data a chart has on screen and returns the
+ * Cancel handler that puts the controls back to it. A cancelled first load
+ * has nothing on screen and puts nothing back.
+ */
+function useShownWindow(
+  query: { isSuccess: boolean; isPlaceholderData: boolean },
+  range: string,
+  zoom: ChartZoom | null,
+  apply: (shown: ShownWindow) => void,
+): () => void {
+  const shown = useRef<ShownWindow | null>(null);
+  const applyRef = useRef(apply);
+  applyRef.current = apply;
+  const { isSuccess, isPlaceholderData } = query;
+  useEffect(() => {
+    if (isSuccess && !isPlaceholderData) shown.current = { range, zoom };
+  }, [isSuccess, isPlaceholderData, range, zoom]);
+  return useMemo(
+    () => () => {
+      const last = shown.current;
+      if (last) applyRef.current(last);
+    },
+    [],
+  );
+}
 
 function DeviceDetailView({ deviceId }: { deviceId: number }) {
   const navigate = useNavigate();
@@ -2442,7 +3047,9 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
   } = useQuery({
     queryKey: ['device-detail', deviceId],
     queryFn: () => apiFetch<Record<string, any>>(`/admin/api/devices/${deviceId}/detail`),
-    refetchInterval: 15_000,
+    // A device that is gone stays gone: no point asking every 15 s.
+    refetchInterval: (query) =>
+      query.state.error instanceof ApiError && query.state.error.status === 404 ? false : 15_000,
   });
 
   // The operator's own account. The purge needs the TOTP code when the
@@ -2477,6 +3084,27 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
       return isPurgeActive(status) ? 3000 : false;
     },
   });
+  // A purge that finishes while the page is open: the device row is gone, so
+  // say so once and stop showing its stale telemetry (V1 reloaded the page
+  // into its "permanently deleted" state).
+  const lastPurgeStatus = useRef<string | null>(null);
+  useEffect(() => {
+    const status = purgeJob?.status ?? null;
+    const before = lastPurgeStatus.current;
+    lastPurgeStatus.current = status;
+    if (status === 'done' && before !== null && before !== 'done') {
+      toast({ title: 'Device permanently deleted', variant: 'success' });
+      void queryClient.invalidateQueries({ queryKey: ['devices'] });
+      void queryClient.invalidateQueries({ queryKey: ['purge-jobs'] });
+    }
+  }, [purgeJob?.status, queryClient, toast]);
+  const purgedAway = purgeJob?.status === 'done';
+  // The 15 s refresh of a device that no longer exists answers 404. The
+  // query keeps the last detail it had, so without this the deleted device
+  // would stay on screen looking alive.
+  const notFound = detailError instanceof ApiError && detailError.status === 404;
+  const gone = purgedAway || notFound;
+
   const cancelPurgeMutation = useMutation({
     mutationFn: async () =>
       apiFetch(`/admin/api/devices/${deviceId}/purge/cancel`, { method: 'POST' }),
@@ -2861,17 +3489,19 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
     setTunnelZoom(null);
   };
 
-  const {
-    data: statusHistory,
-    isFetching: statusFetching,
-    isPlaceholderData: statusStale,
-    error: statusError,
-    refetch: refetchStatus,
-  } = useQuery({
-    queryKey: ['device-status-history', deviceId, chartRange, statusZoom?.from ?? 0, statusZoom?.to ?? 0],
-    queryFn: () =>
+  const statusKey = [
+    'device-status-history',
+    deviceId,
+    chartRange,
+    statusZoom?.from ?? 0,
+    statusZoom?.to ?? 0,
+  ] as const;
+  const statusQuery = useQuery({
+    queryKey: statusKey,
+    queryFn: ({ signal }) =>
       apiFetch<{ buckets?: any[] | null }>(
         `/admin/api/devices/${deviceId}/status-history?${chartWindowQuery(chartRange, statusZoom)}`,
+        { signal },
       ),
     // NOT gated on the Resources tab: the gauges and the three telemetry
     // charts are part of the device page's header, and they are fetched as
@@ -2880,6 +3510,29 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
     // A new range or zoom keeps the chart that is on screen, dimmed under
     // the loading overlay, instead of replacing it with a placeholder.
     placeholderData: keepPreviousData,
+  });
+  const {
+    data: statusHistory,
+    isFetching: statusFetching,
+    isPlaceholderData: statusStale,
+    error: statusError,
+    refetch: refetchStatus,
+  } = statusQuery;
+  // Cancel (and Escape) on the overlay, and the notice of a load that did
+  // not land, for the three telemetry charts.
+  // Cancel on a chart puts the pills (and that chart's zoom) back to the
+  // window whose data is on screen, as V1 did: the pill must not name a
+  // range the chart is not showing.
+  const restoreStatusWindow = useShownWindow(statusQuery, chartRange, statusZoom, (shown) => {
+    setChartRangeState(shown.range);
+    setStatusZoom(shown.zoom);
+  });
+  const statusLoad = useChartLoad({
+    query: statusQuery,
+    queryKey: statusKey,
+    what: 'telemetry history',
+    enabled: Boolean(deviceId),
+    onCancelled: restoreStatusWindow,
   });
   const statusLoading = statusFetching && (statusStale || !statusHistory);
   const buckets = useMemo(() => statusHistory?.buckets ?? [], [statusHistory]);
@@ -2924,15 +3577,17 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
     };
   }, [buckets]);
 
-  const {
-    data: ifaceChart,
-    isFetching: ifaceFetching,
-    isPlaceholderData: ifaceStale,
-    error: ifaceError,
-    refetch: refetchIface,
-  } = useQuery({
-    queryKey: ['iface-chart', deviceId, expandedIface, chartRange, ifaceZoom?.from ?? 0, ifaceZoom?.to ?? 0],
-    queryFn: async () => {
+  const ifaceKey = [
+    'iface-chart',
+    deviceId,
+    expandedIface,
+    chartRange,
+    ifaceZoom?.from ?? 0,
+    ifaceZoom?.to ?? 0,
+  ] as const;
+  const ifaceQuery = useQuery({
+    queryKey: ifaceKey,
+    queryFn: async ({ signal }) => {
       const base = `/admin/api/devices/${deviceId}/interfaces/${expandedIface}`;
       const window = chartWindowQuery(chartRange, ifaceZoom);
       // Each source may fail on its own (a device with no sFlow exporter has
@@ -2940,8 +3595,8 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
       // failing is: the chart then says the request failed instead of "not
       // enough history".
       const [sflowResult, snmpResult] = await Promise.allSettled([
-        apiFetch<any[] | null>(`${base}/sflow-chart?${window}`),
-        apiFetch<any[] | null>(`${base}/chart?${window}`),
+        apiFetch<any[] | null>(`${base}/sflow-chart?${window}`, { signal }),
+        apiFetch<any[] | null>(`${base}/chart?${window}`, { signal }),
       ]);
       if (sflowResult.status === 'rejected' && snmpResult.status === 'rejected') {
         throw snmpResult.reason instanceof Error
@@ -2970,6 +3625,24 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
       // previous interface's traffic under the new name.
       previousQuery?.queryKey[2] === expandedIface ? previous : undefined,
   });
+  const {
+    data: ifaceChart,
+    isFetching: ifaceFetching,
+    isPlaceholderData: ifaceStale,
+    error: ifaceError,
+    refetch: refetchIface,
+  } = ifaceQuery;
+  const restoreIfaceWindow = useShownWindow(ifaceQuery, chartRange, ifaceZoom, (shown) => {
+    setChartRangeState(shown.range);
+    setIfaceZoom(shown.zoom);
+  });
+  const ifaceLoad = useChartLoad({
+    query: ifaceQuery,
+    queryKey: ifaceKey,
+    what: 'interface chart',
+    onCancelled: restoreIfaceWindow,
+    enabled: Boolean(deviceId) && activeTab === 'interfaces' && expandedIface != null,
+  });
 
   // Interface rows are cumulative counters; per-interval deltas (not a single
   // median span) are what the classic console plots.
@@ -2980,23 +3653,45 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
   // the group rides in the query string because names may contain '/'.
   const expandedTunnelRow = findTunnel(vpns, expandedTunnel);
   const tunnelGroup = tunnelChartGroup(expandedTunnelRow);
-  const {
-    data: tunnelChart,
-    isFetching: tunnelFetching,
-    isPlaceholderData: tunnelStale,
-    error: tunnelError,
-    refetch: refetchTunnel,
-  } = useQuery({
-    queryKey: ['vpn-chart', deviceId, tunnelGroup, chartRange, tunnelZoom?.from ?? 0, tunnelZoom?.to ?? 0],
-    queryFn: () =>
+  const tunnelKey = [
+    'vpn-chart',
+    deviceId,
+    tunnelGroup,
+    chartRange,
+    tunnelZoom?.from ?? 0,
+    tunnelZoom?.to ?? 0,
+  ] as const;
+  const tunnelQuery = useQuery({
+    queryKey: tunnelKey,
+    queryFn: ({ signal }) =>
       apiFetch<any[] | null>(
         `/admin/api/devices/${deviceId}/vpn-group-chart?group=${encodeURIComponent(tunnelGroup)}&${chartWindowQuery(chartRange, tunnelZoom)}`,
+        { signal },
       ),
     // A row with no group, no phase 1 and no name has nothing the server
     // could chart (it answers 400 for an empty group).
     enabled: Boolean(deviceId) && activeTab === 'vpn' && expandedTunnel != null && tunnelGroup !== '',
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[2] === tunnelGroup ? previous : undefined,
+  });
+  const {
+    data: tunnelChart,
+    isFetching: tunnelFetching,
+    isPlaceholderData: tunnelStale,
+    error: tunnelError,
+    refetch: refetchTunnel,
+  } = tunnelQuery;
+  const restoreTunnelWindow = useShownWindow(tunnelQuery, chartRange, tunnelZoom, (shown) => {
+    setChartRangeState(shown.range);
+    setTunnelZoom(shown.zoom);
+  });
+  const tunnelLoad = useChartLoad({
+    query: tunnelQuery,
+    queryKey: tunnelKey,
+    what: 'tunnel chart',
+    onCancelled: restoreTunnelWindow,
+    enabled:
+      Boolean(deviceId) && activeTab === 'vpn' && expandedTunnel != null && tunnelGroup !== '',
   });
 
   const tunnelData = useMemo(
@@ -3069,6 +3764,13 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
+          {/* The device's initials, as V1's header had them (decorative). */}
+          <div
+            aria-hidden="true"
+            className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-accent/40 bg-accent/15 font-mono text-sm font-bold text-accent-text sm:flex"
+          >
+            {deviceInitials(device?.name)}
+          </div>
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-semibold text-text">
@@ -3149,7 +3851,26 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
         </div>
       </div>
 
-      {isLoading ? (
+      {gone ? (
+        <div
+          role="status"
+          className="rounded-xl border border-border bg-bg-card p-6 text-center"
+        >
+          <h2 className="text-sm font-semibold text-text">
+            {purgedAway ? 'This device was permanently deleted' : 'This device no longer exists'}
+          </h2>
+          <p className="mt-1 text-xs text-text-dim">
+            {purgedAway
+              ? `The purge removed the device and all of its history${purgeJob ? ` (${purgeProgressText(purgeJob)})` : ''}.`
+              : 'It was permanently deleted, or the link points to a device that never existed.'}
+          </p>
+          <div className="mt-3 flex justify-center">
+            <Button variant="secondary" onClick={() => navigate('/devices')}>
+              Back to the device list
+            </Button>
+          </div>
+        </div>
+      ) : isLoading ? (
         <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
           Loading device telemetry…
         </div>
@@ -3229,6 +3950,9 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                 : null
             }
             onRetry={() => void refetchStatus()}
+            onCancelLoad={statusLoad.chartProps.onCancelLoad}
+            notice={statusLoad.chartProps.notice}
+            failedEmptyMessage={statusLoad.chartProps.emptyMessage}
             zoom={statusZoom}
             onZoom={setStatusZoom}
             onResetZoom={() => setStatusZoom(null)}
@@ -3309,6 +4033,8 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                     isLoading={ifaceFetching && (ifaceStale || !ifaceChart)}
                     error={ifaceError instanceof Error ? ifaceError.message : null}
                     onRetry={() => void refetchIface()}
+                    onCancelLoad={ifaceLoad.chartProps.onCancelLoad}
+                    notice={ifaceLoad.chartProps.notice}
                     emptyMessage="Not enough history for this interface in this range."
                   />
                 </div>
@@ -3352,6 +4078,8 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                       isLoading={tunnelFetching && (tunnelStale || !tunnelChart)}
                       error={tunnelError instanceof Error ? tunnelError.message : null}
                       onRetry={() => void refetchTunnel()}
+                      onCancelLoad={tunnelLoad.chartProps.onCancelLoad}
+                      notice={tunnelLoad.chartProps.notice}
                       emptyMessage="Not enough history for this tunnel in this range."
                     />
                   )}
@@ -3373,22 +4101,16 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                 (web/admin/device-detail.html:111-184), and V2 hid them in
                 this tab and only fetched the history when it opened.
               */}
-              {(processorStats.length > 0 || disks.length > 0 || loadAverage) && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  <CoreCpuPanel processors={processorStats} />
-                  <DiskUsagePanel disks={disks} />
-                  {loadAverage && (
-                    <div className="lg:col-span-2">
-                      <LoadAveragePanel load={loadAverage} />
-                    </div>
-                  )}
-                </div>
-              )}
-              {processorStats.length === 0 && disks.length === 0 && !loadAverage && (
-                <div className="rounded-xl border border-border bg-bg-card p-4 text-xs text-text-dim">
-                  This device does not report per-core CPU, filesystem or load telemetry.
-                </div>
-              )}
+              {/* Each panel says, when empty, what it is waiting for. */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <CoreCpuPanel processors={processorStats} />
+                <DiskUsagePanel disks={disks} hideWhenEmpty={Boolean(loadAverage)} />
+                {loadAverage && (
+                  <div className="lg:col-span-2">
+                    <LoadAveragePanel load={loadAverage} />
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -3422,11 +4144,6 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                   </button>
                 </div>
               </div>
-              {!securityStats && licenceInfo.length === 0 && (
-                <div className="rounded-xl border border-border bg-bg-card p-4 text-xs text-text-dim">
-                  This device does not report security inspection counters or licences.
-                </div>
-              )}
               <div className="rounded-xl border border-border bg-bg-card p-4">
                 <h2 className="text-sm font-semibold text-text">
                   Vendor telemetry capability matrix
@@ -3463,11 +4180,6 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
               <HAPanel rows={haStatus} />
               <SdwanPanel rows={sdwanHealth} />
               <PingSlaPanel rows={pingStats} />
-              {haStatus.length === 0 && sdwanHealth.length === 0 && pingStats.length === 0 && (
-                <div className="rounded-xl border border-border bg-bg-card p-4 text-xs text-text-dim">
-                  This device does not report HA, SD-WAN or ping-SLA telemetry.
-                </div>
-              )}
             </div>
           )}
 
@@ -3795,7 +4507,9 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
         deviceId={deviceId}
         deviceName={detail?.device?.name ?? `device ${deviceId}`}
         totpEnabled={me?.totp_enabled}
-        onPurged={() => navigate('/devices')}
+        // The page stays open on the device, as V1 did: the banner follows
+        // the job, and the page says so when the device is gone.
+        onExistingJob={() => setActiveTab('lifecycle')}
       />
 
       {/*

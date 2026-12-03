@@ -19,6 +19,7 @@ import {
 } from '@/lib/webauthn';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { mfaStepStates, mfaWizardStep, type MfaWizardStep } from '@/lib/mfa-wizard';
 
 interface PasskeyEntry {
   id: number;
@@ -82,6 +83,40 @@ function errorMessage(err: unknown): string {
   return err instanceof ApiError || err instanceof Error ? err.message : 'Request failed';
 }
 
+/**
+ * Where the operator is in the setup wizard: one marker per step, the done
+ * ones filled, the current one named for assistive technology.
+ */
+function MfaStepIndicator({ step }: { step: MfaWizardStep }) {
+  const steps = mfaStepStates(step);
+  return (
+    <ol
+      aria-label="Setup progress"
+      className="mb-3 flex flex-wrap items-center gap-1.5"
+      data-testid="mfa-wizard-steps"
+    >
+      {steps.map((s, i) => (
+        <li
+          key={s.id}
+          aria-current={s.state === 'current' ? 'step' : undefined}
+          className={cn(
+            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium',
+            s.state === 'current'
+              ? 'border-accent bg-accent/15 text-accent-text'
+              : s.state === 'done'
+                ? 'border-sig-ok/40 bg-sig-ok/10 text-sig-ok-text'
+                : 'border-border bg-bg-panel text-text-faint',
+          )}
+        >
+          <span aria-hidden="true">{s.state === 'done' ? '✓' : i + 1}</span>
+          {s.label}
+          {s.state === 'done' ? <span className="sr-only"> (done)</span> : null}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function TwoFactorCard({
   me,
   onChanged,
@@ -122,6 +157,15 @@ export function TwoFactorCard({
   const [disablePassword, setDisablePassword] = useState('');
   const [disableCode, setDisableCode] = useState('');
   const [declining, setDeclining] = useState(false);
+  // The wizard opens on its explanation (why 2FA, Not now / Set up), as the
+  // classic console's did. The onboarding offer has already shown that
+  // explanation, so a hand-off from it starts at the password.
+  const [introDone, setIntroDone] = useState(false);
+  const wizardStep = mfaWizardStep({
+    introDone,
+    staged: staged !== null,
+    recoveryCodes: recoveryCodes !== null,
+  });
 
   useEffect(() => {
     setSuppressAuthRedirect(recoveryCodes !== null);
@@ -142,6 +186,7 @@ export function TwoFactorCard({
     if (!autoStart || !me) return;
     if (!me.totp_enabled) {
       resetWizard();
+      setIntroDone(true);
       setSetupOpen(true);
     }
     onAutoStartConsumed?.();
@@ -173,6 +218,7 @@ export function TwoFactorCard({
   };
 
   const resetWizard = () => {
+    setIntroDone(false);
     setPassword('');
     setCode('');
     setStaged(null);
@@ -386,7 +432,27 @@ export function TwoFactorCard({
         subtitle="Scan the code with your authenticator, then confirm one code."
         size="md"
       >
-        {!staged ? (
+        <MfaStepIndicator step={wizardStep} />
+        {wizardStep === 'intro' ? (
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold text-text">Add a second lock to your account</h3>
+            <p className="text-[11px] leading-relaxed text-text-dim">
+              A password alone can be phished or guessed. Two-factor authentication adds a 6-digit
+              code from your phone, so a stolen password is not enough to get in.
+            </p>
+            <p className="text-[11px] leading-relaxed text-text-dim">
+              Setup takes about two minutes, and you can stop at any point.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" type="button" onClick={() => handleSetupOpenChange(false)}>
+                Not now
+              </Button>
+              <Button type="button" onClick={() => setIntroDone(true)}>
+                Set up two-factor
+              </Button>
+            </div>
+          </div>
+        ) : !staged ? (
           <form
             className="space-y-3"
             onSubmit={(event) => {
@@ -408,9 +474,15 @@ export function TwoFactorCard({
                 autoFocus
               />
             </label>
-            <Button type="submit" disabled={!password || busy}>
-              {busy ? 'Starting…' : 'Continue'}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {/* A way back out, whichever way the wizard was opened. */}
+              <Button variant="secondary" type="button" onClick={() => handleSetupOpenChange(false)}>
+                Not now
+              </Button>
+              <Button type="submit" disabled={!password || busy}>
+                {busy ? 'Starting…' : 'Continue'}
+              </Button>
+            </div>
           </form>
         ) : recoveryCodes ? (
           <div className="space-y-3">

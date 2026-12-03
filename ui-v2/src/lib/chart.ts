@@ -114,6 +114,46 @@ export function zeroAnchoredRange(dataMax: number | null | undefined): [number, 
   return [0, hi];
 }
 
+/** The tops a percent axis snaps up to, so ticks land on whole numbers. */
+const PERCENT_TOPS = [5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100];
+
+/**
+ * The y range of a percent chart, as the classic console drew it.
+ *
+ * The floor is always 0: a percentage floating on a non-zero baseline reads
+ * as "0% here" where the value is 85%. The top fits the visible data with 15%
+ * headroom, snapped up to a round number (at least 5, so a flat-zero chart
+ * still has an axis), and snaps to 100 near saturation, where an operator
+ * expects a full axis. uPlot hands over the max of the SHOWN series only, so
+ * hiding a high series from the legend lets the low ones fill the chart.
+ * A value above 100 (several cores summed) is not clipped.
+ */
+export function percentRange(dataMax: number | null | undefined): [number, number] {
+  if (typeof dataMax !== 'number' || !Number.isFinite(dataMax)) return [0, 100];
+  if (dataMax > 100) return [0, Math.ceil(dataMax / 10) * 10];
+  if (dataMax > 85) return [0, 100];
+  const raw = Math.max(5, dataMax * 1.15);
+  return [0, PERCENT_TOPS.find((top) => raw <= top) ?? 100];
+}
+
+/**
+ * Which series are shown after a click on one of them in the legend.
+ *
+ * The classic console's legend isolated: a click shows only that series, and
+ * a click while it is already the only one shown brings every series back.
+ * Ctrl/Cmd-click toggles just that one. At least one series always stays
+ * shown, so the chart can never go blank from the legend.
+ */
+export function legendClick(shown: boolean[], index: number, toggleOnly: boolean): boolean[] {
+  if (index < 0 || index >= shown.length) return shown;
+  if (toggleOnly) {
+    const next = shown.map((on, i) => (i === index ? !on : on));
+    return next.some(Boolean) ? next : shown;
+  }
+  const othersShown = shown.some((on, i) => i !== index && on);
+  return shown.map((_, i) => (othersShown ? i === index : true));
+}
+
 /** Converts a `#rrggbb` or `rgb(r, g, b)` colour to `rgba(r, g, b, alpha)` for bar fills. */
 export function colorWithAlpha(color: string, alpha: number): string {
   const trimmed = color.trim();

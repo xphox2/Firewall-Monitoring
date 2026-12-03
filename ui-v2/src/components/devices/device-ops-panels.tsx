@@ -26,6 +26,34 @@ function Card({
   );
 }
 
+/**
+ * A panel with nothing to show, saying why. V1 drew every panel and put the
+ * reason in it ("Enable SSH polling…", "requires FortiGate REST API…"), so
+ * an operator could tell "not collected" from "not supported" and knew what
+ * to turn on.
+ */
+function EmptyCard({ title, hint }: { title: string; hint: string }) {
+  return (
+    <Card title={title}>
+      <p className="py-4 text-center text-xs text-text-dim">{hint}</p>
+    </Card>
+  );
+}
+
+/** The collection hints of the empty panels (V1's wording). */
+export const PANEL_EMPTY_HINTS = {
+  cpu: 'Awaiting processor data from the poller…',
+  disks: 'Awaiting disk/load data from the poller…',
+  security:
+    'No security statistics available. Security stats require FortiGate REST API integration.',
+  licences: 'No licence data available. Enable SSH polling to collect licence info.',
+  ha: 'Standalone mode or awaiting HA data.',
+  sdwan: 'No SD-WAN data available. SD-WAN health requires FortiGate REST API integration.',
+  ping: 'Awaiting ping data from the probe…',
+  alerts: 'No recent alerts — device is healthy.',
+  sensors: 'Awaiting hardware sensor data. Enable SSH polling to collect sensor info.',
+} as const;
+
 function usageTone(pct: number): string {
   if (pct >= 90) return 'bg-sig-crit';
   if (pct >= 75) return 'bg-sig-warn';
@@ -33,7 +61,7 @@ function usageTone(pct: number): string {
 }
 
 export function CoreCpuPanel({ processors }: { processors: any[] }) {
-  if (!processors?.length) return null;
+  if (!processors?.length) return <EmptyCard title="Per-core CPU" hint={PANEL_EMPTY_HINTS.cpu} />;
   const cores = [...processors].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
   const average =
     cores.reduce((sum, core) => sum + (Number(core.usage) || 0), 0) / cores.length;
@@ -62,8 +90,17 @@ export function CoreCpuPanel({ processors }: { processors: any[] }) {
   );
 }
 
-export function DiskUsagePanel({ disks }: { disks: any[] }) {
-  if (!disks?.length) return null;
+export function DiskUsagePanel({
+  disks,
+  hideWhenEmpty = false,
+}: {
+  disks: any[];
+  /** The load average is shown beside it, so an empty list needs no card. */
+  hideWhenEmpty?: boolean;
+}) {
+  if (!disks?.length) {
+    return hideWhenEmpty ? null : <EmptyCard title="Filesystems" hint={PANEL_EMPTY_HINTS.disks} />;
+  }
   return (
     <Card title={`Filesystems (${disks.length})`}>
       <div className="space-y-2">
@@ -111,7 +148,7 @@ export function LoadAveragePanel({ load }: { load: any }) {
 }
 
 export function SecurityStatsPanel({ stats }: { stats: any }) {
-  if (!stats) return null;
+  if (!stats) return <EmptyCard title="Security Inspection Counters" hint={PANEL_EMPTY_HINTS.security} />;
   // The counters V1 showed, grouped as V1 grouped them
   // (cmd/api/static/js/admin-device-detail.js:1660-1685). The HTTP / SMTP
   // antivirus split and the three lower IPS severities were dropped by V2.
@@ -173,7 +210,9 @@ export function SecurityStatsPanel({ stats }: { stats: any }) {
 }
 
 export function LicencePanel({ licences }: { licences: any[] }) {
-  if (!licences?.length) return null;
+  if (!licences?.length) {
+    return <EmptyCard title="Licences & Subscriptions" hint={PANEL_EMPTY_HINTS.licences} />;
+  }
   return (
     <Card title={`Licences & Subscriptions (${licences.length})`}>
       <div className="space-y-2">
@@ -224,7 +263,7 @@ export function LicencePanel({ licences }: { licences: any[] }) {
 }
 
 export function HAPanel({ rows }: { rows: any[] }) {
-  if (!rows?.length) return null;
+  if (!rows?.length) return <EmptyCard title="High Availability Cluster" hint={PANEL_EMPTY_HINTS.ha} />;
   return (
     <Card title="High Availability Cluster" subtitle={`${rows.length} member row(s)`}>
       <div className="overflow-x-auto">
@@ -311,7 +350,7 @@ export function HAPanel({ rows }: { rows: any[] }) {
 }
 
 export function SdwanPanel({ rows }: { rows: any[] }) {
-  if (!rows?.length) return null;
+  if (!rows?.length) return <EmptyCard title="SD-WAN Health" hint={PANEL_EMPTY_HINTS.sdwan} />;
   return (
     <Card title="SD-WAN Health" subtitle={`${rows.length} member(s)`}>
       <div className="overflow-x-auto">
@@ -389,7 +428,7 @@ export function SdwanPanel({ rows }: { rows: any[] }) {
 }
 
 export function PingSlaPanel({ rows }: { rows: any[] }) {
-  if (!rows?.length) return null;
+  if (!rows?.length) return <EmptyCard title="Ping SLA" hint={PANEL_EMPTY_HINTS.ping} />;
   return (
     <Card title={`Ping SLA (${rows.length} target${rows.length === 1 ? '' : 's'})`}>
       <div className="overflow-x-auto">
@@ -475,7 +514,7 @@ export function RecentAlertsPanel({
     );
   }, [all, severity, search]);
 
-  if (all.length === 0) return null;
+  if (all.length === 0) return <EmptyCard title="Recent alerts" hint={PANEL_EMPTY_HINTS.alerts} />;
 
   const severities = [...new Set(all.map((a) => (a?.severity ?? 'info').toLowerCase()))].sort();
 

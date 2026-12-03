@@ -15,6 +15,7 @@ import {
 import {
   MAINTENANCE_STATUS_HINT,
   MAINTENANCE_STATUS_LABEL,
+  isMaintenanceUpcoming,
   maintenanceStatus,
   type MaintenanceStatus,
 } from '@/lib/maintenance-status';
@@ -27,6 +28,7 @@ import { ColumnDef } from '@tanstack/react-table';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
 import { Button } from '@/components/ui/button';
+import { deviceOptionLabel } from '@/lib/device-label';
 
 interface MaintenanceWindow {
   id: number;
@@ -45,6 +47,14 @@ interface MaintenanceWindow {
   recur_days?: string;
   created_by?: string;
 }
+
+/** The status badge's colours; a series between occurrences reads like a scheduled one. */
+const STATUS_TONE: Record<MaintenanceStatus, string> = {
+  active: 'bg-sig-warn/15 text-sig-warn-text',
+  scheduled: 'bg-accent/15 text-accent-text',
+  recurring: 'bg-accent/15 text-accent-text',
+  expired: 'bg-bg-panel text-text-faint',
+};
 
 export function MaintenanceWorkspace() {
   const { toast } = useToast();
@@ -104,7 +114,7 @@ export function MaintenanceWorkspace() {
 
   // "name (address)", with the retired marker: two devices can share a name.
   const deviceLabel = (d: { name: string; ip_address?: string; retired_at?: string | null }) =>
-    `${d.name}${d.retired_at ? ' (retired)' : ''}${d.ip_address ? ` (${d.ip_address})` : ''}`;
+    `${deviceOptionLabel(d)}${d.ip_address ? ` (${d.ip_address})` : ''}`;
   const scopeLabel = (w: MaintenanceWindow): string => {
     if (w.device_id) {
       const device = devices.find((d) => d.id === w.device_id);
@@ -293,7 +303,8 @@ export function MaintenanceWorkspace() {
     for (const w of windows) {
       const status = maintenanceStatus(w);
       if (status === 'active') active += 1;
-      else if (status === 'scheduled') scheduled += 1;
+      // A series between occurrences comes back, so it counts as scheduled.
+      else if (isMaintenanceUpcoming(status)) scheduled += 1;
     }
     return { active, scheduled };
   }, [windows]);
@@ -312,9 +323,7 @@ export function MaintenanceWorkspace() {
               title={MAINTENANCE_STATUS_HINT}
               className={cn(
                 'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
-                status === 'active' && 'bg-sig-warn/15 text-sig-warn-text',
-                status === 'scheduled' && 'bg-accent/15 text-accent-text',
-                status === 'expired' && 'bg-bg-panel text-text-faint',
+                STATUS_TONE[status],
               )}
             >
               {MAINTENANCE_STATUS_LABEL[status]}
@@ -557,9 +566,7 @@ export function MaintenanceWorkspace() {
                   title={MAINTENANCE_STATUS_HINT}
                   className={cn(
                     'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
-                    status === 'active' && 'bg-sig-warn/15 text-sig-warn-text',
-                    status === 'scheduled' && 'bg-accent/15 text-accent-text',
-                    status === 'expired' && 'bg-bg-panel text-text-faint',
+                    STATUS_TONE[status],
                   )}
                 >
                   {MAINTENANCE_STATUS_LABEL[status]}

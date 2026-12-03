@@ -65,6 +65,48 @@ export function clearCsrfToken() {
 
 const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+/** Total attempts (the first one included) for a transient gateway error. */
+export const TRANSIENT_MAX_ATTEMPTS = 3;
+
+// RFC 9110 §9.2.2: repeating one of these has the same effect as sending it
+// once, so a retry after an ambiguous gateway failure is safe.
+const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']);
+
+export function isIdempotentMethod(method: string): boolean {
+  return IDEMPOTENT_METHODS.has(method.toUpperCase());
+}
+
+export function isTransientStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+/**
+ * The wait before retry number `attempt` (1-based): 200 ms, 400 ms, … plus
+ * up to 150 ms of jitter so many tabs do not come back in lock-step.
+ */
+export function transientRetryDelayMs(attempt: number, random: () => number = Math.random): number {
+  return Math.pow(2, attempt - 1) * 200 + Math.floor(random() * 150);
+}
+
+/** A sleep that ends early (rejecting) when the request is cancelled. */
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export interface ApiFetchOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   skipAuthRedirect?: boolean;
@@ -125,10 +167,22 @@ export async function apiFetch<T = unknown>(
     }
   }
 
-  // Transient 502/503/504 retry once for GET requests (AUDIT-130 parity)
-  if ((res.status === 502 || res.status === 503 || res.status === 504) && method === 'GET') {
-    await new Promise((r) => setTimeout(r, 400));
+  // A proxy hiccup or a rolling restart answers 502/503/504 for a moment.
+  // Retried with exponential backoff and jitter (the classic console's
+  // schedule: 3 attempts in all), but only for an idempotent method: a POST
+  // the gateway did forward before failing must not run twice.
+  let retried = false;
+  for (let attempt = 1; isTransientStatus(res.status) && attempt < TRANSIENT_MAX_ATTEMPTS; attempt++) {
+    if (!isIdempotentMethod(method)) break;
+    await abortableDelay(transientRetryDelayMs(attempt), options.signal ?? undefined);
     res = await execute();
+    retried = true;
+  }
+
+  // The gateway can fail AFTER the server finished a DELETE; the retry then
+  // finds nothing to delete. That 404 means the first attempt succeeded.
+  if (retried && method === 'DELETE' && res.status === 404) {
+    return undefined as T;
   }
 
   if (res.status === 401 && !options.skipAuthRedirect && !suppressAuthRedirect) {

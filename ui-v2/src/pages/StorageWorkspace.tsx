@@ -18,7 +18,8 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { apiFetch, ApiError, type MeResponse } from '@/lib/api';
+import { apiFetch, ApiError, hasMinRole, type MeResponse } from '@/lib/api';
+import { roleRequirement, useRouteGate, useSession } from '@/lib/role-gate';
 import { cn, formatBytes, formatDateTime, formatNumber } from '@/lib/utils';
 import { StickySaveBar } from '@/components/ui/sticky-save-bar';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
@@ -266,28 +267,65 @@ function syslogEffectiveWindow(sev: any): string {
   return `${sev.days} days`;
 }
 
+/**
+ * The lowest role each tab is for, from the server's role maps: every role
+ * may READ the retention windows (`GET /settings/retention` and
+ * `/settings/syslog-retention`), while the archive status, settings, gate and
+ * restores are admin-only.
+ */
+const STORAGE_TAB_MIN_ROLE: Record<StorageTab, 'viewer' | 'admin'> = {
+  retention: 'viewer',
+  'archive-status': 'admin',
+  'archive-config': 'admin',
+};
+const STORAGE_TABS: readonly StorageTab[] = ['retention', 'archive-status', 'archive-config'];
+
 export function StorageWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = ((searchParams.get('tab') as StorageTab) || 'retention') as StorageTab;
+  const { data: me, isPending: mePending } = useSession();
+  const isAdmin = hasMinRole(me?.role, 'admin');
+  const requestedTab = searchParams.get('tab') as StorageTab | null;
+  const requestedKnown = requestedTab !== null && STORAGE_TABS.includes(requestedTab);
+  /*
+   * The tab on screen. An archive tab the role may not open falls back to
+   * the retention view (a viewer following an archive link lands on what it
+   * can read, with a notice), as the System page does.
+   */
+  const activeTab: StorageTab =
+    requestedTab && requestedKnown && hasMinRole(me?.role, STORAGE_TAB_MIN_ROLE[requestedTab])
+      ? requestedTab
+      : 'retention';
+  // The session is not known yet and the URL asks for an admin tab: wait
+  // rather than flash the retention view and jump.
+  const waitingForSession =
+    !me && mePending && requestedKnown && STORAGE_TAB_MIN_ROLE[requestedTab!] === 'admin';
   const setTab = (tab: StorageTab) => {
     setSearchParams({ tab }, { replace: true });
   };
+  // Every retention write is `POST /admin/api/settings`, admin-only.
+  const retentionGate = useRouteGate('POST', '/admin/api/settings');
+  const canEditRetention = retentionGate.allowed;
 
   const queryClient = useQueryClient();
   const toast = useToast();
 
-  const { data: me } = useQuery({
-    queryKey: ['me'],
-    queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
-  });
-
   // --- Queries for Sub-Tab 1: Hot Retention Matrix ---
+  // The stored syslog overrides come from the full settings list, which the
+  // server serves to admins only; a lesser role reads the effective windows
+  // from /settings/syslog-retention instead and never asks for it.
   const { data: allSettings = [] } = useQuery({
     queryKey: ['settings-all'],
     queryFn: () => apiFetch<SystemSettingRow[]>('/admin/api/settings'),
+    enabled: isAdmin,
   });
 
-  const { data: retentionData, isLoading: loadingRetention } = useQuery({
+  const {
+    data: retentionData,
+    isLoading: loadingRetention,
+    isError: retentionError,
+    error: retentionErrorDetail,
+    refetch: refetchRetention,
+  } = useQuery({
     queryKey: ['settings-retention-knobs'],
     queryFn: () => apiFetch<{ fields: RetentionField[] }>('/admin/api/settings/retention'),
   });
@@ -314,6 +352,7 @@ export function StorageWorkspace() {
     queryKey: ['archive-status'],
     queryFn: () => apiFetch<ArchiveStatusResponse>('/admin/api/archive/status'),
     refetchInterval: activeTab === 'archive-status' ? 15_000 : false,
+    enabled: isAdmin,
   });
 
   // --- Queries for Sub-Tab 3: Archive Settings ---
@@ -326,6 +365,7 @@ export function StorageWorkspace() {
   } = useQuery({
     queryKey: ['archive-settings'],
     queryFn: () => apiFetch<ArchiveSettingsResponse>('/admin/api/archive/settings'),
+    enabled: isAdmin,
   });
 
   // =========================================================================
@@ -403,7 +443,8 @@ export function StorageWorkspace() {
               onChange={(e) =>
                 setRetEdits((prev) => ({ ...prev, [key]: e.target.value }))
               }
-              placeholder="inherit"
+              {...retentionGate.props}
+              placeholder={canEditRetention ? 'inherit' : '—'}
               className="w-24 rounded-md border border-border bg-bg-panel px-2 py-1 font-mono text-xs text-text focus:border-accent focus:outline-hidden focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-accent"
             />
           );
@@ -463,7 +504,7 @@ export function StorageWorkspace() {
         ),
       },
     ],
-    [getRetVal, setRetEdits],
+    [getRetVal, setRetEdits, canEditRetention, retentionGate.props],
   );
 
   /*
@@ -553,13 +594,14 @@ export function StorageWorkspace() {
                 onChange={(e) =>
                   setRetEdits((prev) => ({ ...prev, [f.key]: e.target.value }))
                 }
+                {...retentionGate.props}
                 placeholder={`inherit (${f.env_value} ${f.unit})`}
                 className={cn(
                   'w-36 rounded-md border bg-bg-panel px-2.5 py-1 font-mono text-xs text-text focus:border-accent focus:outline-hidden tabular-nums',
                   isEdited ? 'border-accent' : 'border-border',
                 )}
               />
-              {val !== '' && (
+              {val !== '' && canEditRetention && (
                 <button
                   type="button"
                   onClick={() =>
@@ -577,7 +619,7 @@ export function StorageWorkspace() {
         },
       },
     ],
-    [getRetVal, retEdits, retentionBaseline],
+    [getRetVal, retEdits, retentionBaseline, canEditRetention, retentionGate.props],
   );
 
 
@@ -1017,62 +1059,96 @@ export function StorageWorkspace() {
             )}
           </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'archive-status'}
-            onClick={() => setTab('archive-status')}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
-              activeTab === 'archive-status'
-                ? 'bg-bg-card text-accent shadow-xs font-semibold'
-                : 'text-text-faint hover:text-text',
-            )}
-          >
-            <Archive className="h-3.5 w-3.5" />
-            <span>Archive Health & Restore</span>
-            {archiveStatus?.health?.verdict && (
-              <span
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'archive-status'}
+                onClick={() => setTab('archive-status')}
                 className={cn(
-                  'h-2 w-2 rounded-full',
-                  archiveStatus.health.verdict === 'healthy' && 'bg-sig-ok',
-                  archiveStatus.health.verdict === 'warning' && 'bg-sig-warn',
-                  archiveStatus.health.verdict === 'error' && 'bg-sig-crit',
-                  (archiveStatus.health.verdict === 'disabled' ||
-                    archiveStatus.health.verdict === 'not_configured') &&
-                    'bg-text-mute',
+                  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
+                  activeTab === 'archive-status'
+                    ? 'bg-bg-card text-accent shadow-xs font-semibold'
+                    : 'text-text-faint hover:text-text',
                 )}
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'archive-config'}
-            onClick={() => setTab('archive-config')}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
-              activeTab === 'archive-config'
-                ? 'bg-bg-card text-accent shadow-xs font-semibold'
-                : 'text-text-faint hover:text-text',
-            )}
-          >
-            <Sliders className="h-3.5 w-3.5" />
-            <span>Archive Target Config</span>
-            {dirtyArchiveKeys.length > 0 && (
-              <span className="ml-1 rounded-full bg-sig-warn/20 px-1.5 py-0.2 font-mono text-[10px] text-sig-warn-text">
-                {dirtyArchiveKeys.length}
-              </span>
-            )}
-          </button>
+              >
+                <Archive className="h-3.5 w-3.5" />
+                <span>Archive Health & Restore</span>
+                {archiveStatus?.health?.verdict && (
+                  <span
+                    className={cn(
+                      'h-2 w-2 rounded-full',
+                      archiveStatus.health.verdict === 'healthy' && 'bg-sig-ok',
+                      archiveStatus.health.verdict === 'warning' && 'bg-sig-warn',
+                      archiveStatus.health.verdict === 'error' && 'bg-sig-crit',
+                      (archiveStatus.health.verdict === 'disabled' ||
+                        archiveStatus.health.verdict === 'not_configured') &&
+                        'bg-text-mute',
+                    )}
+                  />
+                )}
+              </button>
+    
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'archive-config'}
+                onClick={() => setTab('archive-config')}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
+                  activeTab === 'archive-config'
+                    ? 'bg-bg-card text-accent shadow-xs font-semibold'
+                    : 'text-text-faint hover:text-text',
+                )}
+              >
+                <Sliders className="h-3.5 w-3.5" />
+                <span>Archive Target Config</span>
+                {dirtyArchiveKeys.length > 0 && (
+                  <span className="ml-1 rounded-full bg-sig-warn/20 px-1.5 py-0.2 font-mono text-[10px] text-sig-warn-text">
+                    {dirtyArchiveKeys.length}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {me && requestedTab && requestedKnown && requestedTab !== activeTab && (
+        <p
+          role="status"
+          className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-[11px] text-text-dim"
+        >
+          The raw archive {roleRequirement(STORAGE_TAB_MIN_ROLE[requestedTab]).toLowerCase()}.
+          Showing the retention windows your role can read instead.
+        </p>
+      )}
+
+      {me && !canEditRetention && activeTab === 'retention' && (
+        <p
+          role="status"
+          data-testid="storage-read-only"
+          className="rounded-lg border border-border bg-bg-panel px-3 py-2 text-[11px] text-text-dim"
+        >
+          Read-only: changing retention {roleRequirement('admin').toLowerCase()}. The Effective
+          columns show what applies now; the syslog overrides stored here are shown to admins only.
+        </p>
+      )}
+
+      {waitingForSession && (
+        <div
+          role="status"
+          className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim"
+        >
+          Loading your session…
+        </div>
+      )}
 
       {/* ===================================================================
        * SUB-TAB 1: HOT RETENTION MATRIX + SYSLOG SEVERITY WINDOWS
        * =================================================================== */}
-      {activeTab === 'retention' && (
+      {activeTab === 'retention' && !waitingForSession && (
         <div className="space-y-6">
           {/* Volume Projection Strip */}
           {volumeProjection && (
@@ -1177,6 +1253,9 @@ export function StorageWorkspace() {
                 data={filteredRetentionFields}
                 columns={retentionMatrixColumns}
                 getRowId={(f) => f.key}
+                isError={retentionError}
+                error={retentionErrorDetail}
+                onRetry={() => void refetchRetention()}
                 emptyTitle="No retention policies match your filter."
                 emptyDescription="Adjust your search query or category filter to see retention policies."
                 renderMobileCard={(f) => {
@@ -1223,13 +1302,14 @@ export function StorageWorkspace() {
                           onChange={(e) =>
                             setRetEdits((prev) => ({ ...prev, [f.key]: e.target.value }))
                           }
+                          {...retentionGate.props}
                           placeholder={`inherit (${f.env_value} ${f.unit})`}
                           className={cn(
                             'flex-1 rounded-md border bg-bg-panel px-2.5 py-1.5 font-mono text-xs text-text focus:border-accent focus:outline-hidden tabular-nums',
                             isEdited ? 'border-accent' : 'border-border',
                           )}
                         />
-                        {val !== '' && (
+                        {val !== '' && canEditRetention && (
                           <button
                             type="button"
                             onClick={() => setRetEdits((prev) => ({ ...prev, [f.key]: '' }))}
@@ -1280,7 +1360,10 @@ export function StorageWorkspace() {
                         syslog_retention_days_default: e.target.value,
                       }))
                     }
-                    placeholder={syslogRetention?.default_set ? '' : 'not set'}
+                    {...retentionGate.props}
+                    placeholder={
+                      !canEditRetention ? '—' : syslogRetention?.default_set ? '' : 'not set'
+                    }
                     className="w-24 rounded-md border border-border bg-bg-card px-2.5 py-1 font-mono text-xs text-text focus:border-accent focus:outline-hidden"
                   />
                 </div>
@@ -1303,7 +1386,8 @@ export function StorageWorkspace() {
                         syslog_summary_retention_days: e.target.value,
                       }))
                     }
-                    placeholder="365"
+                    {...retentionGate.props}
+                    placeholder={canEditRetention ? '365' : '—'}
                     className="w-24 rounded-md border border-border bg-bg-card px-2.5 py-1 font-mono text-xs text-text focus:border-accent focus:outline-hidden"
                   />
                 </div>
@@ -1347,7 +1431,8 @@ export function StorageWorkspace() {
                             [`syslog_retention_days_${sev.severity}`]: e.target.value,
                           }))
                         }
-                        placeholder="inherit"
+                        {...retentionGate.props}
+                        placeholder={canEditRetention ? 'inherit' : '—'}
                         className="w-24 rounded-md border border-border bg-bg-panel px-2 py-1 font-mono text-xs text-text focus:border-accent focus:outline-hidden focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-accent"
                       />
                     </label>
@@ -1410,14 +1495,16 @@ export function StorageWorkspace() {
             ) : null}
           </section>
 
-          <StickySaveBar
-            isDirty={dirtyRetentionKeys.length > 0}
-            dirtyCount={dirtyRetentionKeys.length}
-            isSaving={savingRetention}
-            onDiscard={() => setRetEdits({})}
-            onSave={handleSaveRetention}
-            saveLabel="Save Retention Policy"
-          />
+          {canEditRetention ? (
+            <StickySaveBar
+              isDirty={dirtyRetentionKeys.length > 0}
+              dirtyCount={dirtyRetentionKeys.length}
+              isSaving={savingRetention}
+              onDiscard={() => setRetEdits({})}
+              onSave={handleSaveRetention}
+              saveLabel="Save Retention Policy"
+            />
+          ) : null}
         </div>
       )}
 

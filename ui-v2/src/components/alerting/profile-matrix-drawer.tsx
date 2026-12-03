@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { apiFetch, ApiError } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
@@ -11,12 +11,15 @@ import {
   familyCounts,
   groupTypes,
   matrixFromToggles,
+  matrixRowHint,
   setFamilyMode,
+  toggleCollapsedFamily,
   type AlertTypeInfo,
   type ToggleMode,
 } from '@/lib/event-profiles';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { useRouteGate } from '@/lib/role-gate';
 
 interface Props {
   open: boolean;
@@ -65,7 +68,12 @@ export function ProfileMatrixDrawer({
   const [baseline, setBaseline] = useState<Map<string, ToggleMode>>(new Map());
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
+  // A toggle Off silences an alert type for a whole scope: admin-only.
+  const saveGate = useRouteGate('PUT', '/admin/api/event-rule-profiles/:id/toggles');
   const [pending, setPending] = useState<Pending | null>(null);
+  // Families folded away by the operator. Per profile, and ignored while a
+  // filter is typed so a match is never hidden inside a folded family.
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // The Default profile is the root of the chain: there is nothing to inherit
   // from, so "Inherit" means On there and is not offered.
   const isRoot = !!profile?.is_default;
@@ -81,6 +89,10 @@ export function ProfileMatrixDrawer({
       ),
     enabled: open && !!profile?.id,
   });
+
+  useEffect(() => {
+    setCollapsed(new Set());
+  }, [profile?.id, open]);
 
   useEffect(() => {
     if (!open) {
@@ -235,7 +247,8 @@ export function ProfileMatrixDrawer({
             </Button>
             <Button
               type="button"
-              disabled={dirty === 0 || saving}
+              disabled={dirty === 0 || saving || !saveGate.allowed}
+              title={saveGate.reason}
               onClick={requestSave}
               
             >
@@ -293,11 +306,37 @@ export function ProfileMatrixDrawer({
           filtered.map((group) => {
             const fullFamily = familyTypes.get(group.family) ?? group.types;
             const counts = familyCounts(fullFamily, matrix);
+            const folded = collapsed.has(group.family) && !needle;
+            const bodyId = `matrix-family-${group.family.replace(/[^A-Za-z0-9_-]/g, '-')}`;
             return (
               <section key={group.family} className="rounded-lg border border-border bg-bg-card">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-bg-panel/40 px-3 py-2">
+                <div
+                  className={cn(
+                    'flex flex-wrap items-center justify-between gap-2 bg-bg-panel/40 px-3 py-2',
+                    !folded && 'border-b border-border',
+                  )}
+                >
                   <div className="flex items-center gap-2">
-                    <h3 className="text-xs font-semibold text-text">{group.family}</h3>
+                    <h3 className="text-xs font-semibold text-text">
+                      <button
+                        type="button"
+                        aria-expanded={!folded}
+                        aria-controls={folded ? undefined : bodyId}
+                        disabled={Boolean(needle)}
+                        title={needle ? 'Clear the filter to fold families' : undefined}
+                        onClick={() =>
+                          setCollapsed((current) => toggleCollapsedFamily(current, group.family))
+                        }
+                        className="inline-flex items-center gap-1 rounded hover:text-accent-text disabled:cursor-default disabled:hover:text-text"
+                      >
+                        {folded ? (
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {group.family} ({fullFamily.length})
+                      </button>
+                    </h3>
                     <span className="font-mono text-[10px] text-text-faint">
                       {isRoot
                         ? `${counts.on + counts.inherit} on · ${counts.off} off`
@@ -321,66 +360,66 @@ export function ProfileMatrixDrawer({
                     )}
                   </div>
                 </div>
-                <div className="divide-y divide-border/60">
-                  {group.types.map((info) => {
-                    const mode = matrix.get(info.type) ?? 'inherit';
-                    // In the root, a type with no stored row is On.
-                    const shown: ToggleMode = isRoot && mode === 'inherit' ? 'on' : mode;
-                    return (
-                      <div
-                        key={info.type}
-                        className="flex flex-col gap-1.5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-mono text-[11px] text-text">{info.type}</div>
-                          <div className="text-[10px] text-text-faint">{info.description}</div>
-                          {!isRoot && (
-                            <div className="text-[10px] text-text-mute">
-                              {mode === 'inherit' ? 'Inherits from the next layer' : 'Overridden here'}
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
+                {!folded && (
+                  <div id={bodyId} className="divide-y divide-border/60">
+                    {group.types.map((info) => {
+                      const mode = matrix.get(info.type) ?? 'inherit';
+                      // In the root, a type with no stored row is On.
+                      const shown: ToggleMode = isRoot && mode === 'inherit' ? 'on' : mode;
+                      return (
                         <div
-                          role="group"
-                          aria-label={`${info.type} state`}
-                          className="flex shrink-0 items-center gap-1"
+                          key={info.type}
+                          className="flex flex-col gap-1.5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
                         >
-                          {MODES.filter(({ mode: option }) => !(isRoot && option === 'inherit')).map(
-                            ({ mode: option, label }) => (
-                              <button
-                                key={option}
-                                type="button"
-                                aria-pressed={shown === option}
-                                onClick={() => setMode(info.type, option)}
-                                className={cn(
-                                  'rounded border px-2 py-0.5 text-[10px] font-semibold uppercase',
-                                  shown === option
-                                    ? MODE_STYLE[option]
-                                    : 'border-border bg-bg-panel text-text-faint hover:text-text',
-                                )}
-                              >
-                                {label}
-                              </button>
-                            ),
-                          )}
-                        </div>
-                        {onOpenRule && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenRule(info.type)}
-                            title="Open this type's rule (severity, cooldown, routing, scope)"
-                            aria-label={`Open the rule for ${info.type}`}
-                            className="rounded border border-border bg-bg-panel px-2 py-0.5 text-[10px] font-semibold uppercase text-accent hover:border-accent"
+                          <div className="min-w-0">
+                            <div className="font-mono text-[11px] text-text">{info.type}</div>
+                            <div className="text-[10px] text-text-faint">{info.description}</div>
+                            <div className="text-[10px] text-text-mute">
+                              {matrixRowHint(isRoot, mode)}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                          <div
+                            role="group"
+                            aria-label={`${info.type} state`}
+                            className="flex shrink-0 items-center gap-1"
                           >
-                            Rule
-                          </button>
-                        )}
+                            {MODES.filter(({ mode: option }) => !(isRoot && option === 'inherit')).map(
+                              ({ mode: option, label }) => (
+                                <button
+                                  key={option}
+                                  type="button"
+                                  aria-pressed={shown === option}
+                                  onClick={() => setMode(info.type, option)}
+                                  className={cn(
+                                    'rounded border px-2 py-0.5 text-[10px] font-semibold uppercase',
+                                    shown === option
+                                      ? MODE_STYLE[option]
+                                      : 'border-border bg-bg-panel text-text-faint hover:text-text',
+                                  )}
+                                >
+                                  {label}
+                                </button>
+                              ),
+                            )}
+                          </div>
+                          {onOpenRule && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenRule(info.type)}
+                              title="Open this type's rule (severity, cooldown, routing, scope)"
+                              aria-label={`Open the rule for ${info.type}`}
+                              className="rounded border border-border bg-bg-panel px-2 py-0.5 text-[10px] font-semibold uppercase text-accent hover:border-accent"
+                            >
+                              Rule
+                            </button>
+                          )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
             );
           })

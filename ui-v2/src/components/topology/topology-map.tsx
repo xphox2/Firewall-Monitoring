@@ -9,11 +9,13 @@ import cytoscape, {
 import fcose from 'cytoscape-fcose';
 import { Maximize2, Minus, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { drawnLabel, stripBidiControls } from '@/lib/bidi';
 import { useTheme } from '@/lib/theme';
 import {
   MAP_TYPE_FILTERS,
   OFFNET_CLOUD_ID,
   bundleEdges,
+  deviceTapTarget,
   hideDownEdges,
   isStaleLink,
   linkColour,
@@ -267,10 +269,10 @@ const NODE_NAME_MAX = 22;
  * An external node (a peer, the Internet cloud) keeps its bare label.
  */
 export function nodeLabel(node: MapNode): string {
-  if (node.kind !== 'device') return node.label;
-  const name =
-    node.label.length > NODE_NAME_MAX ? `${node.label.slice(0, NODE_NAME_MAX - 1)}…` : node.label;
-  const lines = [name];
+  // The canvas draws the name as text, so bidi controls in it are removed
+  // first: they would visually reorder the name the operator reads.
+  if (node.kind !== 'device') return stripBidiControls(node.label);
+  const lines = [drawnLabel(node.label, NODE_NAME_MAX)];
   if (node.ip) lines.push(node.ip);
   if ((node.vpnTotal ?? 0) > 0) lines.push(`VPN ${node.vpnUp ?? 0}/${node.vpnTotal}`);
   return lines.join('\n');
@@ -479,6 +481,9 @@ function mapStyle(colours: MapColours): StylesheetJson {
           color: colours.labelDim,
           'text-outline-width': 2,
           'text-outline-color': colours.halo,
+          // The label is part of the target: its "VPN up/total" line opens
+          // the tunnel panel, the rest of the device its open alerts.
+          'text-events': 'yes',
         },
       },
       {
@@ -592,6 +597,7 @@ export function TopologyMap({
   severityByDevice,
   severitySignature,
   onSelectDevice,
+  onOpenDeviceAlerts,
   onSelectConnection,
   onSelectOffnet,
   focus,
@@ -603,7 +609,10 @@ export function TopologyMap({
   /** Device id → alert severity; applied as node rings without rebuilding. */
   severityByDevice?: Map<number, string>;
   severitySignature?: string;
+  /** The VPN line of a device node was tapped: its tunnel panel. */
   onSelectDevice?: (deviceId: number) => void;
+  /** The device itself was tapped: its open alerts, in one click. */
+  onOpenDeviceAlerts?: (deviceId: number) => void;
   onSelectConnection?: (connectionId: number) => void;
   /** The "N connected" line (or its cloud) of one device was clicked. */
   onSelectOffnet?: (deviceId: number) => void;
@@ -702,7 +711,7 @@ export function TopologyMap({
       for (const site of sites) {
         if (!nodes.some((node) => node.siteId === site.id)) continue;
         els.push({
-          data: { id: `site-${site.id}`, label: site.name, kind: 'site' },
+          data: { id: `site-${site.id}`, label: stripBidiControls(site.name), kind: 'site' },
           grabbable: false,
         });
       }
@@ -737,7 +746,7 @@ export function TopologyMap({
           id: edge.bundle ? edge.id : `edge-${edge.id}`,
           source: `dev-${edge.source}`,
           target: `dev-${edge.target}`,
-          label: edge.label,
+          label: stripBidiControls(edge.label),
           kind: edge.kind,
           // The STATUS is the particle layer's filter: only an UP edge carries
           // traffic dots. Without it on the element the animation never ran.
@@ -771,13 +780,18 @@ export function TopologyMap({
   // The graph lives for the component's lifetime, so its event handlers read
   // current props through refs instead of being torn down on every change.
   const nodeByIdRef = useRef(nodeById);
-  const handlersRef = useRef({ onSelectDevice, onSelectConnection, onSelectOffnet });
+  const handlersRef = useRef({
+    onSelectDevice,
+    onOpenDeviceAlerts,
+    onSelectConnection,
+    onSelectOffnet,
+  });
   useEffect(() => {
     nodeByIdRef.current = nodeById;
   }, [nodeById]);
   useEffect(() => {
-    handlersRef.current = { onSelectDevice, onSelectConnection, onSelectOffnet };
-  }, [onSelectDevice, onSelectConnection, onSelectOffnet]);
+    handlersRef.current = { onSelectDevice, onOpenDeviceAlerts, onSelectConnection, onSelectOffnet };
+  }, [onSelectDevice, onOpenDeviceAlerts, onSelectConnection, onSelectOffnet]);
 
   // Create the graph exactly once. Elements are reconciled by the next effect.
   useEffect(() => {
@@ -824,10 +838,40 @@ export function TopologyMap({
       const node = nodeByIdRef.current.get(String(data.id).replace(/^dev-/, ''));
       if (node) {
         setSelected(node);
-        if (node.deviceId && handlersRef.current.onSelectDevice) {
-          leaveFullscreenRef.current();
-          handlersRef.current.onSelectDevice(node.deviceId);
-          return;
+        if (node.deviceId) {
+          // Two targets on one device, as the classic map had: the "VPN
+          // up/total" line (the label's last line) opens the tunnel panel in
+          // place; the device itself goes straight to its open alerts.
+          const target = event.target as NodeSingular;
+          const box = target.boundingBox({
+            includeNodes: false,
+            includeEdges: false,
+            includeLabels: true,
+            includeOverlays: false,
+          });
+          const lines = String(data.label ?? '').split('\n').length;
+          const where = deviceTapTarget(
+            event.position.y,
+            box.h > 0 ? { top: box.y1, bottom: box.y2, lines } : null,
+            (node.vpnTotal ?? 0) > 0,
+          );
+          const { onSelectDevice: openTunnels, onOpenDeviceAlerts: openAlerts } =
+            handlersRef.current;
+          if (where === 'tunnels' && openTunnels) {
+            leaveFullscreenRef.current();
+            openTunnels(node.deviceId);
+            return;
+          }
+          if (openAlerts) {
+            leaveFullscreenRef.current();
+            openAlerts(node.deviceId);
+            return;
+          }
+          if (openTunnels) {
+            leaveFullscreenRef.current();
+            openTunnels(node.deviceId);
+            return;
+          }
         }
         // The Internet cloud: with a single "N connected" line there is only
         // one list it can mean, so the cloud opens it too.
@@ -1326,7 +1370,8 @@ export function TopologyMap({
             warning alert
           </span>
           <span className="text-[10px] italic text-text-faint">
-            drag nodes to arrange · click a bundle to expand · click a device or an “N connected” line for its tunnels
+            drag nodes to arrange · click a bundle to expand · click a device for its open alerts ·
+            click its “VPN” line or an “N connected” line for its tunnels
           </span>
         </div>
       </div>

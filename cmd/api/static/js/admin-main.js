@@ -3065,7 +3065,17 @@
             document.getElementById('device-site').value = d.site_id || '';
             document.getElementById('device-location').value = d.location || '';
             document.getElementById('device-description').value = d.description || '';
-            document.getElementById('device-wan-speed').value = d.wan_speed_mbps || 1000;
+            // 0 is the server's "auto-detect" and must survive an edit; a value this
+            // list does not offer gets its own option so saving cannot send null.
+            var wanSel = document.getElementById('device-wan-speed');
+            var wanVal = String(d.wan_speed_mbps ?? 1000);
+            if (!Array.prototype.some.call(wanSel.options, function (o) { return o.value === wanVal; })) {
+                var wanOpt = document.createElement('option');
+                wanOpt.value = wanVal;
+                wanOpt.textContent = wanVal + ' Mbps';
+                wanSel.appendChild(wanOpt);
+            }
+            wanSel.value = wanVal;
             document.getElementById('device-enabled').checked = d.enabled !== false;
             document.getElementById('device-public-visible').checked = d.public_visible !== false;
             document.getElementById('device-ssh-username').value = d.ssh_username || '';

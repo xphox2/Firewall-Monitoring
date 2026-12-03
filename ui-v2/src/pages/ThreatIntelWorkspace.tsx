@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -36,6 +36,10 @@ import {
   FilterSelect,
 } from '@/components/ui/filter-bar';
 import { Button } from '@/components/ui/button';
+import { useRouteGate } from '@/lib/role-gate';
+import { useFilterLoad } from '@/lib/use-filter-load';
+import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { LoadNotice } from '@/components/ui/load-notice';
 
 type ThreatTab = 'lookup' | 'feeds' | 'storm';
 
@@ -345,6 +349,9 @@ function LookupTab() {
 function FeedsTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  // Feed control (a disable purges indicators; the master switch) is admin-only.
+  const feedGate = useRouteGate('PATCH', '/admin/api/threat-intel/feeds/:source');
+  const masterGate = useRouteGate('PATCH', '/admin/api/threat-intel/global');
 
   const {
     data: feeds,
@@ -462,8 +469,10 @@ function FeedsTab() {
                   if (enabled) setFeedToggleTarget(row.original);
                   else feedToggleMutation.mutate({ source: row.original.source, enabled: true });
                 }}
+                disabled={!feedGate.allowed}
+                title={feedGate.reason}
                 className={cn(
-                  'rounded border px-2 py-1 text-[10px] font-semibold uppercase',
+                  'rounded border px-2 py-1 text-[10px] font-semibold uppercase disabled:cursor-not-allowed disabled:opacity-50',
                   enabled
                     ? 'border-sig-crit/30 bg-sig-crit/10 text-sig-crit-text'
                     : 'border-sig-ok/30 bg-sig-ok/10 text-sig-ok-text',
@@ -476,7 +485,7 @@ function FeedsTab() {
         },
       },
     ],
-    [feedToggleMutation],
+    [feedToggleMutation, feedGate.allowed, feedGate.reason],
   );
 
   return (
@@ -536,7 +545,8 @@ function FeedsTab() {
             if (feedsEnabled) setMasterConfirmOpen(true);
             else masterMutation.mutate(true);
           }}
-          disabled={masterMutation.isPending}
+          disabled={masterMutation.isPending || !masterGate.allowed}
+          title={masterGate.reason}
           className={cn(
             'rounded-md px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50',
             feedsEnabled ? 'bg-sig-crit' : 'bg-sig-ok',
@@ -607,6 +617,8 @@ function FeedsTab() {
 function IndicatorsSection() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const addGate = useRouteGate('POST', '/admin/api/flows/threat-intel');
+  const deleteGate = useRouteGate('DELETE', '/admin/api/flows/threat-intel/:id');
   const [filters, setFilters] = useState<IndicatorFilters>(EMPTY_INDICATOR_FILTERS);
   const [page, setPage] = useState(0);
   const [cidr, setCidr] = useState('');
@@ -617,19 +629,38 @@ function IndicatorsSection() {
   const [indicatorToDelete, setIndicatorToDelete] = useState<Indicator | null>(null);
 
   const offset = page * PAGE_SIZE;
-  const {
-    data: search,
-    isLoading,
-    isError: searchError,
-    error: searchErrorObj,
-    refetch: refetchSearch,
-  } = useQuery({
-    queryKey: ['threat-indicators', filters, page],
-    queryFn: () =>
+  const searchKey = ['threat-indicators', filters, page] as const;
+  const searchQuery = useQuery({
+    queryKey: searchKey,
+    // The signal goes to the request, so Cancel (and a superseded search)
+    // really aborts it rather than only discarding its answer.
+    queryFn: ({ signal }) =>
       apiFetch<{ entries?: Indicator[]; total?: number }>(
         `/admin/api/threat-intel/search?${buildIndicatorQuery(filters, offset, PAGE_SIZE)}`,
+        { signal },
       ),
+    // A new search keeps the previous results under the overlay (Cancel).
+    placeholderData: keepPreviousData,
   });
+  const { isLoading, error: searchErrorObj, refetch: refetchSearch } = searchQuery;
+  // Cancel and a failed search put the controls back to the search whose
+  // results are on screen, and say so with Retry (V1's indicator search).
+  const searchLoad = useFilterLoad({
+    query: searchQuery,
+    queryKey: searchKey,
+    filters: { filters, page },
+    restore: (f) => {
+      setFilters(f.filters);
+      setPage(f.page);
+    },
+    what: 'indicators',
+    label: 'Searching indicators…',
+    // The search box applies on every keystroke: a failure must not wipe it.
+    restoreOnError: false,
+  });
+  const search = searchLoad.data;
+  const searchError = searchLoad.showError;
+  const searchHostRef = useRef<HTMLDivElement | null>(null);
   const entries = search?.entries ?? [];
   const total = search?.total ?? 0;
 
@@ -732,7 +763,8 @@ function IndicatorsSection() {
               type="button"
               aria-label={`Delete ${row.original.cidr}`}
               onClick={() => setIndicatorToDelete(row.original)}
-              
+              disabled={!deleteGate.allowed}
+              title={deleteGate.reason}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -740,7 +772,7 @@ function IndicatorsSection() {
         ),
       },
     ],
-    [deleteMutation],
+    [deleteMutation, deleteGate.allowed, deleteGate.reason],
   );
 
   return (
@@ -802,7 +834,8 @@ function IndicatorsSection() {
           </span>
           <button
             type="button"
-            disabled={!cidr.trim() || addMutation.isPending}
+            disabled={!cidr.trim() || addMutation.isPending || !addGate.allowed}
+            title={addGate.reason}
             onClick={() => addMutation.mutate()}
             className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50"
           >
@@ -883,35 +916,40 @@ function IndicatorsSection() {
         </FilterButton>
       </FilterBar>
 
-      <ResponsiveDataView
-        data={entries}
-        columns={columns}
-        isLoading={isLoading}
-        // A failed search must not read as "no indicators match".
-        isError={searchError}
-        error={searchErrorObj}
-        onRetry={() => void refetchSearch()}
-        emptyTitle="No indicators match."
-        emptyDescription="Adjust the filters or add a custom indicator."
-        renderMobileCard={(ind) => (
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="font-mono text-xs font-semibold text-text">{ind.cidr}</div>
-              <div className="text-[10px] text-text-dim">
-                {ind.category || 'uncategorized'} · {ind.source || 'manual'}
+      <LoadNotice notice={searchLoad.notice} />
+
+      <div className="fwmon-load-host" ref={searchHostRef}>
+        <ResponsiveDataView
+          data={entries}
+          columns={columns}
+          isLoading={isLoading}
+          // A failed search must not read as "no indicators match".
+          isError={searchError}
+          error={searchErrorObj}
+          onRetry={() => void refetchSearch()}
+          emptyTitle="No indicators match."
+          emptyDescription="Adjust the filters or add a custom indicator."
+          renderMobileCard={(ind) => (
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="font-mono text-xs font-semibold text-text">{ind.cidr}</div>
+                <div className="text-[10px] text-text-dim">
+                  {ind.category || 'uncategorized'} · {ind.source || 'manual'}
+                </div>
               </div>
+              <span
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase',
+                  SEVERITY_STYLE[ind.severity ?? 'info'] ?? SEVERITY_STYLE['info'],
+                )}
+              >
+                {ind.severity || 'info'}
+              </span>
             </div>
-            <span
-              className={cn(
-                'rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase',
-                SEVERITY_STYLE[ind.severity ?? 'info'] ?? SEVERITY_STYLE['info'],
-              )}
-            >
-              {ind.severity || 'info'}
-            </span>
-          </div>
-        )}
-      />
+          )}
+        />
+        <LoadingOverlay {...searchLoad.overlay} hostRef={searchHostRef} />
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] text-text-dim">
@@ -963,6 +1001,7 @@ function IndicatorsSection() {
 function StormTab() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const saveGate = useRouteGate('PATCH', '/admin/api/threat-intel/storm-tuning');
   const { data, isError, error, isLoading } = useQuery({
     queryKey: ['storm-tuning'],
     queryFn: () => apiFetch<{ storm_sources?: number }>('/admin/api/threat-intel/storm-tuning'),
@@ -1044,9 +1083,9 @@ function StormTab() {
       </label>
       <Button
         type="button"
-        disabled={save.isPending || value === null || !valid || isLoading}
+        disabled={save.isPending || value === null || !valid || isLoading || !saveGate.allowed}
+        title={saveGate.reason}
         onClick={() => save.mutate()}
-        
       >
         {save.isPending ? 'Saving…' : 'Save threshold'}
       </Button>

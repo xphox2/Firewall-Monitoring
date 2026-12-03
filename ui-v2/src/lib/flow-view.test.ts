@@ -15,6 +15,8 @@ import {
   directionLabel,
   eventLabel,
   flowReclassText,
+  flowReclassNeedsNetworks,
+  FLOW_RECLASS_EMPTY_LIST_HINT,
   loadingTitle,
   panelPartials,
   protocolName,
@@ -205,6 +207,17 @@ describe('flow-view — chips, labels and toggles', () => {
     );
     expect(flowReclassText({ phase: 'rebuilding', rebuild_tier: 'daily', percent: 42, failing: 1 })).toContain(
       'Rebuilding daily flow summaries — 42%',
+    );
+    // The empty-list hint: only while a run rewrites history and nothing is saved.
+    expect(flowReclassNeedsNetworks({ phase: 'running' }, '')).toBe(true);
+    expect(flowReclassNeedsNetworks({ phase: 'pending' }, '  \n')).toBe(true);
+    expect(flowReclassNeedsNetworks({ phase: 'running' }, '203.0.113.0/24')).toBe(false);
+    expect(flowReclassNeedsNetworks({ phase: 'rebuilding' }, '')).toBe(false);
+    expect(flowReclassNeedsNetworks({ phase: 'done' }, '')).toBe(false);
+    expect(flowReclassNeedsNetworks({}, '')).toBe(false);
+    expect(flowReclassNeedsNetworks(null, '')).toBe(false);
+    expect(FLOW_RECLASS_EMPTY_LIST_HINT).toBe(
+      'Add your public networks above, save, and press Reapply — the running job restarts with them.',
     );
 
     const sorted = sortDetections([

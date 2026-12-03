@@ -159,6 +159,27 @@ export function formatDate(iso: string | null | undefined): string {
 }
 
 /**
+ * The calendar day `YYYY-MM-DD` in the display timezone (V1's `formatDay`),
+ * or '' when there is no valid date.
+ */
+export function formatDay(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const tz = currentTimezone;
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      ...(tz && tz !== 'local' ? { timeZone: tz } : {}),
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 10);
+  }
+}
+
+/**
  * Compact `MM/DD HH:MM:SS` timestamp in the console's display timezone,
  * matching v1's flow-sample table while honouring the operator's zone setting.
  */

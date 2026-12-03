@@ -711,7 +711,8 @@ export type ConnectionDetailTab =
  * tabs that can only ever be empty:
  *
  *   tunnel  - the paired path table, then each end's own rows;
- *   overlay - the overlay interfaces, then the carrier tunnel on each end;
+ *   overlay - the overlay interfaces, and under them the carrier tunnel on
+ *             each end (one tab, as the classic panel had it);
  *   direct  - the member interfaces and the L2 evidence, no tunnels at all;
  *   offnet  - the peers: only the source device reports, so no pairing.
  *
@@ -737,13 +738,8 @@ export function connectionDetailTabs(
         ...tail,
       ];
     case 'overlay':
-      return [
-        ...head,
-        { id: 'overlay', label: 'Overlay' },
-        { id: 'source', label: 'Source carrier' },
-        { id: 'dest', label: 'Dest carrier' },
-        ...tail,
-      ];
+      // The carrier tunnels sit under the overlays on the one tab.
+      return [...head, { id: 'overlay', label: 'Overlay' }, ...tail];
     case 'offnet':
       return [...head, { id: 'source', label: 'Peers' }, ...tail];
     case 'tunnel':
@@ -974,13 +970,6 @@ export function pairLinkInterfaces<T extends SegmentInterface>(
   return { portLevel: false, segments, leftover, subnets: [] };
 }
 
-// ---------------------------------------------------------------------------
-// The traffic chart's two readings
-// ---------------------------------------------------------------------------
-
-/** Rate (bits per second) or transfer (bytes moved in each bucket). */
-export type TrafficChartMode = 'rate' | 'transfer';
-
 /** The headline byte figures of a connection, and what they are. */
 export interface HeadlineBytes {
   inBytes: number;
@@ -1028,5 +1017,49 @@ export function headlineBytes(detail: {
     inLabel: 'Cumulative in',
     outLabel: 'Cumulative out',
     note: 'The latest lifetime counters. They restart when a device or a tunnel does.',
+  };
+}
+
+/**
+ * A connection type's name and colour, for the badge in the connections list
+ * (V1's `typeBadgeHtml`: "IPSec", "SSL VPN", "L2VLAN"… on a chip in the
+ * type's colour). The colours are the theme's series tokens, so the chip
+ * follows Day/Night; an unknown type keeps its own text on a neutral chip.
+ */
+const CONNECTION_TYPE_LABELS: Record<string, string> = {
+  ipsec: 'IPSec',
+  vxlan: 'VXLAN',
+  ssl: 'SSL VPN',
+  wan: 'WAN',
+  l2vlan: 'L2VLAN',
+  l3ipvlan: 'L3IPVLAN',
+  gre: 'GRE',
+  lag: 'LAG',
+  ethernet: 'Ethernet',
+  tunnel: 'Tunnel',
+};
+
+const CONNECTION_TYPE_COLOURS: Record<string, string> = {
+  ipsec: 'var(--fwmon-series-1)',
+  ssl: 'var(--fwmon-series-3)',
+  vxlan: 'var(--fwmon-series-5)',
+  l2vlan: 'var(--fwmon-series-8)',
+  l3ipvlan: 'var(--fwmon-series-6)',
+  gre: 'var(--fwmon-series-5)',
+  wan: 'var(--fwmon-series-7)',
+  lag: 'var(--fwmon-series-3)',
+  ethernet: 'var(--fwmon-text-faint)',
+  tunnel: 'var(--fwmon-text-dim)',
+};
+
+export function connectionTypeBadge(type: string | null | undefined): {
+  label: string;
+  colour: string;
+} {
+  const key = String(type ?? '').trim().toLowerCase();
+  if (!key) return { label: 'Unknown', colour: 'var(--fwmon-text-faint)' };
+  return {
+    label: CONNECTION_TYPE_LABELS[key] ?? String(type),
+    colour: CONNECTION_TYPE_COLOURS[key] ?? 'var(--fwmon-text-dim)',
   };
 }

@@ -134,6 +134,18 @@ export function feedRowKey(row: FeedRow): string {
   return `${row.list}-${row.item.dedup_key ?? row.item.id}`;
 }
 
+/** The keys of `next` that were not in `previous`: the rows that just arrived. */
+export function freshFeedKeys(
+  previous: ReadonlySet<string>,
+  next: ReadonlySet<string>,
+): Set<string> {
+  const out = new Set<string>();
+  next.forEach((key) => {
+    if (!previous.has(key)) out.add(key);
+  });
+  return out;
+}
+
 /** How many of `next` were not in `previousKeys`. */
 export function countNewRows(next: FeedRow[], previousKeys: ReadonlySet<string>): number {
   let n = 0;

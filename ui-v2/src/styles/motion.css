@@ -273,6 +273,28 @@
     color: var(--fwmon-text);
     text-align: center;
   }
+
+  /* ------------------------------------------------------- NOC feed arrival
+   * V1's `.fwmon-noc-feed-new` (admin-flows.css:641): a row that arrived since
+   * the last refresh slides in under an accent wash, once. A one-shot
+   * entrance, so it is stopped (not kept) for reduced motion as V1 did.
+   */
+  .fwmon-noc-feed-new {
+    animation: fwmon-noc-feed-in 0.6s ease-out;
+  }
+
+  @keyframes fwmon-noc-feed-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px);
+      background: var(--fwmon-accent-soft);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+      background: transparent;
+    }
+  }
 }
 
 /* ---------------------------------------------------------------------
@@ -312,6 +334,10 @@
    * reduced-motion user: the surrounding text says what is happening.
    */
   .fwmon-spinner {
+    animation: none;
+  }
+
+  .fwmon-noc-feed-new {
     animation: none;
   }
 }

@@ -8,6 +8,7 @@ import {
   applyPhase,
   checkMark,
   collisionVerdict,
+  findingOwner,
   initialRun,
   isGuardCheck,
   normaliseDeployFrame,
@@ -37,6 +38,7 @@ import {
   type Tone,
   type DeployBlocker,
 } from '@/lib/ipsec-ops';
+import type { Finding } from '@/lib/ipsec';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Spinner } from '@/components/ui/spinner';
@@ -73,6 +75,8 @@ export interface IpsecOperationPanelProps {
   startError?: string;
   /** A refused deploy's structured blockers (HTTP 409), when there are any. */
   startBlockers?: DeployBlocker[];
+  /** A deploy refused on validation: the blocking findings the server decided on. */
+  startFindings?: Finding[];
   /** Start a preflight for this tunnel (offered when a blocker asks for one). */
   onPreflight?: () => void;
   onClose: () => void;
@@ -535,6 +539,7 @@ export function IpsecOperationPanel({
   polling,
   startError,
   startBlockers = [],
+  startFindings = [],
   onPreflight,
   onClose,
   onRollback,
@@ -671,6 +676,20 @@ export function IpsecOperationPanel({
               </li>
             ))}
           </ul>
+        ) : startFindings.length > 0 ? (
+          <div className="mt-1.5 space-y-1.5" data-testid="ipsec-op-refused-findings">
+            <div className="break-words text-xs text-text">
+              {startError}. Nothing was written. Edit the tunnel to resolve{' '}
+              {startFindings.length === 1 ? 'this finding' : `these ${startFindings.length} findings`}:
+            </div>
+            <ul className="space-y-1">
+              {startFindings.map((f, i) => (
+                <li key={`${f.code}-${i}`} className="break-words text-xs text-text-dim">
+                  <span className="font-semibold text-text">{findingOwner(f)}</span> — {f.message}
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : (
           <div className="mt-1 break-words text-xs text-text">{startError}</div>
         )}

@@ -173,3 +173,89 @@ test('a viewer cannot create, edit or delete a connection', async ({ page }, tes
   // Reading stays open to every role.
   await expect(manual.getByRole('button', { name: 'Inspect' })).toBeEnabled();
 });
+
+const OVERLAY_DETAIL = {
+  connection: {
+    id: 41,
+    name: 'VXLAN between sites',
+    connection_type: 'vxlan',
+    status: 'up',
+    source_device_id: 1,
+    dest_device_id: 2,
+    source_device: { id: 1, name: 'FW-1', vendor: 'fortigate' },
+    dest_device: { id: 2, name: 'FW-2', vendor: 'fortigate' },
+  },
+  family: 'overlay',
+  overlays: [
+    { device_id: 1, device_name: 'FW-1', type: 'vxlan', name: 'vx100', vni: 100, carrier_iface: 'ipsec-a', dest_port: 4789, status: 'up' },
+  ],
+  source_tunnels: [{ tunnel_name: 'ipsec-a', tunnel_group: 'ipsec-a', status: 'up', remote_ip: '203.0.113.20' }],
+  dest_tunnels: [{ tunnel_name: 'ipsec-b', tunnel_group: 'ipsec-b', status: 'up', remote_ip: '203.0.113.10' }],
+  interfaces: [],
+  evidence: [],
+  phase2_matches: [],
+};
+
+test('an overlay shows its carrier tunnels on the same tab, under the overlays', async ({ page }) => {
+  await installApiMocks(page, [
+    ...TOPOLOGY_FLEET,
+    { match: (url: URL) => url.pathname === '/admin/api/connections/41/detail', body: OVERLAY_DETAIL },
+  ]);
+
+  await page.goto('/admin/v2/topology?tab=connections&conn=41');
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.getByRole('tab', { name: /Source carrier/ })).toHaveCount(0);
+  await drawer.getByRole('tab', { name: 'Overlay' }).click();
+  await expect(drawer.getByText('vx100')).toBeVisible();
+  const carrier = drawer.getByRole('region', { name: 'Carrier tunnel' });
+  // Each tunnel is a group heading (its traffic toggle) over its selector
+  // rows, so the name appears twice: the heading is the tunnel.
+  await expect(carrier.getByRole('button', { name: 'ipsec-a' })).toBeVisible();
+  await expect(carrier.getByRole('button', { name: 'ipsec-b' })).toBeVisible();
+});
+
+test('the connection traffic chart offers Throughput, Transfer and Combined', async ({ page }) => {
+  await installApiMocks(page, [
+    ...TOPOLOGY_FLEET,
+    { match: (url: URL) => url.pathname === '/admin/api/connections/41/detail', body: OVERLAY_DETAIL },
+    {
+      match: (url: URL) => url.pathname === '/admin/api/connections/41/traffic',
+      body: [
+        { bucket: '2026-01-01T00:00:00Z', bucket_ms: 1767225600000, in_bytes: 1000, out_bytes: 2000, in_packets: 1, out_packets: 1 },
+        { bucket: '2026-01-01T01:00:00Z', bucket_ms: 1767229200000, in_bytes: 3000, out_bytes: 1000, in_packets: 1, out_packets: 1 },
+      ],
+    },
+  ]);
+
+  await page.goto('/admin/v2/topology?tab=connections&conn=41');
+  const drawer = page.getByRole('dialog');
+  await drawer.getByRole('tab', { name: 'Traffic & Flows' }).click();
+  const views = drawer.getByRole('group', { name: 'Chart reading' });
+  await expect(views.getByRole('button', { name: 'Throughput' })).toHaveAttribute('aria-pressed', 'true');
+  await views.getByRole('button', { name: 'Combined' }).click();
+  await expect(views.getByRole('button', { name: 'Combined' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(drawer.getByText(/Connection throughput and transfer/)).toBeVisible();
+});
+
+test('a slow connection events load can be cancelled', async ({ page }) => {
+  await installApiMocks(page, [
+    ...TOPOLOGY_FLEET,
+    {
+      match: (url: URL) => url.pathname === '/admin/api/connections/41/detail',
+      // A DOWN link opens on its events.
+      body: { ...OVERLAY_DETAIL, connection: { ...OVERLAY_DETAIL.connection, status: 'down' } },
+    },
+    {
+      match: (url: URL) => url.pathname === '/admin/api/connections/41/events',
+      // Held open: the load never lands on its own.
+      onRequest: () => new Promise(() => undefined),
+    },
+  ]);
+
+  await page.goto('/admin/v2/topology?tab=connections&conn=41');
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.getByText('Loading events…').first()).toBeVisible();
+  await drawer.getByRole('button', { name: 'Cancel' }).click();
+  await expect(drawer.getByText('Load cancelled.')).toBeVisible();
+  await expect(drawer.getByTestId('load-notice').getByRole('button', { name: 'Retry' })).toBeVisible();
+});

@@ -1,5 +1,7 @@
 import { useId } from 'react';
 import { usePrefersReducedMotion } from '@/lib/use-reduced-motion';
+import { drawnLabel } from '@/lib/bidi';
+import { connectionTypeBadge } from '@/lib/connections';
 
 /**
  * The connection bridge.
@@ -30,7 +32,8 @@ export interface ConnectionBridgeProps {
 /**
  * How the link is drawn for a connection type: an encapsulated link (a VPN
  * tunnel, an overlay) is dashed, a physical one is solid, and an aggregate is
- * drawn heavier. The colour stays the theme's - it already carries status.
+ * drawn heavier. Its colour is the type's (see `bridgeLineColour`); the two
+ * boxes carry the status.
  */
 export function bridgeLineStyle(connectionType?: string): { width: number; dash?: string } {
   switch (String(connectionType ?? '').trim().toLowerCase()) {
@@ -53,16 +56,20 @@ export function bridgeLineStyle(connectionType?: string): { width: number; dash?
   }
 }
 
+/**
+ * The colour of the link: the connection type's own colour, the same one the
+ * connections list's type chip uses (V1's `connStyle`), so an IPSec link and
+ * an SSL one read differently at a glance. Status stays on the boxes' frames.
+ */
+export function bridgeLineColour(connectionType?: string): string {
+  return connectionTypeBadge(connectionType).colour;
+}
+
 function statusColour(status?: string): string {
   const value = String(status ?? '').toLowerCase();
   if (/up|online|active|ok|established/.test(value)) return 'var(--fwmon-sig-ok)';
   if (/down|offline|failed|error/.test(value)) return 'var(--fwmon-sig-crit)';
   return 'var(--fwmon-text-mute)';
-}
-
-function truncate(value: string, max: number): string {
-  if (value.length <= max) return value;
-  return `${value.slice(0, Math.max(0, max - 1))}…`;
 }
 
 export function ConnectionBridge({
@@ -72,6 +79,7 @@ export function ConnectionBridge({
   connectionType,
 }: ConnectionBridgeProps) {
   const line = bridgeLineStyle(connectionType);
+  const lineColour = bridgeLineColour(connectionType);
   const reduced = usePrefersReducedMotion();
   // The path id has to be unique: two bridges on one page would both answer
   // to "#bridge-path" and the particles would travel the wrong one.
@@ -119,7 +127,7 @@ export function ConnectionBridge({
         fontSize={12}
         fontWeight={600}
       >
-        {truncate(sourceName ?? 'source', 16)}
+        {drawnLabel(sourceName || 'source', 16)}
       </text>
       <text x={90} y={64} textAnchor="middle" style={{ fill: 'var(--fwmon-text-faint)' }} fontSize={10}>
         Source
@@ -142,7 +150,7 @@ export function ConnectionBridge({
         fontSize={12}
         fontWeight={600}
       >
-        {truncate(destName ?? 'destination', 16)}
+        {drawnLabel(destName || 'destination', 16)}
       </text>
       <text x={610} y={64} textAnchor="middle" style={{ fill: 'var(--fwmon-text-faint)' }} fontSize={10}>
         Destination
@@ -152,7 +160,7 @@ export function ConnectionBridge({
         id={pathId}
         d="M160,50 Q350,10 540,50"
         fill="none"
-        stroke="var(--fwmon-accent)"
+        stroke={lineColour}
         strokeWidth={line.width}
         strokeDasharray={line.dash}
         filter={up ? `url(#${glowId})` : undefined}
@@ -164,17 +172,17 @@ export function ConnectionBridge({
 
       {up && !reduced ? (
         <>
-          <circle r={4} fill="var(--fwmon-accent)" opacity={0.85}>
+          <circle r={4} fill={lineColour} opacity={0.85}>
             <animateMotion dur="3s" begin="0s" repeatCount="indefinite" fill="freeze">
               <mpath href={`#${pathId}`} />
             </animateMotion>
           </circle>
-          <circle r={4} fill="var(--fwmon-accent)" opacity={0.85}>
+          <circle r={4} fill={lineColour} opacity={0.85}>
             <animateMotion dur="3s" begin="1.5s" repeatCount="indefinite" fill="freeze">
               <mpath href={`#${pathId}`} />
             </animateMotion>
           </circle>
-          <circle r={3} fill="var(--fwmon-accent)" opacity={0.7}>
+          <circle r={3} fill={lineColour} opacity={0.7}>
             <animateMotion
               dur="3.5s"
               begin="0.5s"
@@ -187,7 +195,7 @@ export function ConnectionBridge({
               <mpath href={`#${pathId}`} />
             </animateMotion>
           </circle>
-          <circle r={3} fill="var(--fwmon-accent)" opacity={0.7}>
+          <circle r={3} fill={lineColour} opacity={0.7}>
             <animateMotion
               dur="3.5s"
               begin="2s"

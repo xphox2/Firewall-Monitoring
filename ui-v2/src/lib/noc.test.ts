@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   countNewRows,
+  freshFeedKeys,
   deviceAlertsHref,
   deviceMapHref,
   feedDeviceLabel,
@@ -200,5 +201,18 @@ describe('NOC devices', () => {
     expect(nocDeviceOnline('up')).toBe(true);
     expect(nocDeviceOnline('offline')).toBe(false);
     expect(nocDeviceOnline(undefined)).toBe(false);
+  });
+});
+
+describe('freshFeedKeys', () => {
+  it('returns only the keys that were not there before', () => {
+    const before = new Set(['alert-1-', 'detections-a']);
+    const after = new Set(['alert-2-', 'alert-1-', 'detections-a', 'detections-b']);
+    expect([...freshFeedKeys(before, after)].sort()).toEqual(['alert-2-', 'detections-b']);
+  });
+
+  it('is empty when nothing arrived', () => {
+    const keys = new Set(['alert-1-']);
+    expect(freshFeedKeys(keys, new Set(keys)).size).toBe(0);
   });
 });

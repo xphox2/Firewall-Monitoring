@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import {
   IDENTITY_MAX_LENGTH,
@@ -12,14 +12,19 @@ import {
   type LocalId,
 } from '@/lib/ipsec';
 import {
+  CUSTOM_CHOICE,
   addressOptions,
   autoTickLan,
   egressPeerAddress,
   ifaceDetail,
   isPrivateIPv4,
   sanitizeFqdnIdentity,
+  selectChoice,
+  type EndFindings,
+  type EndSlot,
 } from '@/lib/ipsec-wizard';
 import { Input, Select, Textarea } from '@/components/ui/input';
+import { retiredSuffix } from '@/lib/device-label';
 
 export interface WizardDevice {
   id: number;
@@ -49,8 +54,119 @@ export interface IpsecEndFormProps {
    * not be hidden.
    */
   usesLanIface?: boolean;
-  /** The last preview's findings about THIS end, shown on the end itself. */
-  findings?: Finding[];
+  /**
+   * The current preview's findings about THIS end: each on the field it is
+   * about, and the rest on the end itself.
+   */
+  findings?: EndFindings;
+}
+
+/**
+ * The findings shown under one field (the classic wizard's anchors): red for
+ * a blocking one, amber for a warning.
+ */
+export function FieldFindings({ id, findings }: { id?: string; findings?: Finding[] }) {
+  if (!findings || findings.length === 0) return null;
+  return (
+    <ul id={id} className="mt-1 space-y-0.5">
+      {findings.map((finding, index) => (
+        <li
+          key={`${finding.code}-${index}`}
+          className={cn(
+            'text-[10px]',
+            finding.severity === 'block' ? 'text-sig-crit-text' : 'text-sig-warn-text',
+          )}
+        >
+          {finding.severity === 'block' ? '✕ ' : '⚠ '}
+          {finding.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Whether a field carries a blocking finding (for `aria-invalid`). */
+function blocks(findings: Finding[] | undefined): boolean {
+  return Boolean(findings?.some((finding) => finding.severity === 'block'));
+}
+
+/**
+ * A select of the device's own values (its addresses, its interfaces) with a
+ * "Custom…" entry for anything else, as the classic wizard had: the operator
+ * picks what the device reported instead of typing it, and a value the
+ * device does not report - a NAT address, an interface not yet polled, a
+ * stored value from before - is shown under "Custom…" and kept.
+ */
+function ChoiceOrCustom({
+  label,
+  value,
+  options,
+  onChange,
+  disabled,
+  placeholder,
+  invalid,
+  describedBy,
+}: {
+  label: string;
+  value: string;
+  options: Array<{ value: string; label: string }>;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  placeholder: string;
+  invalid?: boolean;
+  describedBy?: string;
+}) {
+  // The operator's own pick of "Custom…" holds while they type, even when
+  // the text matches a listed value.
+  const [customOpen, setCustomOpen] = useState(false);
+  const choice = selectChoice(
+    value,
+    options.map((option) => option.value),
+    customOpen,
+  );
+  return (
+    <div className="space-y-1">
+      <Select
+        className="bg-bg-card px-2.5 py-1.5 font-mono"
+        value={choice}
+        disabled={disabled}
+        aria-label={label}
+        aria-invalid={invalid ? true : undefined}
+        aria-describedby={describedBy}
+        onChange={(e) => {
+          const next = e.target.value;
+          if (next === CUSTOM_CHOICE) {
+            setCustomOpen(true);
+            return;
+          }
+          setCustomOpen(false);
+          onChange(next);
+        }}
+      >
+        {options.length > 0 ? <option value="">— select —</option> : null}
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+        <option value={CUSTOM_CHOICE}>Custom…</option>
+      </Select>
+      {choice === CUSTOM_CHOICE ? (
+        <Input
+          mono
+          className="bg-bg-card px-2.5 py-1.5"
+          type="text"
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          aria-label={`${label} (custom)`}
+          aria-invalid={invalid ? true : undefined}
+          aria-describedby={describedBy}
+        />
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -184,6 +300,24 @@ export function IpsecEndForm({
   }, [device?.id, hints]);
 
   const idError = identityError(value.localId);
+  const fieldId = useId();
+  const fields = findings?.fields ?? {};
+  // A field that is not on screen cannot carry its findings: they go to the
+  // end's own list instead, so none is lost.
+  const endFindings: Finding[] = [
+    ...(findings?.other ?? []),
+    ...(usesLanIface ? [] : (fields.inside ?? [])),
+  ];
+  const findingsId = (slot: EndSlot) =>
+    fields[slot]?.length ? `${fieldId}-${slot}-findings` : undefined;
+  const peerOptions = addresses.map((option) => ({
+    value: option.ip,
+    label: `${option.ip} — ${option.label}`,
+  }));
+  const egressOptions = interfaces.map((iface) => {
+    const detail = ifaceDetail(iface);
+    return { value: iface.name, label: detail ? `${iface.name} — ${detail}` : iface.name };
+  });
   const [subnetText, setSubnetText] = useListText(value.protectedSubnets, '\n');
   const [lanText, setLanText] = useListText(value.lanIfaces, ', ');
 
@@ -261,9 +395,9 @@ export function IpsecEndForm({
         What the last preview said about THIS end, on the end itself, so a
         finding does not have to be matched to a field by hand.
       */}
-      {findings && findings.length > 0 ? (
+      {endFindings.length > 0 ? (
         <ul className="space-y-1">
-          {findings.map((finding, index) => (
+          {endFindings.map((finding, index) => (
             <li
               key={`${finding.code}-${index}`}
               className={cn(
@@ -293,7 +427,7 @@ export function IpsecEndForm({
               {d.name}
               {d.vendor ? ` (${d.vendor})` : ''}
               {d.ip_address ? ` · ${d.ip_address}` : ''}
-              {d.retired_at ? ' (retired)' : ''}
+              {retiredSuffix(d.retired_at)}
             </option>
           ))}
         </Select>
@@ -305,48 +439,38 @@ export function IpsecEndForm({
       </label>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="block">
+        <div>
           <span className="mb-1 block text-[11px] font-medium text-text-dim">
             Public address (peer IP)
           </span>
-          <input
-            type="text"
-            list={`ipsec-peer-${label}`}
+          {/* Keyed by device: a new device starts from its own list. */}
+          <ChoiceOrCustom
+            key={`peer-${value.deviceId}`}
+            label={`End ${label} public address`}
             value={value.peerIp}
+            options={peerOptions}
             disabled={value.dynamic}
-            onChange={(e) => set('peerIp', e.target.value)}
+            onChange={(peerIp) => set('peerIp', peerIp)}
             placeholder="203.0.113.9"
-            className="w-full rounded-md border border-border bg-bg-card px-2.5 py-1.5 font-mono text-xs text-text disabled:opacity-60"
+            invalid={blocks(fields.peer)}
+            describedBy={findingsId('peer')}
           />
-          {/* The device's detected addresses; any other address can be typed. */}
-          {addresses.length > 0 ? (
-            <datalist id={`ipsec-peer-${label}`}>
-              {addresses.map((option) => (
-                <option key={option.ip} value={option.ip} label={option.label} />
-              ))}
-            </datalist>
-          ) : null}
-        </label>
-        <label className="block">
+          <FieldFindings id={findingsId('peer')} findings={fields.peer} />
+        </div>
+        <div>
           <span className="mb-1 block text-[11px] font-medium text-text-dim">Egress interface</span>
-          <Input  mono className="bg-bg-card px-2.5 py-1.5"
-            type="text"
-            list={`ipsec-egress-${label}`}
+          <ChoiceOrCustom
+            key={`egress-${value.deviceId}`}
+            label={`End ${label} egress interface`}
             value={value.egressIface}
-            onChange={(e) => changeEgress(e.target.value)}
+            options={egressOptions}
+            onChange={changeEgress}
             placeholder="wan"
-
+            invalid={blocks(fields.egress)}
+            describedBy={findingsId('egress')}
           />
-          {/* Every polled interface, with its type and state; a name that
-              was never polled can still be typed. */}
-          {interfaces.length > 0 ? (
-            <datalist id={`ipsec-egress-${label}`}>
-              {interfaces.map((iface) => (
-                <option key={iface.name} value={iface.name} label={ifaceDetail(iface)} />
-              ))}
-            </datalist>
-          ) : null}
-        </label>
+          <FieldFindings id={findingsId('egress')} findings={fields.egress} />
+        </div>
       </div>
 
       <label className="flex items-center gap-2 text-[11px] text-text-dim">
@@ -410,8 +534,10 @@ export function IpsecEndForm({
               set('lanIfaces', parseList(e.target.value));
             }}
             placeholder="Comma-separated interface names"
-
+            aria-invalid={blocks(fields.inside) ? true : undefined}
+            aria-describedby={findingsId('inside')}
           />
+          <FieldFindings id={findingsId('inside')} findings={fields.inside} />
         </div>
       ) : (
         <p className="text-[10px] text-text-faint">
@@ -438,59 +564,71 @@ export function IpsecEndForm({
             ))}
           </Select>
         </label>
-        <label className="block">
-          <span className="mb-1 block text-[11px] font-medium text-text-dim">
-            Local identity
-          </span>
-          <input
-            type="text"
-            maxLength={IDENTITY_MAX_LENGTH}
-            value={value.localId?.value ?? ''}
-            onChange={(e) =>
-              set('localId', { type: value.localId?.type ?? 'fqdn', value: e.target.value })
-            }
-            aria-invalid={idError ? true : undefined}
-            className={cn(
-              'w-full rounded-md border border-border bg-bg-card px-2.5 py-1.5 font-mono text-xs text-text',
-              idError && 'border-sig-crit',
-            )}
-          />
-          {idError ? (
-            <span className="mt-1 block text-[10px] text-sig-crit-text">{idError}</span>
-          ) : (
-            <span className="mt-1 block text-[10px] text-text-faint">
-              Defaults to this device&apos;s UUID, so a replacement device never presents a retired
-              one&apos;s identity. At most {IDENTITY_MAX_LENGTH} characters.
+        <div>
+          <label className="block">
+            <span className="mb-1 block text-[11px] font-medium text-text-dim">
+              Local identity
             </span>
-          )}
-        </label>
+            <input
+              type="text"
+              maxLength={IDENTITY_MAX_LENGTH}
+              value={value.localId?.value ?? ''}
+              onChange={(e) =>
+                set('localId', { type: value.localId?.type ?? 'fqdn', value: e.target.value })
+              }
+              aria-invalid={idError || blocks(fields.id) ? true : undefined}
+              aria-describedby={findingsId('id')}
+              className={cn(
+                'w-full rounded-md border border-border bg-bg-card px-2.5 py-1.5 font-mono text-xs text-text',
+                (idError || blocks(fields.id)) && 'border-sig-crit',
+              )}
+            />
+            {idError ? (
+              <span className="mt-1 block text-[10px] text-sig-crit-text">{idError}</span>
+            ) : (
+              <span className="mt-1 block text-[10px] text-text-faint">
+                Defaults to this device&apos;s UUID, so a replacement device never presents a retired
+                one&apos;s identity. At most {IDENTITY_MAX_LENGTH} characters.
+              </span>
+            )}
+          </label>
+          <FieldFindings id={findingsId('id')} findings={fields.id} />
+        </div>
       </div>
 
-      <label className="block">
-        <span className="mb-1 block text-[11px] font-medium text-text-dim">
-          Protected subnets
-        </span>
-        <Textarea  className="bg-bg-card px-2.5 py-1.5 font-mono"
-          rows={2}
-          value={subnetText}
-          onChange={(e) => changeSubnets(e.target.value)}
-          placeholder={'192.168.113.0/24\n192.168.114.0/24'}
+      <div>
+        <label className="block">
+          <span className="mb-1 block text-[11px] font-medium text-text-dim">
+            Protected subnets
+          </span>
+          <Textarea  className="bg-bg-card px-2.5 py-1.5 font-mono"
+            rows={2}
+            value={subnetText}
+            onChange={(e) => changeSubnets(e.target.value)}
+            placeholder={'192.168.113.0/24\n192.168.114.0/24'}
+            aria-invalid={blocks(fields.subnets) ? true : undefined}
+            aria-describedby={findingsId('subnets')}
+          />
+        </label>
+        <FieldFindings id={findingsId('subnets')} findings={fields.subnets} />
+      </div>
 
-        />
-      </label>
-
-      <label className="block">
-        <span className="mb-1 block text-[11px] font-medium text-text-dim">
-          Gateway (optional)
-        </span>
-        <Input  mono className="bg-bg-card px-2.5 py-1.5"
-          type="text"
-          value={value.gateway}
-          onChange={(e) => set('gateway', e.target.value)}
-          placeholder="Only for a self-lockout workaround"
-
-        />
-      </label>
+      <div>
+        <label className="block">
+          <span className="mb-1 block text-[11px] font-medium text-text-dim">
+            Gateway (optional)
+          </span>
+          <Input  mono className="bg-bg-card px-2.5 py-1.5"
+            type="text"
+            value={value.gateway}
+            onChange={(e) => set('gateway', e.target.value)}
+            placeholder="Only for a self-lockout workaround"
+            aria-invalid={blocks(fields.gateway) ? true : undefined}
+            aria-describedby={findingsId('gateway')}
+          />
+        </label>
+        <FieldFindings id={findingsId('gateway')} findings={fields.gateway} />
+      </div>
     </div>
   );
 }

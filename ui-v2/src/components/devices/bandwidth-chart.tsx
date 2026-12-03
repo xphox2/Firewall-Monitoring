@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import { TimeSeriesChart } from '@/components/charts/time-series-chart';
+import type { FilterLoadNotice } from '@/lib/filter-load';
 import { ZoomableChart } from '@/components/devices/zoomable-chart';
 import {
   BANDWIDTH_VIEWS,
@@ -10,6 +11,56 @@ import {
   type BandwidthView,
   type ChartZoom,
 } from '@/lib/device-charts';
+
+/**
+ * The Throughput / Transfer / Combined switch of a bandwidth chart.
+ *
+ * Shared by every chart that draws a link's traffic - the device page, the
+ * connection detail, the per-tunnel and per-interface charts of a connection
+ * and of the map - so the three views read the same everywhere, as V1's one
+ * `FwmonBwChart` did.
+ */
+export function BandwidthViewToggle({
+  view,
+  onViewChange,
+  label = 'Chart view',
+  compact = false,
+}: {
+  view: BandwidthView;
+  onViewChange: (view: BandwidthView) => void;
+  /** The group's accessible name, when a page has several charts. */
+  label?: string;
+  /** The small variant, for a chart nested in a table row. */
+  compact?: boolean;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className={cn(
+        'flex items-center gap-0.5 border border-border bg-bg-panel',
+        compact ? 'rounded p-0.5' : 'rounded-lg p-1',
+      )}
+    >
+      {BANDWIDTH_VIEWS.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={view === option.value}
+          title={option.hint}
+          onClick={() => onViewChange(option.value)}
+          className={cn(
+            'rounded font-medium transition-colors',
+            compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-xs',
+            view === option.value ? 'bg-accent text-on-accent' : 'text-text-dim hover:text-text',
+          )}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /**
  * The bandwidth chart of one interface or one tunnel.
@@ -35,6 +86,8 @@ export function BandwidthChart({
   isLoading,
   error,
   onRetry,
+  onCancelLoad,
+  notice,
   emptyMessage,
 }: {
   title: string;
@@ -53,6 +106,13 @@ export function BandwidthChart({
   /** The failure of the request, when it failed. */
   error?: string | null;
   onRetry?: () => void;
+  /** Stops the request in flight (the overlay's Cancel, and Escape). */
+  onCancelLoad?: () => void;
+  /**
+   * The notice of a load that did not land (cancelled, or failed with the
+   * previous chart kept). Without it, a failure gets the plain notice below.
+   */
+  notice?: FilterLoadNotice | null;
   emptyMessage: string;
 }) {
   const { kind, series } = useMemo(() => bandwidthSeries(data, view), [data, view]);
@@ -69,29 +129,7 @@ export function BandwidthChart({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="group"
-            aria-label="Chart view"
-            className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1"
-          >
-            {BANDWIDTH_VIEWS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={view === option.value}
-                title={option.hint}
-                onClick={() => onViewChange(option.value)}
-                className={cn(
-                  'rounded px-2 py-1 text-xs font-medium transition-colors',
-                  view === option.value
-                    ? 'bg-accent text-on-accent'
-                    : 'text-text-dim hover:text-text',
-                )}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
+          <BandwidthViewToggle view={view} onViewChange={onViewChange} />
           {controls}
         </div>
       </div>
@@ -110,11 +148,20 @@ export function BandwidthChart({
           // A failed request is said to have failed. Without the notice the
           // chart fell back to its empty message, which reads as "this
           // interface carried no traffic".
-          emptyMessage={error ? 'The chart could not be loaded.' : emptyMessage}
-          notice={
+          emptyMessage={
             error
-              ? { message: `This range failed to load: ${error}`, onRetry }
-              : null
+              ? 'The chart could not be loaded.'
+              : notice && !isLoading && data.timestamps.length === 0
+                ? 'Load cancelled.'
+                : emptyMessage
+          }
+          onCancelLoad={onCancelLoad}
+          notice={
+            notice !== undefined
+              ? notice
+              : error
+                ? { message: `This range failed to load: ${error}`, onRetry }
+                : null
           }
         />
       </ZoomableChart>
