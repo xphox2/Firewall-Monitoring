@@ -16,10 +16,6 @@ import (
 
 func init() { gin.SetMode(gin.TestMode) }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestEnabled(t *testing.T) {
 	cases := map[string]bool{"true": true, "1": true, "YES": true, "on": true, "false": false, "": false, "nope": false}
 	for v, want := range cases {
@@ -63,14 +59,6 @@ func TestGinMiddleware_Disabled_IsPassthrough(t *testing.T) {
 	}
 }
 
-func TestWrapTransport_Disabled_ReturnsBaseUnchanged(t *testing.T) {
-	t.Setenv("OTEL_TRACES_ENABLED", "false")
-	base := &http.Transport{}
-	if got := WrapTransport(base); got != base {
-		t.Error("disabled WrapTransport must return the base transport unchanged")
-	}
-}
-
 // setupRecorder installs an in-memory, synchronous span recorder as the global
 // provider (with a W3C propagator) and enables tracing, restoring globals after.
 func setupRecorder(t *testing.T) *tracetest.InMemoryExporter {
@@ -89,29 +77,23 @@ func setupRecorder(t *testing.T) *tracetest.InMemoryExporter {
 	return exp
 }
 
-// TestCrossProcessPropagation is the headline AUDIT-150 proof: a client request
-// through WrapTransport injects a traceparent header that the server-side
-// GinMiddleware extracts, so the client span and the server span share ONE trace
-// ID — the probe→api call is one connected trace, not three orphan log lines.
+// TestCrossProcessPropagation is the headline AUDIT-150 proof: a caller (the
+// collector, which carries its own client-side tracing) injects a traceparent
+// header that GinMiddleware extracts, so the client span and the server span
+// share ONE trace ID — the collector→api call is one connected trace, not
+// orphan log lines.
 func TestCrossProcessPropagation(t *testing.T) {
 	exp := setupRecorder(t)
 
-	// --- client side: WrapTransport injects propagation headers ---
-	var forwarded http.Header
-	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		forwarded = r.Header.Clone()
-		return &http.Response{StatusCode: 200, Body: http.NoBody, Header: make(http.Header)}, nil
-	})
-	client := &http.Client{Transport: WrapTransport(base)}
-	req, _ := http.NewRequest("POST", "http://api.example/api/probes/1/system-statuses", nil)
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("client.Do: %v", err)
-	}
-	_ = resp.Body.Close()
+	// --- client side: a client span whose context is injected as headers ---
+	ctx, client := otel.Tracer("collector").Start(context.Background(), "HTTP POST",
+		trace.WithSpanKind(trace.SpanKindClient))
+	forwarded := make(http.Header)
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(forwarded))
+	client.End()
 
 	if forwarded.Get("traceparent") == "" {
-		t.Fatal("WrapTransport did not inject a traceparent header")
+		t.Fatal("the propagator did not inject a traceparent header")
 	}
 
 	// --- server side: GinMiddleware extracts it and continues the trace ---

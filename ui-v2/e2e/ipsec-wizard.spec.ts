@@ -45,6 +45,7 @@ test('a blocked preview (ends: null) shows the findings instead of crashing', as
   await expect(page.getByText('no LAN interface is selected')).toBeVisible();
   await expect(page.getByText(/Nothing is rendered while a blocking finding stands/)).toBeVisible();
   await expect(page.getByText('This workspace failed to render')).toHaveCount(0);
+  await expect(page.getByText('Unexpected Application Error')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Create tunnel' })).toBeDisabled();
   expect(pageErrors).toEqual([]);
 });
@@ -64,6 +65,7 @@ test('a clean preview (validation: null, auto_objects: null) renders both ends',
   await expect(page.getByText('config vpn ipsec phase1-interface')).toBeVisible();
   await expect(page.getByText('Auto-injected objects: alias-a')).toBeVisible();
   await expect(page.getByText('This workspace failed to render')).toHaveCount(0);
+  await expect(page.getByText('Unexpected Application Error')).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
 
@@ -100,6 +102,7 @@ for (const scenario of [
     await page.getByRole('button', { name: 'Find on device' }).click();
     await expect(page.getByText(scenario.toast)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText('This workspace failed to render')).toHaveCount(0);
+    await expect(page.getByText('Unexpected Application Error')).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
 }

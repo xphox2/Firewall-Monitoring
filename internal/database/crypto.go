@@ -210,12 +210,6 @@ func encryptFieldLegacy(plaintext string, key fieldKey) (string, error) {
 	return seal(plaintext, key.v1, encPrefix)
 }
 
-// decryptField decrypts an encrypted string with a single key entry. Kept
-// for tests; callers use decryptFieldWithChain.
-func decryptField(ciphertext string, key fieldKey) string {
-	return decryptFieldWithChain(ciphertext, keyChain{current: key})
-}
-
 // decryptFieldWithChain decrypts an "{enc}"- or "{enc2}"-prefixed string,
 // trying each key in the chain (current first, then legacy keys in order)
 // with the derivation the prefix names. Returns the plaintext on the first
@@ -378,24 +372,10 @@ func (d *Database) EncryptIRCServerSecrets(s *models.IRCServer) error {
 	return d.encryptInPlace(&s.ServerPassword, &s.NickServPassword, &s.SASLPassword)
 }
 
-// DecryptIRCServerSecrets decrypts IRC credential fields on a server.
-func (d *Database) DecryptIRCServerSecrets(s *models.IRCServer) {
-	s.ServerPassword = decryptFieldWithChain(s.ServerPassword, d.encKeys)
-	s.NickServPassword = decryptFieldWithChain(s.NickServPassword, d.encKeys)
-	s.SASLPassword = decryptFieldWithChain(s.SASLPassword, d.encKeys)
-}
-
 // EncryptIRCChannelSecrets encrypts IRC channel credential fields. On error
 // the channel is left unchanged and must not be written.
 func (d *Database) EncryptIRCChannelSecrets(ch *models.IRCChannel) error {
 	return d.encryptInPlace(&ch.ChanServPass, &ch.ChanOperPass, &ch.ChannelKey)
-}
-
-// DecryptIRCChannelSecrets decrypts IRC channel credential fields.
-func (d *Database) DecryptIRCChannelSecrets(ch *models.IRCChannel) {
-	ch.ChanServPass = decryptFieldWithChain(ch.ChanServPass, d.encKeys)
-	ch.ChanOperPass = decryptFieldWithChain(ch.ChanOperPass, d.encKeys)
-	ch.ChannelKey = decryptFieldWithChain(ch.ChannelKey, d.encKeys)
 }
 
 // SecretSettingKeys is the source of truth for which system_settings rows

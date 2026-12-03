@@ -343,7 +343,7 @@ func TestFlowSummaryVerdict(t *testing.T) {
 		{"no pass recorded for the tier", state(ago(2), nil), longUp, true, FlowSummaryUnknown},
 	}
 	for _, c := range cases {
-		if got := flowSummaryVerdict(c.st, "1h", now, time.Hour, c.start, c.rollups); got != c.want {
+		if got, _ := flowSummaryJudge(c.st, "1h", now, time.Hour, c.start, c.rollups); got != c.want {
 			t.Errorf("%s: verdict = %q, want %q", c.name, got, c.want)
 		}
 	}

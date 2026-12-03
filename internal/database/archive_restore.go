@@ -371,8 +371,10 @@ func (d *Database) PlanArchiveRestore(ctx context.Context, req ArchiveRestoreReq
 	return p, nil
 }
 
-// QueueArchiveRestore is PlanArchiveRestore then CreateArchiveRestoreJob.
-func (d *Database) QueueArchiveRestore(ctx context.Context, req ArchiveRestoreRequest, now time.Time) (*models.ArchiveRestoreJob, ArchiveRestoreEstimate, error) {
+// QueueArchiveRestoreForTesting is PlanArchiveRestore then
+// CreateArchiveRestoreJob with nothing in between. The production callers (the
+// restore endpoint and the CLI) check the plan before they create the job.
+func (d *Database) QueueArchiveRestoreForTesting(ctx context.Context, req ArchiveRestoreRequest, now time.Time) (*models.ArchiveRestoreJob, ArchiveRestoreEstimate, error) {
 	p, err := d.PlanArchiveRestore(ctx, req)
 	if err != nil {
 		var est ArchiveRestoreEstimate
@@ -451,13 +453,6 @@ func (d *Database) ListArchiveRestoreJobs(limit int) ([]models.ArchiveRestoreJob
 	var jobs []models.ArchiveRestoreJob
 	err := d.db.Order("id DESC").Limit(limit).Find(&jobs).Error
 	return jobs, err
-}
-
-// ArchiveRestoreObjects lists a job's objects in load order.
-func (d *Database) ArchiveRestoreObjects(ctx context.Context, jobID uint) ([]models.ArchiveRestoreObject, error) {
-	var objs []models.ArchiveRestoreObject
-	err := d.db.WithContext(ctx).Where("job_id = ?", jobID).Order("chunk_seq, id").Find(&objs).Error
-	return objs, err
 }
 
 // ArchiveRestoreTableBytes is the staging table's size with its indexes, or

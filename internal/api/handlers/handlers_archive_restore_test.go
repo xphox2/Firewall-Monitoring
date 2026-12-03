@@ -123,7 +123,7 @@ func TestStartArchiveRestore(t *testing.T) {
 // it (200, dropped, audit row).
 func TestArchiveRestore_CancelResumeDrop(t *testing.T) {
 	h, db, u := restoreHandler(t)
-	job, _, err := db.QueueArchiveRestore(t.Context(), database.ArchiveRestoreRequest{Stream: "syslog",
+	job, _, err := db.QueueArchiveRestoreForTesting(t.Context(), database.ArchiveRestoreRequest{Stream: "syslog",
 		From: time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)}, time.Now())
 	if err != nil {
 		t.Fatal(err)

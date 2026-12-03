@@ -34,9 +34,6 @@ func NewDecoder(table string, schema int) (*Decoder, error) {
 	return &Decoder{table: table, schema: schema}, nil
 }
 
-// Table is the source table the decoder's lines belong to.
-func (d *Decoder) Table() string { return d.table }
-
 // unmarshal decodes line into v, refusing a key v does not have.
 func unmarshal(line []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(line))

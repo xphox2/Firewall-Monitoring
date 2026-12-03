@@ -135,17 +135,6 @@ func (d *Database) SetThreatFeedEnabled(source string, enabled bool) error {
 		Update("enabled", enabled).Error
 }
 
-// ListThreatIntel returns recent threat-intel rows for the admin UI/API,
-// newest-first. limit <= 0 defaults to 500.
-func (d *Database) ListThreatIntel(limit int) ([]models.ThreatIntel, error) {
-	if limit <= 0 {
-		limit = 500
-	}
-	var rows []models.ThreatIntel
-	err := d.db.Order("created_at DESC").Limit(limit).Find(&rows).Error
-	return rows, err
-}
-
 // CountActiveThreatIntel returns the number of non-expired entries (status).
 func (d *Database) CountActiveThreatIntel() (int64, error) {
 	var n int64

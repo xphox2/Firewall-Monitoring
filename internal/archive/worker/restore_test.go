@@ -112,11 +112,11 @@ func (h *harness) queueRestore(req database.ArchiveRestoreRequest) *models.Archi
 	if req.RequestedBy == "" {
 		req.RequestedBy = "alice"
 	}
-	job, _, err := h.db.QueueArchiveRestore(ctx, req, h.clk.now())
+	job, _, err := h.db.QueueArchiveRestoreForTesting(ctx, req, h.clk.now())
 	if err != nil {
 		h.t.Fatalf("queue restore: %v", err)
 	}
-	// QueueArchiveRestore stamps ExpiresAt from the harness's fixed fixture
+	// QueueArchiveRestoreForTesting stamps ExpiresAt from the harness's fixed fixture
 	// clock (now + the TTL), while RestoreWorker.dropExpired compares it to the
 	// REAL clock. On a fixed fixture date that eventually makes a queued job
 	// look expired, and the worker drops it before the test's scenario runs
@@ -177,7 +177,7 @@ func TestRestore_SyslogDayAcrossSchemas(t *testing.T) {
 	if job.ObjectsTotal != 3 || job.RowsEstimate != 3 || job.StagingTable != fmt.Sprintf("restore_%d_syslog_messages", job.ID) || job.Status != models.ArchiveRestorePending {
 		t.Fatalf("queued job %+v", job)
 	}
-	objs, _ := h.db.ArchiveRestoreObjects(ctx, job.ID)
+	objs := restoreObjects(t, h.db, job.ID)
 	schemas := map[int]int{}
 	for _, o := range objs {
 		schemas[o.SchemaVersion]++
@@ -261,7 +261,7 @@ func TestRestore_CorruptedObjectRefused(t *testing.T) {
 	// The bucket is fine again, but the manifest's row count of the first
 	// object is off by one: the download's content check refuses it.
 	h.srv.SetMutateGet(nil)
-	objs, _ := h.db.ArchiveRestoreObjects(ctx, job.ID)
+	objs := restoreObjects(t, h.db, job.ID)
 	h.db.Gorm().Model(&models.ArchiveRestoreObject{}).Where("id = ?", objs[0].ID).Update("row_count", objs[0].RowCount+1)
 	if ok, err := h.db.ResumeArchiveRestoreJob(job.ID); !ok || err != nil {
 		t.Fatalf("resume: %v %v", ok, err)
@@ -314,7 +314,7 @@ func TestRestore_ResumeAfterCrash(t *testing.T) {
 	if j.Status != models.ArchiveRestoreFailed || j.RowsLoaded != 10 {
 		t.Fatalf("after the crash: %+v", j)
 	}
-	objs, _ := h.db.ArchiveRestoreObjects(ctx, job.ID)
+	objs := restoreObjects(t, h.db, job.ID)
 	if objs[0].RowsLoaded != 10 || objs[0].CursorID != ids[18] || objs[0].Status != models.ArchiveRestoreObjectPending {
 		t.Fatalf("first object after the crash: loaded %d cursor %d (want 10, id %d)", objs[0].RowsLoaded, objs[0].CursorID, ids[18])
 	}
@@ -461,7 +461,7 @@ func TestRestore_FlowsStageOnly(t *testing.T) {
 		t.Fatalf("flow chunks %+v", fc)
 	}
 	h.db.Gorm().Exec("DELETE FROM flow_samples")
-	if _, _, err := h.db.QueueArchiveRestore(ctx, database.ArchiveRestoreRequest{Stream: export.StreamSFlow, From: day(10, 5, 0, 0), To: day(10, 5, 0, 0),
+	if _, _, err := h.db.QueueArchiveRestoreForTesting(ctx, database.ArchiveRestoreRequest{Stream: export.StreamSFlow, From: day(10, 5, 0, 0), To: day(10, 5, 0, 0),
 		Renormalize: true}, h.clk.now()); !errors.Is(err, database.ErrArchiveRestoreInvalid) {
 		t.Fatalf("a flow renormalize: %v", err)
 	}
@@ -509,7 +509,7 @@ func TestRestore_FromBucket(t *testing.T) {
 	h := newHarness(t, day(10, 2, 22, 0), func(c *config.ArchiveConfig) { c.FlowsEnabled = false })
 	sealedFixture(t, h)
 	h.db.Gorm().Exec("DELETE FROM archive_objects")
-	if _, _, err := h.db.QueueArchiveRestore(ctx, database.ArchiveRestoreRequest{Stream: export.StreamSyslog, From: day(9, 10, 0, 0), To: day(9, 10, 0, 0)}, h.clk.now()); !errors.Is(err, database.ErrArchiveRestoreNothing) {
+	if _, _, err := h.db.QueueArchiveRestoreForTesting(ctx, database.ArchiveRestoreRequest{Stream: export.StreamSyslog, From: day(9, 10, 0, 0), To: day(9, 10, 0, 0)}, h.clk.now()); !errors.Is(err, database.ErrArchiveRestoreNothing) {
 		t.Fatalf("a manifest restore without the manifest: %v", err)
 	}
 	job := h.queueRestore(database.ArchiveRestoreRequest{Stream: export.StreamSyslog, From: day(9, 10, 0, 0), To: day(9, 10, 0, 0), FromBucket: true})
@@ -692,4 +692,14 @@ func TestRestore_WorkerDiskPrecheck(t *testing.T) {
 	if j := h.restoreJob(forced.ID); j.Status != models.ArchiveRestoreDone || j.RowsLoaded != 2 {
 		t.Fatalf("forced: %+v", j)
 	}
+}
+
+// restoreObjects lists a restore job's objects in load order.
+func restoreObjects(t *testing.T, db *database.Database, jobID uint) []models.ArchiveRestoreObject {
+	t.Helper()
+	var objs []models.ArchiveRestoreObject
+	if err := db.Gorm().Where("job_id = ?", jobID).Order("chunk_seq, id").Find(&objs).Error; err != nil {
+		t.Fatalf("restore objects of job %d: %v", jobID, err)
+	}
+	return objs
 }

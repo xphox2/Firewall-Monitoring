@@ -37,15 +37,6 @@ func (f *fakeDB) GetAdminByUsername(u string) (*auth.AdminAuth, error) {
 	return a, nil
 }
 
-func (f *fakeDB) UpdateAdminPassword(id uint, password string) error {
-	for _, a := range f.admins {
-		if a.ID == id {
-			a.Password = password
-		}
-	}
-	return nil
-}
-
 func (f *fakeDB) GetAdminTokenVersion(id uint) (uint, error) {
 	if f.versionErr != nil {
 		return 0, f.versionErr

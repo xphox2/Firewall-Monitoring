@@ -377,12 +377,6 @@ func (d *Database) systemStatusBuckets(deviceID uint, bucketExpr string, from ti
 // legitimately produces a negative UnixMilli.
 const bucketUnparseableMillis int64 = -1
 
-// BucketMillisUnparseableSentinel is the value parseBucketToMillis
-// returns for an input it can't parse. Exposed (with a doc comment
-// rather than as a public const) so the regression test can pin
-// the contract without re-reading the implementation.
-func BucketMillisUnparseableSentinel() int64 { return bucketUnparseableMillis }
-
 func parseBucketToMillis(bucket string) int64 {
 	if strings.TrimSpace(bucket) == "" {
 		return bucketUnparseableMillis
@@ -419,35 +413,6 @@ type VPNChartBucket struct {
 	OutBytes   float64 `json:"out_bytes"`
 	InPackets  float64 `json:"in_packets"`
 	OutPackets float64 `json:"out_packets"`
-}
-
-// GetVPNChartData returns downsampled VPN tunnel stats for charting.
-func (d *Database) GetVPNChartData(deviceID uint, tunnelName string, rangeStr string) ([]VPNChartBucket, error) {
-	var hours int
-	var bucketExpr string
-	switch rangeStr {
-	case "1h":
-		hours = 1
-		bucketExpr = d.dialect.TimeBucket("minute", "timestamp")
-	case "7d":
-		hours = 168
-		bucketExpr = d.dialect.TimeBucket("hour", "timestamp")
-	case "30d":
-		hours = 720
-		bucketExpr = d.dialect.TimeBucket("hour", "timestamp")
-	default: // 24h
-		hours = 24
-		bucketExpr = d.dialect.TimeBucket("minute", "timestamp")
-	}
-
-	cutoff := time.Now().Add(-time.Duration(hours) * time.Hour)
-
-	var rows []VPNChartBucket
-	err := d.db.Raw(vpnDeltaQuery(bucketExpr, "timestamp > ?"), deviceID, tunnelName, cutoff).Scan(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
 }
 
 // vpnDeltaQuery builds the LAG()-based per-bucket delta query for VPN tunnel

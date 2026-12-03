@@ -66,9 +66,3 @@ func ParseObjects(vendor string, raw []byte) (objs []ConfigObject, ok bool) {
 	}
 	return out, true
 }
-
-// HasObjectParser reports whether the vendor exposes a structured object model.
-func HasObjectParser(vendor string) bool {
-	_, ok := Lookup(vendor).(ObjectParser)
-	return ok
-}

@@ -84,7 +84,7 @@ func benchHandler(b *testing.B, schemaVersion int, withRule bool) (*Handler, *mo
 		if err := db.CreateEventRule(&r); err != nil {
 			b.Fatalf("create rule: %v", err)
 		}
-		am.RefreshEventRules(db)
+		am.RefreshPolicyCache(db)
 	}
 	return h, probe, dev
 }

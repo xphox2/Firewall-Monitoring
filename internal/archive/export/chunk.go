@@ -56,18 +56,14 @@ func flowStream(src uint8) (string, error) {
 // MonthOf is the month folder "YYYY-MM" of an instant (UTC).
 func MonthOf(t time.Time) string { return t.UTC().Format("2006-01") }
 
-// ObjectKey is the bucket key of one object of the chunk whose period starts
-// at periodStart (hourly: the flow_samples cadence):
+// ObjectRel is the key, below the bucket prefix (the S3 client adds it), of
+// one object of the chunk whose period starts at periodStart (hourly: the
+// flow_samples cadence):
 //
-//	<prefix>/<stream>/v<schema>/<YYYY-MM>/<YYYY-MM-DD>[THH]/<name>.ndjson.gz
+//	<stream>/v<schema>/<YYYY-MM>/<YYYY-MM-DD>[THH]/<name>.ndjson.gz
 //
 // with name device-<id> (syslog), flows or counters. No hostnames or names:
 // device ids are internal integers.
-func ObjectKey(prefix string, id ObjectID, schema int, periodStart time.Time, hourly bool) string {
-	return prefix + "/" + ObjectRel(id, schema, periodStart, hourly)
-}
-
-// ObjectRel is ObjectKey below the prefix (the S3 client adds the prefix).
 func ObjectRel(id ObjectID, schema int, periodStart time.Time, hourly bool) string {
 	name := "counters"
 	switch {

@@ -43,11 +43,11 @@ func (l *autoConnSkipLog) record(sourceID, destID uint, connType string) {
 	}
 }
 
-// AutoConnectionSkipCount reports how many auto-connection upserts were
-// refused because an endpoint is retired or missing. The poller filters such
-// pairs itself, so a non-zero value means a detector offered a pair it should
-// have dropped. Diagnostic; the poller's tests assert it stays zero.
-func (d *Database) AutoConnectionSkipCount() int {
+// AutoConnectionSkipCountForTesting reports how many auto-connection upserts
+// were refused because an endpoint is retired or missing. The poller filters
+// such pairs itself, so a non-zero value means a detector offered a pair it
+// should have dropped; the poller's tests assert it stays zero.
+func (d *Database) AutoConnectionSkipCountForTesting() int {
 	if d.connSkips == nil {
 		return 0
 	}

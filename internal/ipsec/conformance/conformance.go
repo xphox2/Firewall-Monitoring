@@ -86,15 +86,6 @@ var specs = map[string]*vendorSpec{}
 
 func register(s *vendorSpec) { specs[s.vendor] = s }
 
-// Vendors returns the vendors that have a conformance spec.
-func Vendors() []string {
-	out := make([]string, 0, len(specs))
-	for v := range specs {
-		out = append(out, v)
-	}
-	return out
-}
-
 // Validate checks every HTTP write step's body against the vendor's spec and
 // returns all violations (empty = conformant). Unknown vendors return nil — the
 // harness only asserts on vendors it knows, never manufacturing a failure.

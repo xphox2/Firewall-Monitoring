@@ -177,12 +177,6 @@ func (r *flowStatsRun) servicesPartialReason() string {
 	return "since " + r.serviceSince.Local().Format("2006-01-02") + " only"
 }
 
-// GetFlowStats returns aggregated flow statistics, optionally narrowed by
-// filter, within the synchronous endpoint's budget.
-func (d *Database) GetFlowStats(hours int, filter FlowStatsFilter) (*FlowStatsResult, error) {
-	return d.GetFlowStatsOpts(hours, filter, FlowStatsOptions{})
-}
-
 // flowStatsNow is the clock a request takes its window from; a variable so a
 // test can read the same window twice.
 var flowStatsNow = time.Now

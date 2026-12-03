@@ -419,17 +419,17 @@ func (am *AlertManager) loadEventRuleState(db *database.Database) (*eventRuleSta
 	// cleanup) so a lapsed "suppress for 24h" rule can't linger in the editor and
 	// resurrect-as-permanent on edit, or 400 the enable toggle. Non-fatal.
 	if err := db.PruneExpiredEventRules(); err != nil {
-		log.Printf("RefreshEventRules: prune expired rules: %v", err)
+		log.Printf("event rules: prune expired rules: %v", err)
 	}
 
 	rules, err := db.GetEnabledEventRules()
 	if err != nil {
-		log.Printf("RefreshEventRules: load rules: %v", err)
+		log.Printf("event rules: load rules: %v", err)
 		return nil, false
 	}
 	meta, err := db.LoadDeviceRuleMeta()
 	if err != nil {
-		log.Printf("RefreshEventRules: load device meta: %v", err)
+		log.Printf("event rules: load device meta: %v", err)
 		return nil, false
 	}
 	// Default profile ID for partitioning (0 when absent — tests / pre-seed
@@ -464,23 +464,6 @@ func (am *AlertManager) installEventRuleStateLocked(st *eventRuleState) {
 	am.deviceMeta = st.meta
 	am.setStateOwnedLocked(st.ownedCSV)
 	am.anyMetricZScoreRule = st.anyMetricZScore
-}
-
-// RefreshEventRules reloads + recompiles enabled rules and the device→vendor/site
-// map, and flushes accumulated hit counts. Standalone entry point (tests, and
-// any caller that only touched rules); RefreshPolicyCache instead installs the
-// same state inside its own single swap.
-func (am *AlertManager) RefreshEventRules(db *database.Database) {
-	if db == nil {
-		return
-	}
-	st, ok := am.loadEventRuleState(db)
-	if !ok {
-		return
-	}
-	am.mu.Lock()
-	am.installEventRuleStateLocked(st)
-	am.mu.Unlock()
 }
 
 func (am *AlertManager) recordHit(id uint, now time.Time) {

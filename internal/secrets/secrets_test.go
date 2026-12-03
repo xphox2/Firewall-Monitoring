@@ -269,18 +269,3 @@ func TestLoadOrGenerate_ConcurrentRaceSafe(t *testing.T) {
 		t.Errorf("FromFile count = %d, want %d (the losers should all re-read)", fromFile, procs-1)
 	}
 }
-
-// TestSource_String — readable in logs.
-func TestSource_String(t *testing.T) {
-	cases := map[Source]string{
-		FromEnv:    "env",
-		FromFile:   "file",
-		Generated:  "generated",
-		Source(99): "unknown",
-	}
-	for s, want := range cases {
-		if got := s.String(); got != want {
-			t.Errorf("Source(%d).String() = %q, want %q", s, got, want)
-		}
-	}
-}

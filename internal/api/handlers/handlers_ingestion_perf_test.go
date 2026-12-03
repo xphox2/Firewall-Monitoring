@@ -3,8 +3,22 @@ package handlers
 import (
 	"testing"
 
+	"firewall-mon/internal/database"
 	"firewall-mon/internal/models"
 )
+
+// pingStats reads the ping-stats series for a device+target (nil when none).
+func pingStats(t *testing.T, db *database.Database, deviceID uint, targetIP string) *models.PingStats {
+	t.Helper()
+	var rows []models.PingStats
+	if err := db.Gorm().Where("device_id = ? AND target_ip = ?", deviceID, targetIP).Limit(1).Find(&rows).Error; err != nil {
+		t.Fatalf("ping stats %d/%s: %v", deviceID, targetIP, err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return &rows[0]
+}
 
 // TestUpdatePingStatsBatch_FoldsCorrectly is the regression for the 2026-06-23
 // audit M4 finding: ping-stat aggregation now folds a whole batch per
@@ -26,9 +40,9 @@ func TestUpdatePingStatsBatch_FoldsCorrectly(t *testing.T) {
 		{DeviceID: device.ID, TargetIP: "1.1.1.1", Latency: 100, PacketLoss: 0},
 	})
 
-	s1, err := db.GetPingStatsByTarget(device.ID, "8.8.8.8")
-	if err != nil || s1 == nil {
-		t.Fatalf("no stats for 8.8.8.8 (err=%v)", err)
+	s1 := pingStats(t, db, device.ID, "8.8.8.8")
+	if s1 == nil {
+		t.Fatal("no stats for 8.8.8.8")
 	}
 	if s1.Samples != 3 {
 		t.Errorf("samples = %d, want 3", s1.Samples)
@@ -44,7 +58,7 @@ func TestUpdatePingStatsBatch_FoldsCorrectly(t *testing.T) {
 	}
 
 	// Grouping: the second target got its own row.
-	if s2, _ := db.GetPingStatsByTarget(device.ID, "1.1.1.1"); s2 == nil || s2.Samples != 1 {
+	if s2 := pingStats(t, db, device.ID, "1.1.1.1"); s2 == nil || s2.Samples != 1 {
 		t.Errorf("1.1.1.1 stats wrong: %+v", s2)
 	}
 
@@ -52,7 +66,7 @@ func TestUpdatePingStatsBatch_FoldsCorrectly(t *testing.T) {
 	h.updatePingStatsBatch(probe.ID, []models.PingResult{
 		{DeviceID: device.ID, TargetIP: "8.8.8.8", Latency: 40, PacketLoss: 0},
 	})
-	s1b, _ := db.GetPingStatsByTarget(device.ID, "8.8.8.8")
+	s1b := pingStats(t, db, device.ID, "8.8.8.8")
 	if s1b.Samples != 4 {
 		t.Errorf("samples = %d, want 4 after second batch", s1b.Samples)
 	}

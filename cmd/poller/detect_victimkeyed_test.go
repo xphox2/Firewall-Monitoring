@@ -82,7 +82,7 @@ func TestFlowDetectionCycle_SuppressRuleHitsVictimKeyed(t *testing.T) {
 	if err := db.CreateEventRule(rule); err != nil {
 		t.Fatalf("create rule: %v", err)
 	}
-	p.alertManager.RefreshEventRules(db)
+	p.alertManager.RefreshPolicyCache(db)
 
 	p.runFlowDetectionCycle()
 

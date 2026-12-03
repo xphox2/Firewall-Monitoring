@@ -105,10 +105,6 @@ func (d *Database) CreateAdmin(admin *models.Admin) error {
 	return d.db.Create(admin).Error
 }
 
-func (d *Database) UpdateAdmin(admin *models.Admin) error {
-	return d.db.Save(admin).Error
-}
-
 func (d *Database) InitAdmin(username, password string, mustChangePassword bool) error {
 	admin, err := d.GetAdmin()
 	if err != nil {
@@ -124,11 +120,6 @@ func (d *Database) InitAdmin(username, password string, mustChangePassword bool)
 	}
 	log.Printf("Admin user already exists, skipping initialization")
 	return nil
-}
-
-// SetAdminMustChangePassword sets or clears the forced-password-change flag.
-func (d *Database) SetAdminMustChangePassword(id uint, must bool) error {
-	return d.db.Model(&models.Admin{}).Where("id = ?", id).Update("must_change_password", must).Error
 }
 
 // GetAdminMustChangePassword reports whether the given admin must change its
@@ -163,10 +154,6 @@ func (d *Database) GetAdminByUsername(username string) (*auth.AdminAuth, error) 
 		// an empty secret validates no code (P0-3).
 		TOTPSecret: d.DecryptField(admin.TOTPSecret),
 	}, nil
-}
-
-func (d *Database) UpdateAdminPassword(id uint, password string) error {
-	return d.db.Model(&models.Admin{}).Where("id = ?", id).Update("password", password).Error
 }
 
 func (d *Database) GetAdminTokenVersion(id uint) (uint, error) {
@@ -245,15 +232,6 @@ func (d *Database) UpdateAdminProfile(id uint, email, fullName string) error {
 			"email":     email,
 			"full_name": fullName,
 		}).Error
-}
-
-// GetAdminDashboardPrefs returns the account's saved system-health dashboard
-// layout JSON ("" when never customized).
-func (d *Database) GetAdminDashboardPrefs(id uint) (string, error) {
-	var prefs string
-	err := d.db.Model(&models.Admin{}).Where("id = ?", id).
-		Select("dashboard_prefs").Scan(&prefs).Error
-	return prefs, err
 }
 
 // SetAdminDashboardPrefs persists the account's system-health dashboard layout
@@ -339,10 +317,6 @@ func (d *Database) CreateSite(site *models.Site) error {
 	return d.db.Create(site).Error
 }
 
-func (d *Database) UpdateSite(site *models.Site) error {
-	return d.db.Save(site).Error
-}
-
 // ErrSiteHasMembers is returned by DeleteSite while any device (active OR
 // retired) or probe still references the site. The pre-v0.11.239 version
 // cascaded a raw DELETE over the site's probes and devices — silently destroying
@@ -421,10 +395,6 @@ func (d *Database) GetProbeByName(name string) (*models.Probe, error) {
 
 func (d *Database) CreateProbe(probe *models.Probe) error {
 	return d.db.Create(probe).Error
-}
-
-func (d *Database) UpdateProbe(probe *models.Probe) error {
-	return d.db.Save(probe).Error
 }
 
 // ErrProbeHasDevices is returned by DeleteProbe when the probe still has
@@ -586,22 +556,6 @@ func (d *Database) GetTelemetryTotals() (*TelemetryTotals, error) {
 	return t, nil
 }
 
-func (d *Database) GetProbesBySite(siteID uint) ([]models.Probe, error) {
-	var probes []models.Probe
-	err := d.db.Where("site_id = ?", siteID).Find(&probes).Error
-	return probes, err
-}
-
-func (d *Database) GetProbeByRegistrationKey(key string) (*models.Probe, error) {
-	var probe models.Probe
-	// AUDIT-017: keys are stored hashed; hash the supplied plaintext to match.
-	err := d.db.Where("registration_key = ?", HashProbeKey(key)).First(&probe).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	return &probe, err
-}
-
 func (d *Database) ApproveProbe(probeID uint, approvedBy uint) error {
 	now := time.Now()
 	if err := d.db.Model(&models.Probe{}).Where("id = ?", probeID).Updates(map[string]interface{}{
@@ -646,26 +600,6 @@ func (d *Database) GetApprovedProbes() ([]models.Probe, error) {
 	var probes []models.Probe
 	err := d.db.Where("approval_status = ?", "approved").Find(&probes).Error
 	return probes, err
-}
-
-func (d *Database) UpdateProbeHeartbeat(heartbeat *models.ProbeHeartbeat) error {
-	var existing models.ProbeHeartbeat
-	err := d.db.Where("probe_id = ?", heartbeat.ProbeID).First(&existing).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return d.db.Create(heartbeat).Error
-	}
-	existing.Status = heartbeat.Status
-	existing.IPAddress = heartbeat.IPAddress
-	existing.Version = heartbeat.Version
-	existing.Uptime = heartbeat.Uptime
-	existing.Timestamp = heartbeat.Timestamp
-	return d.db.Save(&existing).Error
-}
-
-func (d *Database) GetProbeHeartbeats(probeID uint) ([]models.ProbeHeartbeat, error) {
-	var heartbeats []models.ProbeHeartbeat
-	err := d.db.Where("probe_id = ?", probeID).Order("timestamp DESC").Find(&heartbeats).Error
-	return heartbeats, err
 }
 
 // GetDevicesByProbe returns the ACTIVE devices assigned to a probe — the list a

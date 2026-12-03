@@ -127,12 +127,6 @@ func TestParseObjectsUnknownVendorNoParser(t *testing.T) {
 	if _, ok := ParseObjects("generic", []byte("anything")); ok {
 		t.Error("generic vendor must not expose an ObjectParser")
 	}
-	if HasObjectParser("paloalto") {
-		t.Error("paloalto has no ObjectParser yet (FortiGate-only in v1)")
-	}
-	if !HasObjectParser("fortigate") {
-		t.Error("fortigate must expose an ObjectParser")
-	}
 }
 
 func TestParseObjectsFortiGateDepthLimit(t *testing.T) {

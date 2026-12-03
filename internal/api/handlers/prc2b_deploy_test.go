@@ -32,7 +32,7 @@ func createTunnelRow(t *testing.T, db *database.Database, vA, vB string, devA, d
 	for i := 0; i < nSubnetsA; i++ {
 		subs = append(subs, "10."+strconv.Itoa(i)+".0.0/24")
 	}
-	m, _ := ipsec.PresetByName(ipsec.ProfileModern)
+	m := ipsec.Presets()[0] // Modern
 	// OPNsense supports policy-based only; FortiGate⇄FortiGate can be route-based.
 	mode := ipsec.ModeRouteBased
 	if vA == "opnsense" || vB == "opnsense" {
@@ -269,7 +269,7 @@ func TestEditDelete_BlockedByDeployRecord_EvenInErrorState(t *testing.T) {
 			t.Fatalf("complete: %v", err)
 		}
 	}
-	if err := db.UpdateIPSecTunnelStatus(id, "error", "write failed mid-sequence"); err != nil {
+	if err := setTunnelStatus(db, id, "error", "write failed mid-sequence"); err != nil {
 		t.Fatalf("set error: %v", err)
 	}
 

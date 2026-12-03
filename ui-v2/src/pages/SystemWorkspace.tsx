@@ -286,6 +286,12 @@ function UsersRbacSubTab() {
     note: string;
     title: string;
   } | null>(null);
+  // Until it is dismissed, a reload, a shell link or the Back button would
+  // lose the temporary password just as surely as closing the drawer.
+  useLeaveGuard(
+    createdCred !== null && createdCred.password !== '',
+    'The temporary password is shown only once. Copy it, then press "I have copied it" before leaving.',
+  );
   const [userToDelete, setUserToDelete] = useState<AdminUser | null>(null);
   const [userToClearPasskeys, setUserToClearPasskeys] = useState<AdminUser | null>(null);
 

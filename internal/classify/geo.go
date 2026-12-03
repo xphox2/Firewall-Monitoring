@@ -279,12 +279,6 @@ func (g *GeoResolver) Country(ip string) string {
 	return rec.Country.IsoCode
 }
 
-// ASN returns the autonomous-system number for ip, or 0 when unavailable.
-func (g *GeoResolver) ASN(ip string) uint32 {
-	n, _ := g.ASNInfo(ip)
-	return n
-}
-
 // ASNInfo returns the autonomous-system number and organization for ip, or
 // (0, "") when the resolver/DB is absent, the address is unparseable, or the IP
 // isn't found. Handles both GeoLite2-ASN and GeoIP2-ISP shaped databases.
@@ -348,33 +342,4 @@ func (g *GeoResolver) ASNInfoNet(ip string) (asn uint32, org string, prefix stri
 		prefix = network.String()
 	}
 	return uint32(rec.Number), rec.Org, prefix
-}
-
-// Close releases the memory-mapped databases, including any retired but not yet
-// closed by a pending reload. Nil-safe.
-func (g *GeoResolver) Close() error {
-	if g == nil {
-		return nil
-	}
-	var err error
-	if db := g.country.Swap(nil); db != nil {
-		if e := db.closeAll(); e != nil {
-			err = e
-		}
-	}
-	if db := g.asn.Swap(nil); db != nil {
-		if e := db.closeAll(); e != nil && err == nil {
-			err = e
-		}
-	}
-	g.retireMu.Lock()
-	toClose := g.retired
-	g.retired = nil
-	g.retireMu.Unlock()
-	for _, r := range toClose {
-		if e := r.Close(); e != nil && err == nil {
-			err = e
-		}
-	}
-	return err
 }

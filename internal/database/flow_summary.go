@@ -427,18 +427,6 @@ func dailyFloorOn(h *gorm.DB, finerOldest time.Time) (time.Time, error) {
 // internal keys do not surface there.
 const flowSummaryFillKeyPrefix = "flow_summary_filled_"
 
-func (d *Database) summaryFillMarker(interval string) time.Time {
-	v, ok := d.GetSettingValue(flowSummaryFillKeyPrefix + interval)
-	if !ok || strings.TrimSpace(v) == "" {
-		return time.Time{}
-	}
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(v))
-	if err != nil {
-		return time.Time{}
-	}
-	return t.UTC()
-}
-
 func (d *Database) setSummaryFillMarker(interval string, at time.Time) {
 	if err := d.UpsertSetting(&models.SystemSetting{
 		Key:      flowSummaryFillKeyPrefix + interval,

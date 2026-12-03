@@ -114,9 +114,6 @@ func (p Profile) Spec(f Field) Spec {
 	return Spec{Source: SourceNone}
 }
 
-// Can reports whether the vendor supplies f at all.
-func (p Profile) Can(f Field) bool { return p.Spec(f).Source != SourceNone }
-
 var profiles = map[string]Profile{}
 
 func register(p Profile) { profiles[p.Vendor] = p }
@@ -161,7 +158,8 @@ var Features = map[string][]Field{
 	"geo":                {SrcCountry},
 }
 
-// FeatureState is the static verdict for a (feature, vendor) pair.
+// FeatureState is the verdict for a (feature, device) pair that the
+// capability API reports.
 type FeatureState string
 
 const (
@@ -170,7 +168,7 @@ const (
 	Unsupported FeatureState = "unsupported" // at least one field the vendor cannot supply
 	// Inactive is the observed half's verdict (the capability API, S-4): the
 	// profile can supply every field but the device has not sent at least
-	// one of them within the observation window. Feature never returns it.
+	// one of them within the observation window.
 	Inactive FeatureState = "inactive"
 )
 
@@ -225,31 +223,6 @@ func FeatureNames() []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// Feature evaluates feature for vendor and returns the state with the
-// fields that caused a degradation or exclusion.
-func Feature(feature, vendor string) (FeatureState, []Field) {
-	p := Lookup(vendor)
-	state := Supported
-	var why []Field
-	for _, f := range Features[feature] {
-		s := p.Spec(f)
-		switch {
-		case s.Source == SourceNone:
-			if state != Unsupported {
-				why = why[:0]
-			}
-			state = Unsupported
-			why = append(why, f)
-		case s.Completeness != Full && state == Supported:
-			state = Degraded
-			why = append(why, f)
-		case s.Completeness != Full && state == Degraded:
-			why = append(why, f)
-		}
-	}
-	return state, why
 }
 
 // s is a short constructor for the tables below.

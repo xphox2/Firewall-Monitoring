@@ -20,7 +20,6 @@ import (
 type missDB struct{}
 
 func (missDB) GetAdminByUsername(string) (*AdminAuth, error) { return nil, nil }
-func (missDB) UpdateAdminPassword(uint, string) error        { return nil }
 func (missDB) GetAdminTokenVersion(uint) (uint, error)       { return 0, nil }
 func (missDB) IncrementAdminTokenVersion(uint) error         { return nil }
 

@@ -24,10 +24,6 @@ type Filterlog struct {
 	Src, Dst, SrcPort, DstPort         string
 }
 
-// HasFilterlog is the cheap gate: a comma-dense token with the filterlog
-// signature exists in s (FindFilterlog validates it).
-func HasFilterlog(s string) bool { return FindFilterlog(s) != "" }
-
 // FindFilterlog returns the comma-separated filterlog payload from a re-joined
 // syslog line. The CSV is a single whitespace-free token with many commas (>=
 // the 8-field common prefix), so it is located by comma density — surviving
@@ -119,7 +115,7 @@ func (fl Filterlog) Fields(dst map[string]string) {
 	set("action", fl.Action) // pass | block | reject | rdr | ...
 	set("dir", fl.Dir)       // in | out
 	set("ipversion", fl.IPVersion)
-	set("proto", fl.Proto) // numeric protocol id — the FortiGate `proto` convention deny.Project consumes
+	set("proto", fl.Proto) // numeric protocol id — the FortiGate `proto` convention deny.ProjectVendor consumes
 	set("protoname", fl.ProtoName)
 	set("srcip", fl.Src)
 	set("dstip", fl.Dst)

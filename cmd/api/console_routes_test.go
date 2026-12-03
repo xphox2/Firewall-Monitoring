@@ -20,7 +20,6 @@ import (
 type fakeAuthDB struct{}
 
 func (fakeAuthDB) GetAdminByUsername(string) (*auth.AdminAuth, error) { return nil, nil }
-func (fakeAuthDB) UpdateAdminPassword(uint, string) error             { return nil }
 func (fakeAuthDB) GetAdminTokenVersion(uint) (uint, error)            { return 1, nil }
 func (fakeAuthDB) IncrementAdminTokenVersion(uint) error              { return nil }
 

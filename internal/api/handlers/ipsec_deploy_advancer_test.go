@@ -556,7 +556,7 @@ func TestAdvancer_SameStatusWriterIsNotOverwritten(t *testing.T) {
 // Losing twice: the rebuild at depth 1 reports the stored row as it stands.
 func TestRebuildAfterLostRace_DepthOneReportsStoredRow(t *testing.T) {
 	_, db, _, id, _ := advFixture(t)
-	if err := db.UpdateIPSecTunnelStatus(id, "error", "stored reason"); err != nil {
+	if err := setTunnelStatus(db, id, "error", "stored reason"); err != nil {
 		t.Fatal(err)
 	}
 	frame, transitioned, err := ipsecRebuildAfterLostRace(db, id, advanceOpts{depth: 1})

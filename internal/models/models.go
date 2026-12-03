@@ -1722,7 +1722,7 @@ func (SyslogIngestHourly) TableName() string { return "syslog_ingest_hourly" }
 func (SyslogMessage) TableName() string { return "syslog_messages" }
 
 // DeniedEvent is a compact, indexed projection of a FortiGate syslog
-// action="deny" log line, written at ingest (internal/deny.Project) so the
+// action="deny" log line, written at ingest (internal/deny.ProjectVendor) so the
 // Tranche 4 Phase 2 deny detectors run bounded GROUP-BY aggregations over clean
 // typed columns instead of regex-parsing the raw syslog_messages text (the
 // detect package is a leaf that cannot import the KV parser). This is the
@@ -2590,143 +2590,6 @@ type SiteDatabase struct {
 
 func (SiteDatabase) TableName() string { return "site_databases" }
 
-type SiteDevice struct {
-	ID             uint      `json:"id" gorm:"primaryKey"`
-	SiteDatabaseID uint      `json:"site_database_id" gorm:"index;not null"`
-	LocalID        uint      `json:"local_id"` // ID from the site-specific database
-	Name           string    `json:"name" gorm:"not null"`
-	Hostname       string    `json:"hostname"`
-	IPAddress      string    `json:"ip_address" gorm:"not null"`
-	SNMPPort       int       `json:"snmp_port" gorm:"default:161"`
-	SNMPCommunity  string    `json:"snmp_community"`
-	SNMPVersion    string    `json:"snmp_version" gorm:"default:2c"`
-	Enabled        bool      `json:"enabled" gorm:"default:true"`
-	Location       string    `json:"location"`
-	Description    string    `json:"description"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-}
-
-func (SiteDevice) TableName() string { return "site_devices" }
-
-type SiteSystemStatus struct {
-	ID             uint      `json:"id" gorm:"primaryKey"`
-	SiteDatabaseID uint      `json:"site_database_id" gorm:"index;not null"`
-	Timestamp      time.Time `json:"timestamp" gorm:"index"`
-	DeviceID       uint      `json:"device_id" gorm:"index"`
-	Hostname       string    `json:"hostname"`
-	Version        string    `json:"version"`
-	CPUUsage       float64   `json:"cpu_usage"`
-	MemoryUsage    float64   `json:"memory_usage"`
-	MemoryTotal    uint64    `json:"memory_total"`
-	DiskUsage      float64   `json:"disk_usage"`
-	DiskTotal      uint64    `json:"disk_total"`
-	SessionCount   int       `json:"session_count"`
-	Uptime         uint64    `json:"uptime"`
-	CreatedAt      time.Time `json:"created_at"`
-}
-
-func (SiteSystemStatus) TableName() string { return "site_system_status" }
-
-type SiteInterfaceStats struct {
-	ID             uint      `json:"id" gorm:"primaryKey"`
-	SiteDatabaseID uint      `json:"site_database_id" gorm:"index;not null"`
-	Timestamp      time.Time `json:"timestamp" gorm:"index"`
-	DeviceID       uint      `json:"device_id" gorm:"index"`
-	Name           string    `json:"name"`
-	Index          int       `json:"index"`
-	Type           int       `json:"type"`
-	Speed          uint64    `json:"speed"`
-	Status         string    `json:"status"`
-	InBytes        uint64    `json:"in_bytes"`
-	InPackets      uint64    `json:"in_packets"`
-	InErrors       uint64    `json:"in_errors"`
-	InDiscards     uint64    `json:"in_discards"`
-	OutBytes       uint64    `json:"out_bytes"`
-	OutPackets     uint64    `json:"out_packets"`
-	OutErrors      uint64    `json:"out_errors"`
-	OutDiscards    uint64    `json:"out_discards"`
-	AdminStatus    string    `json:"admin_status"`
-	Description    string    `json:"description"`
-	Alias          string    `json:"alias"`
-	MTU            int       `json:"mtu"`
-	MACAddress     string    `json:"mac_address"`
-	TypeName       string    `json:"type_name"`
-	HighSpeed      uint64    `json:"high_speed"`
-	VLANID         int       `json:"vlan_id"`
-	CreatedAt      time.Time `json:"created_at"`
-}
-
-func (SiteInterfaceStats) TableName() string { return "site_interface_stats" }
-
-type SiteTrapEvent struct {
-	ID             uint      `json:"id" gorm:"primaryKey"`
-	SiteDatabaseID uint      `json:"site_database_id" gorm:"index;not null"`
-	Timestamp      time.Time `json:"timestamp" gorm:"index"`
-	DeviceID       uint      `json:"device_id" gorm:"index"`
-	SourceIP       string    `json:"source_ip"`
-	TrapOID        string    `json:"trap_oid"`
-	TrapType       string    `json:"trap_type"`
-	Severity       string    `json:"severity"`
-	Message        string    `json:"message"`
-	Processed      bool      `json:"processed"`
-	CreatedAt      time.Time `json:"created_at"`
-}
-
-func (SiteTrapEvent) TableName() string { return "site_trap_events" }
-
-type SiteAlert struct {
-	ID             uint      `json:"id" gorm:"primaryKey"`
-	SiteDatabaseID uint      `json:"site_database_id" gorm:"index;not null"`
-	Timestamp      time.Time `json:"timestamp" gorm:"index"`
-	DeviceID       uint      `json:"device_id" gorm:"index"`
-	AlertType      string    `json:"alert_type"`
-	Severity       string    `json:"severity"`
-	Message        string    `json:"message"`
-	MetricName     string    `json:"metric_name"`
-	Threshold      float64   `json:"threshold"`
-	CurrentValue   float64   `json:"current_value"`
-	Notified       bool      `json:"notified"`
-	Acknowledged   bool      `json:"acknowledged"`
-	CreatedAt      time.Time `json:"created_at"`
-}
-
-func (SiteAlert) TableName() string { return "site_alerts" }
-
-type SitePingResult struct {
-	ID             uint      `json:"id" gorm:"primaryKey"`
-	SiteDatabaseID uint      `json:"site_database_id" gorm:"index;not null"`
-	Timestamp      time.Time `json:"timestamp" gorm:"index"`
-	DeviceID       uint      `json:"device_id" gorm:"index"`
-	ProbeID        uint      `json:"probe_id" gorm:"index"`
-	TargetIP       string    `json:"target_ip"`
-	Success        bool      `json:"success"`
-	Latency        float64   `json:"latency"`
-	PacketLoss     float64   `json:"packet_loss"`
-	TTL            int       `json:"ttl"`
-	ErrorMessage   string    `json:"error_message"`
-	CreatedAt      time.Time `json:"created_at"`
-}
-
-func (SitePingResult) TableName() string { return "site_ping_results" }
-
-type SitePingStats struct {
-	ID             uint      `json:"id" gorm:"primaryKey"`
-	SiteDatabaseID uint      `json:"site_database_id" gorm:"index;not null"`
-	DeviceID       uint      `json:"device_id" gorm:"index"`
-	ProbeID        uint      `json:"probe_id" gorm:"index"`
-	TargetIP       string    `json:"target_ip"`
-	MinLatency     float64   `json:"min_latency"`
-	MaxLatency     float64   `json:"max_latency"`
-	AvgLatency     float64   `json:"avg_latency"`
-	PacketLoss     float64   `json:"packet_loss"`
-	Samples        int       `json:"samples"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	CreatedAt      time.Time `json:"created_at"`
-}
-
-func (SitePingStats) TableName() string { return "site_ping_stats" }
-
 type IRCServer struct {
 	ID               uint         `json:"id" gorm:"primaryKey"`
 	Name             string       `json:"name" gorm:"column:name;not null"`
@@ -2811,27 +2674,6 @@ type IRCMessageLog struct {
 }
 
 func (IRCMessageLog) TableName() string { return "irc_message_logs" }
-
-type SiteSyslogMessage struct {
-	ID             uint      `json:"id" gorm:"primaryKey"`
-	SiteDatabaseID uint      `json:"site_database_id" gorm:"index;not null"`
-	Timestamp      time.Time `json:"timestamp" gorm:"index"`
-	DeviceID       uint      `json:"device_id" gorm:"index"`
-	ProbeID        uint      `json:"probe_id" gorm:"index"`
-	Hostname       string    `json:"hostname"`
-	AppName        string    `json:"app_name"`
-	ProcessID      string    `json:"process_id"`
-	MessageID      string    `json:"message_id"`
-	StructuredData string    `json:"structured_data"`
-	Message        string    `json:"message"`
-	Priority       int       `json:"priority"`
-	Facility       int       `json:"facility"`
-	Severity       int       `json:"severity"`
-	SourceIP       string    `json:"source_ip"`
-	CreatedAt      time.Time `json:"created_at"`
-}
-
-func (SiteSyslogMessage) TableName() string { return "site_syslog_messages" }
 
 func (s *SystemStatus) ToJSON() string {
 	jsonBytes, err := json.Marshal(s)

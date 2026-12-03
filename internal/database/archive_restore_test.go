@@ -118,10 +118,10 @@ func TestSelectArchiveRestoreObjects(t *testing.T) {
 	if objs, _, _ = d.SelectArchiveRestoreObjects(ctx, "netflow", rday(10, 1), rday(10, 2), nil); len(objs) != 0 {
 		t.Fatalf("netflow: %+v", objs)
 	}
-	if _, _, err := d.QueueArchiveRestore(ctx, ArchiveRestoreRequest{Stream: "syslog", From: rday(10, 5), To: rday(10, 5)}, time.Now()); !errors.Is(err, ErrArchiveRestoreNothing) {
+	if _, _, err := d.QueueArchiveRestoreForTesting(ctx, ArchiveRestoreRequest{Stream: "syslog", From: rday(10, 5), To: rday(10, 5)}, time.Now()); !errors.Is(err, ErrArchiveRestoreNothing) {
 		t.Fatalf("nothing archived for the day: %v", err)
 	}
-	job, _, err := d.QueueArchiveRestore(ctx, ArchiveRestoreRequest{Stream: "syslog", From: rday(10, 1), To: rday(10, 2), RequestedBy: "alice"}, time.Now())
+	job, _, err := d.QueueArchiveRestoreForTesting(ctx, ArchiveRestoreRequest{Stream: "syslog", From: rday(10, 1), To: rday(10, 2), RequestedBy: "alice"}, time.Now())
 	if err != nil || job.ObjectsTotal != 2 || job.RowsEstimate != 9 || job.SelectedAt == nil || !strings.Contains(job.Note, "verified through") {
 		t.Fatalf("queued: %+v %v", job, err)
 	}
@@ -135,15 +135,15 @@ func TestQueueArchiveRestore_DiskPrecheck(t *testing.T) {
 	d := NewDatabaseForTesting(t)
 	seedManifest(t, d)
 	req := ArchiveRestoreRequest{Stream: "syslog", From: rday(10, 1), To: rday(10, 2)}
-	if _, est, err := d.QueueArchiveRestore(context.Background(), req, time.Now()); !errors.Is(err, ErrArchiveRestoreDisk) || est.FreeKnown || !strings.Contains(err.Error(), "unknown") {
+	if _, est, err := d.QueueArchiveRestoreForTesting(context.Background(), req, time.Now()); !errors.Is(err, ErrArchiveRestoreDisk) || est.FreeKnown || !strings.Contains(err.Error(), "unknown") {
 		t.Fatalf("unknown free space: %+v %v", est, err)
 	}
 	forced := req
 	forced.Force = true
-	if job, _, err := d.QueueArchiveRestore(context.Background(), forced, time.Now()); err != nil || !job.Force {
+	if job, _, err := d.QueueArchiveRestoreForTesting(context.Background(), forced, time.Now()); err != nil || !job.Force {
 		t.Fatalf("forced: %+v %v", job, err)
 	}
-	if _, _, err := d.QueueArchiveRestore(context.Background(), ArchiveRestoreRequest{Stream: "syslog", From: rday(10, 1), To: rday(10, 2), FromBucket: true}, time.Now()); err != nil {
+	if _, _, err := d.QueueArchiveRestoreForTesting(context.Background(), ArchiveRestoreRequest{Stream: "syslog", From: rday(10, 1), To: rday(10, 2), FromBucket: true}, time.Now()); err != nil {
 		t.Fatalf("a bucket restore is prechecked by the worker after its selection: %v", err)
 	}
 	free := uint64(2*9*1300 + 1) // room for the staged rows ...
@@ -151,14 +151,14 @@ func TestQueueArchiveRestore_DiskPrecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	renorm := ArchiveRestoreRequest{Stream: "syslog", From: rday(10, 1), To: rday(10, 2), Renormalize: true}
-	if _, est, err := d.QueueArchiveRestore(context.Background(), renorm, time.Now()); !errors.Is(err, ErrArchiveRestoreDisk) || est.NormalizedBytes != 9*512 {
+	if _, est, err := d.QueueArchiveRestoreForTesting(context.Background(), renorm, time.Now()); !errors.Is(err, ErrArchiveRestoreDisk) || est.NormalizedBytes != 9*512 {
 		t.Fatalf("... not for their normalized rows too: %+v %v", est, err)
 	}
 	free = uint64(2 * 9 * 1300) // exactly twice the estimate: not under half
 	if err := d.db.Create(&models.ServerMetric{Timestamp: time.Now(), DataDiskFreeBytes: &free}).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, est, err := d.QueueArchiveRestore(context.Background(), req, time.Now())
+	_, est, err := d.QueueArchiveRestoreForTesting(context.Background(), req, time.Now())
 	if !errors.Is(err, ErrArchiveRestoreDisk) || est.Bytes != 9*1300 || !est.FreeKnown || est.Enough {
 		t.Fatalf("precheck: %+v %v", est, err)
 	}
@@ -166,7 +166,7 @@ func TestQueueArchiveRestore_DiskPrecheck(t *testing.T) {
 	if err := d.db.Create(&models.ServerMetric{Timestamp: time.Now().Add(time.Second), DataDiskFreeBytes: &free}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := d.QueueArchiveRestore(context.Background(), req, time.Now()); err != nil {
+	if _, _, err := d.QueueArchiveRestoreForTesting(context.Background(), req, time.Now()); err != nil {
 		t.Fatalf("with room: %v", err)
 	}
 }

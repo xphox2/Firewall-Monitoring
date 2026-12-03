@@ -7,12 +7,12 @@
 // the SNMP poll → batch → HTTP → DB chain. This package adopts
 // `go.opentelemetry.io/otel`, exports spans over OTLP/HTTP to any collector
 // (Tempo/Jaeger/Honeycomb/…), and propagates W3C trace context across the
-// probe→api boundary so the whole call is one connected trace.
+// probe→api boundary so the whole call is one connected trace. (The server
+// side lives here; the calling side is in the Firewall-Collector repo.)
 //
 // **It is OFF by default.** Nothing initializes, no exporter goroutine runs, and
-// the gin middleware / http transport wrappers are no-ops unless tracing is
-// explicitly enabled, so a default deployment sees zero behaviour change and
-// zero overhead. Enable with:
+// the gin middleware is a pass-through unless tracing is explicitly enabled,
+// so a default deployment sees zero behaviour change and zero overhead. Enable with:
 //
 //	OTEL_TRACES_ENABLED=true
 //	OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318   (OTLP/HTTP; standard otel env var)

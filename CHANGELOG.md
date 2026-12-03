@@ -1,6 +1,75 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.484] - 2026-12-03
+
+### Fixed — the browser's Back button no longer throws away a one-time secret
+
+- While a value the server shows only once is on screen — a new API token,
+  2FA recovery codes, a collector registration key with its install
+  environment, or a temporary password from creating a user or resetting a
+  password — the browser's **Back** and **Forward** buttons now stop at a
+  "Leave this page?" dialog. **Stay** keeps the page and the value; **Leave**
+  finishes the navigation. Before, only reloads, closed tabs, the shell's
+  links and the command palette were held; Back went straight through.
+  Back is never stopped while no such value is on screen.
+- The temporary password of a new or reset user is now held by the same
+  guard (reload, shell links, tabs, palette and Back); before, nothing held it.
+- The console now runs on react-router's data router (`createBrowserRouter`),
+  which the Back guard needs. The route table and every legacy URL alias are
+  unchanged.
+- A page that crashes while rendering still shows the console's own "This
+  workspace failed to render" screen with its Reload button, reports the
+  error to the server log (`POST /api/client-error`) and reloads once when
+  the cause is a stale chunk left by a deploy. The data router has an error
+  page of its own ("Unexpected Application Error!") that would otherwise
+  have caught the crash first and skipped all three.
+
+### Removed — dead code
+
+Code that nothing in production called, found with `deadcode` (with and
+without tests, with and without the `integration` tag, for Linux too) and by
+checking every method of `database.Store` against its callers.
+
+- **Functions with no caller at all:** `AlertManager.SetCooldown`,
+  `Handler.GetIRCServerByID` (no route), `middleware.BodySizeLimit` (the
+  router has used `BodySizeLimitPerPath` all along), `export.Decoder.Table`,
+  `s3.WithPartSize`, `AuthManager.UpdatePassword` (the password change goes
+  through `ResetAdminCredentials`, which also ends sessions and removes
+  passkeys by default; a change with `remove_passkeys=false` keeps them),
+  `configdiff.HasConfigAttribution` / `SeverityAtLeast` /
+  `RegisteredVendors`, the IRC `SendAlert` / `SendAlertToChannel` pair,
+  `family.HasFilterlog`, `snmp.IsFortiGateVxlanInterface`,
+  `ipRateLimiter.Stop` (nothing stopped the request limiters; they live as
+  long as the process), and `flowSummaryVerdict` (the flow-summary health
+  check calls `flowSummaryJudge`, which also names the cause of a stall).
+- **Functions only tests called**, removed with the tests that existed only for
+  them: `alerts.IsSyslogRuleAlertType`, `export.ObjectKey`, `GeoResolver.ASN`,
+  `configdiff.HasObjectParser`, `deny.Project` (the FortiGate wrapper),
+  `ipsec.Vendors` / `PresetByName` / `ResolveProfile`, `capability.Feature`
+  and `Profile.Can`, `normalize.Has`, `family.HasCEF`, the report builders
+  `BuildDailyReport` / `BuildWeeklyReport` / `BuildReport`,
+  `secrets.Source.String`, `tracing.WrapTransport` (its caller left with the
+  bundled probe; the server still continues an inbound W3C trace), and the
+  eight unused `Site*` models (`site_devices` and the rest were never
+  migrated). `AlertManager.RefreshEventRules` left production too (the poller
+  reloads the rules through `RefreshPolicyCache`, which installs the rules and
+  the policy cache in one swap) and is now a test helper. Helpers the tests
+  still need moved into `_test.go` files.
+- **`*database.Database` methods with no production caller:** 29 with no
+  caller left anywhere (the old per-row telemetry writers and readers, site/probe/
+  connection/admin updaters, the IRC decrypt helpers, and others), plus
+  `CountPasskeys`, `SetAdminMustChangePassword`, `GetVPNChartData`,
+  `UpdateDevice`, `UpdateIPSecTunnelStatus`, `MarkIPSecTunnelDeployed`,
+  `ArchiveRestoreObjects`, `GetFlowStats`, `GetFlowSamples`,
+  `GetAgentDropsRecent`, `GetPingStatsByTarget`, `ListThreatIntel` and
+  `SyslogRetentionDays`, which only tests called. The two cross-package test
+  helpers that stay are named for it: `QueueArchiveRestoreForTesting`,
+  `AutoConnectionSkipCountForTesting`; `CeremonyStore.Len` is now
+  `LenForTesting`.
+- **`database.Store`** lost 26 methods that no caller reached through the
+  interface; `auth.Database` lost `UpdateAdminPassword`.
+
 ## [0.11.483] - 2026-12-03
 
 ### Removed — the first admin console and everything only it used

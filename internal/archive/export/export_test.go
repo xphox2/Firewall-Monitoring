@@ -464,8 +464,8 @@ func TestObjectKey_MonthAndFolder(t *testing.T) {
 			"pfx/a/sflow-counters/v2/2028-02/2028-02-29/counters.ndjson.gz"},
 	}
 	for _, c := range cases {
-		if got := ObjectKey("pfx/a", c.id, 2, c.start, c.hourly); got != c.want {
-			t.Errorf("ObjectKey(%+v, %s) = %s, want %s", c.id, c.start, got, c.want)
+		if got := "pfx/a/" + ObjectRel(c.id, 2, c.start, c.hourly); got != c.want {
+			t.Errorf("ObjectRel(%+v, %s) = %s, want %s", c.id, c.start, got, c.want)
 		}
 	}
 	if MonthOf(time.Date(2026, 10, 31, 22, 0, 0, 0, ny)) != "2026-11" {

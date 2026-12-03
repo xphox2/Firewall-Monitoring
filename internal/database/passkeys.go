@@ -57,13 +57,6 @@ func (d *Database) ListPasskeys(adminID uint) ([]models.WebAuthnCredential, erro
 	return creds, err
 }
 
-// CountPasskeys returns how many credentials the account holds.
-func (d *Database) CountPasskeys(adminID uint) (int64, error) {
-	var n int64
-	err := d.db.Model(&models.WebAuthnCredential{}).Where("admin_id = ?", adminID).Count(&n).Error
-	return n, err
-}
-
 // lockAdminRow re-reads the account row inside tx, locking it (SELECT ...
 // FOR UPDATE) on Postgres; SQLite serialises writers, and the read-then-
 // write transaction gives the same ordering there. Returns nil, nil when the

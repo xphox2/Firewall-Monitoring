@@ -109,14 +109,6 @@ func containsFold(s, substr string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
 }
 
-// Project derives a DeniedEvent from a FortiGate syslog message, or ok=false if
-// the message is not a denial (the common case — those never touch the table).
-// tm may be nil (Match is nil-safe → ThreatFlag 0, no escalation). Back-compat
-// entry point; new callers should use ProjectVendor with the device vendor.
-func Project(msg *models.SyslogMessage, tm *threatintel.Holder, cfg PatternConfig) (models.DeniedEvent, bool) {
-	return ProjectVendor("fortigate", msg, tm, cfg)
-}
-
 // ProjectVendor derives a DeniedEvent from a syslog message under the device's
 // vendor (AUDIT-280). FortiGate uses the action="deny"/block-policy heuristics;
 // OPNsense/pfSense parse the pf `filterlog` block/reject verdict. Any other

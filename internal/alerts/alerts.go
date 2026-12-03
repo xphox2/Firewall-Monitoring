@@ -89,10 +89,10 @@ type AlertManager struct {
 	stateOwned map[string]bool
 	// anyMetricZScoreRule is true when a compiled metric Event Rule opts into
 	// zscore mode — extends the baseline-prefetch gate (zscoreConfigured) so an
-	// event-rule-only zscore still gets F17 baselines. Set in RefreshEventRules.
+	// event-rule-only zscore still gets F17 baselines. Set in RefreshPolicyCache.
 	anyMetricZScoreRule bool
 	// ruleHits accumulates per-rule match counts in memory (H2: flushed in
-	// batches by RefreshEventRules, never a per-match UPDATE). Own mutex so the
+	// batches by each RefreshPolicyCache, never a per-match UPDATE). Own mutex so the
 	// hot path never contends with am.mu.
 	ruleHits map[uint]*ruleHit
 	hitMu    sync.Mutex
@@ -1711,12 +1711,6 @@ func (am *AlertManager) RefreshThresholds(db *gorm.DB) {
 			}
 		}
 	}
-}
-
-func (am *AlertManager) SetCooldown(duration time.Duration) {
-	am.mu.Lock()
-	defer am.mu.Unlock()
-	am.alertCooldown = duration
 }
 
 // sendRecovery auto-resolves the matching OPEN alert when a condition clears and,

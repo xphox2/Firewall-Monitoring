@@ -159,18 +159,6 @@ func (d *Database) SyslogRetentionWindows(ret config.RetentionConfig) [SyslogSev
 	return out
 }
 
-// SyslogRetentionDays is SyslogRetentionWindows in days, for the volume
-// report: a month window counts the days it spans today (28-31 for one
-// month). A returned 0 means KEEP FOREVER.
-func (d *Database) SyslogRetentionDays(ret config.RetentionConfig) [SyslogSeverityCount]int {
-	var out [SyslogSeverityCount]int
-	now := time.Now()
-	for sev, w := range d.SyslogRetentionWindows(ret) {
-		out[sev] = w.spanDays(now)
-	}
-	return out
-}
-
 // legacySyslogDays expresses the pre-existing two-band model as per-severity
 // windows, so an operator who has never touched the UI keeps exactly the
 // retention they have today.

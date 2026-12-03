@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"firewall-mon/internal/database"
 	"firewall-mon/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -67,7 +68,7 @@ func TestCleanupConfigRevisions_DeletesBeyond365Days(t *testing.T) {
 		}
 	}
 
-	if err := h.db.CleanupConfigRevisions(); err != nil {
+	if err := h.db.(*database.Database).CleanupConfigRevisions(); err != nil {
 		t.Fatalf("CleanupConfigRevisions: %v", err)
 	}
 
@@ -100,7 +101,7 @@ func TestCleanupConfigRevisions_CapsAt500PerDevice(t *testing.T) {
 		}
 	}
 
-	if err := h.db.CleanupConfigRevisions(); err != nil {
+	if err := h.db.(*database.Database).CleanupConfigRevisions(); err != nil {
 		t.Fatalf("CleanupConfigRevisions: %v", err)
 	}
 
@@ -123,7 +124,7 @@ func TestCleanupConfigRevisions_UnderCapAndUnder365_PreservesEverything(t *testi
 	h, _, device := setupFortiGateProbeDevice(t)
 	seedRevisions(t, h, device.ID, 10, 1*time.Hour, []string{"a", "b", "c"})
 
-	if err := h.db.CleanupConfigRevisions(); err != nil {
+	if err := h.db.(*database.Database).CleanupConfigRevisions(); err != nil {
 		t.Fatalf("CleanupConfigRevisions: %v", err)
 	}
 
@@ -240,7 +241,7 @@ func TestCollapseLegacyConfigRevisionDuplicates(t *testing.T) {
 		}
 	}
 
-	deleted, err := h.db.CollapseLegacyConfigRevisionDuplicates()
+	deleted, err := h.db.(*database.Database).CollapseLegacyConfigRevisionDuplicates()
 	if err != nil {
 		t.Fatalf("CollapseLegacyConfigRevisionDuplicates: %v", err)
 	}
@@ -269,7 +270,7 @@ func TestCollapseLegacyConfigRevisionDuplicates(t *testing.T) {
 	}
 
 	// Idempotency: running the collapse again should be a no-op.
-	deleted2, err := h.db.CollapseLegacyConfigRevisionDuplicates()
+	deleted2, err := h.db.(*database.Database).CollapseLegacyConfigRevisionDuplicates()
 	if err != nil {
 		t.Fatalf("second collapse failed: %v", err)
 	}

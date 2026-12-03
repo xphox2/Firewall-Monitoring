@@ -9,6 +9,13 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// Stop ends the limiter's cleanup goroutine so a test does not leak it.
+// Idempotent: a deferred Stop after an explicit one is a no-op, never a
+// close-of-closed-channel panic.
+func (rl *ipRateLimiter) Stop() {
+	rl.stopOnce.Do(func() { close(rl.quit) })
+}
+
 // TestIPRateLimiter_GetLimiter_NewIPCreatesLimiter — basic happy path.
 func TestIPRateLimiter_GetLimiter_NewIPCreatesLimiter(t *testing.T) {
 	rl := newIPRateLimiter(rate.Limit(1000), 10)
@@ -149,27 +156,6 @@ func TestIPRateLimiter_Cleanup_RemovesStale(t *testing.T) {
 	if _, exists := rl.limiters["fresh"]; !exists {
 		t.Errorf("'fresh' entry was incorrectly evicted")
 	}
-}
-
-// TestIPRateLimiter_Stop_TerminatesGoroutine — Stop closes the quit
-// channel (the cleanup goroutine's exit signal), and a second Stop is a
-// no-op rather than a close-of-closed-channel panic (D-36).
-func TestIPRateLimiter_Stop_TerminatesGoroutine(t *testing.T) {
-	rl := newIPRateLimiter(rate.Limit(1000), 10)
-
-	rl.Stop()
-	select {
-	case <-rl.quit:
-	default:
-		t.Fatal("quit channel not closed by Stop()")
-	}
-
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("second Stop() panicked: %v", r)
-		}
-	}()
-	rl.Stop()
 }
 
 // TestIPRateLimiter_Concurrent — many goroutines hammer getLimiter for the

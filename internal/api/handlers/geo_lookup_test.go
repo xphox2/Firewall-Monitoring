@@ -19,7 +19,6 @@ func TestLookupGeoBatch(t *testing.T) {
 	if err != nil || geo == nil || !geo.Enabled() {
 		t.Skip("geo bundle unavailable")
 	}
-	defer geo.Close()
 	h.geoResolver = geo
 
 	router := gin.New()

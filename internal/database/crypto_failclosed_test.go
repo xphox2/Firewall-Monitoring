@@ -72,45 +72,6 @@ func TestCreateDevice_KeylessFailsAndStoresNothing(t *testing.T) {
 	}
 }
 
-func TestUpdateDevice_EncryptsAndFailsClosed(t *testing.T) {
-	d := NewDatabaseForTesting(t)
-	d.SetEncryptionKeyForTesting("update-device-key")
-	dev := &models.Device{Name: "fw-example-02", IPAddress: "192.0.2.11", SNMPCommunity: "first-community"}
-	if err := d.CreateDevice(dev); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := d.GetDevice(dev.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded.SSHPassword = "new-ssh-password"
-	if err := d.UpdateDevice(loaded); err != nil {
-		t.Fatal(err)
-	}
-	for col, plain := range map[string]string{"snmp_community": "first-community", "ssh_password": "new-ssh-password"} {
-		raw := rawColumn(t, d, "devices", col, dev.ID)
-		if !strings.HasPrefix(raw, enc2Prefix) || strings.Contains(raw, plain) {
-			t.Fatalf("UpdateDevice stored %s as %q, want {enc2} ciphertext", col, raw)
-		}
-	}
-	if loaded.SSHPassword != "new-ssh-password" {
-		t.Fatalf("caller's device not decrypted back: %q", loaded.SSHPassword)
-	}
-
-	// Same row, key gone (non-test keyless): the update must fail and leave
-	// the stored ciphertext untouched.
-	before := rawColumn(t, d, "devices", "ssh_password", dev.ID)
-	d.encKeys = keyChain{}
-	d.RequireEncryptionKeyForTesting()
-	loaded.SSHPassword = "would-be-plaintext"
-	if err := d.UpdateDevice(loaded); err == nil {
-		t.Fatal("keyless UpdateDevice succeeded; want an error")
-	}
-	if after := rawColumn(t, d, "devices", "ssh_password", dev.ID); after != before {
-		t.Fatalf("keyless UpdateDevice rewrote ssh_password to %q", after)
-	}
-}
-
 // failAfterReader serves real randomness for the first n reads, then fails —
 // so a multi-field encrypt fails part-way through.
 type failAfterReader struct{ n int }

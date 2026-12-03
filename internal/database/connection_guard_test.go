@@ -49,7 +49,7 @@ func TestUpsertAutoConnection_RefusesRetiredOrMissingEndpointWithNil(t *testing.
 	if n := countConns(t, d); n != 0 {
 		t.Errorf("%d connection row(s) written to a retired or missing device, want 0", n)
 	}
-	if n := d.AutoConnectionSkipCount(); n != 3 {
+	if n := d.AutoConnectionSkipCountForTesting(); n != 3 {
 		t.Errorf("AutoConnectionSkipCount = %d, want 3", n)
 	}
 }

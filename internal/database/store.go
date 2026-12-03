@@ -230,8 +230,6 @@ type IPSecStore interface {
 	ListIPSecTunnels() ([]models.IPSecTunnel, error)
 	GetProvisionedTunnelPairs() (map[string]ProvisionedTunnelPair, error)
 	UpdateIPSecTunnel(m *models.IPSecTunnel) error
-	UpdateIPSecTunnelStatus(id uint, status, lastErr string) error
-	MarkIPSecTunnelDeployed(id uint, status, lastErr string) error
 	SetIPSecPreflightState(id uint, preflightJSON string) error
 	TransitionIPSecDeploy(id uint, fromStatuses []string, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error
 	TransitionIPSecDeployIfUnchanged(id uint, fromStatuses []string, prevRev uint64, toStatus, lastErr, deployJSON string, setDeployedAt bool, cmds []*models.ProbeCommand) error
@@ -239,9 +237,6 @@ type IPSecStore interface {
 	// (one guarded write). Shared by the deploy poll, the bulk orphaned-rollback
 	// endpoint and the background reconciler so all three agree on the rules.
 	ResolveIPSecRollback(id uint) (status, reason string, done bool, err error)
-	// ListIPSecTunnelsByStatus returns the ids of every tunnel in one of the
-	// given statuses (focused query for the rollback reconciler).
-	ListIPSecTunnelsByStatus(statuses []string) ([]uint, error)
 	// ListIPSecTunnelRevsByStatus returns id → deploy_rev for the tunnels in
 	// the given statuses, without loading them.
 	ListIPSecTunnelRevsByStatus(statuses []string) (map[uint]uint64, error)
@@ -285,9 +280,7 @@ type ProbeStore interface {
 	ClaimProbeCommands(probeID uint) ([]models.ProbeCommand, error)
 	CompleteProbeCommand(probeID uint, commandID, status, result string) (models.ProbeCommand, bool, error)
 	GetProbeCommands(probeID uint, limit int) ([]models.ProbeCommand, error)
-	GetLatestCommandByDeviceType(deviceID uint, cmdType string) (*models.ProbeCommand, error)
 	GetProbeCommandByCommandID(commandID string) (*models.ProbeCommand, error)
-	ExpireStaleProbeCommands() (int64, error)
 	CancelProbeCommand(probeID uint, commandID string) (bool, error)
 	ProbeTelemetryTotals(ids []uint) (map[uint]ProbeTotals, error)
 }
@@ -397,15 +390,11 @@ type TelemetryReadStore interface {
 	GetLatestSecurityStats(deviceID uint) (*models.SecurityStats, error)
 	GetLatestVPNStatuses(deviceID uint) ([]models.VPNStatus, error)
 	GetAllLatestVPNStatuses() ([]models.VPNStatus, error)
-	// GetAllLatestVPNStatusesWithDrops also returns the tunnels proven gone
-	// (tombstoned or missing from their writer's own listing). See vpn_evidence.go.
-	GetAllLatestVPNStatusesWithDrops() ([]models.VPNStatus, []VPNDrop, error)
 	SaveVPNInventory(deviceID uint, source string, takenAt time.Time, tunnels []string, now time.Time) error
 	// ResolveTunnelGroups stamps the computed TunnelGroup on rows fetched by a
 	// path that does not resolve it (GetAllLatestVPNStatuses). GetLatestVPNStatuses
 	// already calls it, so only the map path needs this.
 	ResolveTunnelGroups(statuses []models.VPNStatus)
-	GetVPNTunnelCounts(deviceID uint) (up, total int, err error)
 	GetSystemStatusHistory(deviceID uint, hours int) ([]models.SystemStatus, error)
 	// GetRecentSystemStatus is the newest-first, caller-limited variant used by
 	// the F17 baseline builder (AUDIT-245); the ASC history method above stays
@@ -415,7 +404,6 @@ type TelemetryReadStore interface {
 	GetSystemStatusBucketsWindow(deviceID uint, from, to time.Time) ([]SystemStatusBucket, error)
 	GetSecurityStatsHistory(deviceID uint, hours int) ([]models.SecurityStats, error)
 	GetPingResultHistory(deviceID uint, hours int) ([]models.PingResult, error)
-	GetPingStatsByTarget(deviceID uint, targetIP string) (*models.PingStats, error)
 	GetLatestInterfaceCountersByDevice(deviceID uint) ([]models.FlowInterfaceCounter, error)
 	GetUptimeRecords(deviceID uint, limit int) ([]models.UptimeRecord, error)
 	// CountUptimeRecords is the device's full snapshot count; GetUptimeRecords
@@ -442,7 +430,6 @@ type EventStatsStore interface {
 	GetAlertStatsByType(hours int, deviceID uint, alertType string) (*EventStatsResult, error)
 	GetSyslogStats(hours int, deviceID uint) (*EventStatsResult, error)
 	GetTrapStats(hours int, deviceID uint) (*EventStatsResult, error)
-	GetFlowStats(hours int, filter FlowStatsFilter) (*FlowStatsResult, error)
 	GetFlowStatsOpts(hours int, filter FlowStatsFilter, opts FlowStatsOptions) (*FlowStatsResult, error)
 	// GetMixedFlowSourceDevices lists devices double-reporting flows via more
 	// than one protocol in the last hour (dual-export warning banner, v29).
@@ -450,7 +437,6 @@ type EventStatsStore interface {
 	GetRecentDetections(since time.Time, limit int, unackedOnly, includeAlerted bool) ([]models.FlowDetection, error)
 	GetDetectionsByAlert(alertID uint) ([]models.FlowDetection, error)
 	AckFlowDetection(id uint) error
-	AckFlowDetections(ids []uint) error
 	// UI-managed settings read-through (v0.11.46 — no new env vars).
 	GetBoolSetting(key string, def bool) bool
 	GetIntSetting(key string, def int) int
@@ -459,15 +445,12 @@ type EventStatsStore interface {
 	GetNOCSnapshotFiltered(window time.Duration, filter NOCFilter) (*NOCSnapshot, error)
 	GetDeviceAlertSeverities() (map[uint]string, error)
 	GetActiveThreatIntel() ([]models.ThreatIntel, error)
-	ListThreatIntel(limit int) ([]models.ThreatIntel, error)
 	SearchThreatIntel(f ThreatIntelFilter, offset, limit int) ([]models.ThreatIntel, int64, error)
-	CountActiveThreatIntel() (int64, error)
 	CountThreatIntelBySource() ([]ThreatIntelSourceCount, error)
 	UpsertThreatIntel(e *models.ThreatIntel) error
 	DeleteThreatIntel(id uint) error
 	DeleteThreatIntelBySource(source string) (int64, error)
 	ListThreatFeedStatus() ([]models.ThreatFeedStatus, error)
-	UpsertThreatFeedStatus(s *models.ThreatFeedStatus) error
 	SetThreatFeedEnabled(source string, enabled bool) error
 }
 
@@ -484,12 +467,10 @@ type IngestStore interface {
 	SaveInterfaceStats(stats []models.InterfaceStats) error
 	SaveLicenseInfo(licenses []models.LicenseInfo) error
 	SavePingResults(results []models.PingResult) error
-	SavePingStats(stats *models.PingStats) error
 	FoldPingStats(deviceID, probeID uint, targetIP string, minL, maxL, sum float64, count int, packetLoss float64, now time.Time) error
 	SaveProcessorStats(stats []models.ProcessorStats) error
 	SaveDiskUsage(rows []models.DiskUsage) error
 	// Server self-monitoring samples (the host running this software).
-	SaveServerMetric(m *models.ServerMetric) error
 	GetServerMetricWindow(from, to time.Time) ([]ServerMetricBucket, error)
 	// Retention page: resolved per-severity windows + estimated volume.
 	SyslogVolume(ret config.RetentionConfig) SyslogVolumeReport
@@ -532,9 +513,7 @@ type IngestStore interface {
 // AuthStore covers admin credential reads/writes used by the auth handlers.
 type AuthStore interface {
 	GetAdminByUsername(username string) (*auth.AdminAuth, error)
-	UpdateAdminPassword(id uint, password string) error
 	IncrementAdminTokenVersion(id uint) error
-	SetAdminMustChangePassword(id uint, must bool) error
 	GetAdminMustChangePassword(id uint) (bool, error)
 	SaveLoginAttempt(attempt *models.LoginAttempt) error
 }
@@ -557,9 +536,8 @@ type UserStore interface {
 	// SetAdminMFAPromptDismissed records the explicit MFA-wizard decline;
 	// idempotent, first timestamp wins.
 	SetAdminMFAPromptDismissed(id uint) error
-	// GetAdminDashboardPrefs / SetAdminDashboardPrefs persist the self-service
-	// system-health dashboard layout JSON for one account.
-	GetAdminDashboardPrefs(id uint) (string, error)
+	// SetAdminDashboardPrefs persists the self-service system-health dashboard
+	// layout JSON for one account (read back with the account row).
 	SetAdminDashboardPrefs(id uint, prefs string) error
 }
 
@@ -578,7 +556,6 @@ type TOTPStore interface {
 type PasskeyStore interface {
 	GetPasskeyByCredentialID(credentialID []byte) (*models.WebAuthnCredential, error)
 	ListPasskeys(adminID uint) ([]models.WebAuthnCredential, error)
-	CountPasskeys(adminID uint) (int64, error)
 	CreatePasskey(cred *models.WebAuthnCredential, sessionTokenVersion uint) error
 	RecordPasskeyUse(id, adminID uint, signCount uint32, backupState bool, usedAt time.Time) (bool, error)
 	RenamePasskey(id, adminID uint, name string) (bool, error)
@@ -596,15 +573,13 @@ type IncidentStore interface {
 	GetIncidentAlerts(incidentID uint) ([]models.Alert, error)
 }
 
-// TokenStore covers scoped API-token management (P0-2). Resolution for the
-// auth middleware is LookupAPIToken (plaintext in, row out — hashing stays in
-// the database package).
+// TokenStore covers scoped API-token management (P0-2). The auth middleware
+// resolves a token through its own interface (LookupAPIToken: plaintext in,
+// row out — hashing stays in the database package).
 type TokenStore interface {
-	LookupAPIToken(plaintext string) (*models.ApiToken, error)
 	CreateAPIToken(tok *models.ApiToken) error
 	ListAPITokens() ([]models.ApiToken, error)
 	RevokeAPIToken(id uint) error
-	TouchAPITokenLastUsed(id uint, t time.Time) error
 }
 
 // AuditStore covers the admin-action audit trail.
@@ -621,16 +596,11 @@ type SecretStore interface {
 	EncryptField(plaintext string) (string, error)
 	DecryptField(ciphertext string) string
 	EncryptIRCChannelSecrets(ch *models.IRCChannel) error
-	DecryptIRCChannelSecrets(ch *models.IRCChannel)
 	EncryptIRCServerSecrets(s *models.IRCServer) error
-	DecryptIRCServerSecrets(s *models.IRCServer)
 }
 
 // MaintenanceOpsStore covers the admin-triggered maintenance operations exposed
 // through the settings/health endpoints.
 type MaintenanceOpsStore interface {
-	CleanupConfigRevisions() error
-	CollapseLegacyConfigRevisionDuplicates() (int64, error)
-	EnsurePartitions() error
 	EncryptionVerified() (bool, string)
 }

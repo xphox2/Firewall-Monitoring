@@ -84,12 +84,6 @@ func Lookup(vendor string) Mapper {
 	return genericMapper{}
 }
 
-// Has reports whether vendor has its own (non-generic) mapper.
-func Has(vendor string) bool {
-	_, ok := registry[strings.ToLower(strings.TrimSpace(vendor))]
-	return ok
-}
-
 // Normalize maps msg under the device's vendor. The Event's Native tokens are
 // populated whenever a family recognised the line, even when the mapper
 // reports Unparsed, so a caller that only wants the vendor's own fields

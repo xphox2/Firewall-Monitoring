@@ -40,12 +40,6 @@ func AttributionFromConfig(vendor string, cur, prev []byte) (ChangeAttribution, 
 	return a.AttributionFromConfig(cur, prev)
 }
 
-// HasConfigAttribution reports whether the vendor records attribution in-config.
-func HasConfigAttribution(vendor string) bool {
-	_, ok := Lookup(vendor).(ConfigAttributor)
-	return ok
-}
-
 // SyslogAuditParser is the other optional attribution capability: the vendor
 // emits a config-change AUDIT event on syslog (who, from where, how) that the
 // server correlates with a detected change. Only a vendor that implements it

@@ -135,10 +135,6 @@ var timeIndexedCleanupTables = map[string]bool{
 	"net_event_rollups": true, // day
 }
 
-func (d *Database) batchedDeleteOlderThan(model interface{}, table string, cutoff time.Time) error {
-	return d.batchedDeleteOlderThanWhere(model, table, cutoff, "")
-}
-
 // batchedDeleteOlderThanWhere is batchedDeleteOlderThan with an extra predicate
 // ANDed onto the `timestamp < cutoff` selector. Used by the syslog cleanup,
 // whose dual critical/informational retention windows need a severity filter

@@ -147,16 +147,6 @@ func HasRichNormalizer(vendor string) bool {
 	return len(n.VolatilePatterns()) > 0
 }
 
-// RegisteredVendors returns the set of vendor keys for which a normalizer is
-// registered (rich or identity). Order is not stable.
-func RegisteredVendors() []string {
-	out := make([]string, 0, len(registry))
-	for k := range registry {
-		out = append(out, k)
-	}
-	return out
-}
-
 // identityNormalizer is the fallback for unknown/unsupported vendors. The
 // normalized form is byte-identical to the input — equivalent to the
 // pre-configdiff hashing behavior. No volatile patterns.

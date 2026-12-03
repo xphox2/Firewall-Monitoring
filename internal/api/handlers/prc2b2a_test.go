@@ -90,7 +90,7 @@ func TestDeploy_409_WhenDeployRecordExists(t *testing.T) {
 		t.Fatalf("first deploy = %d", code)
 	}
 	// Move to error but KEEP the deploy record (a partial-failure state).
-	_ = db.UpdateIPSecTunnelStatus(id, "error", "boom")
+	_ = setTunnelStatus(db, id, "error", "boom")
 	if _, code := deployReq(t, h, id); code != http.StatusConflict {
 		t.Fatalf("deploy while a deploy record exists = %d, want 409", code)
 	}
@@ -202,7 +202,7 @@ func TestForceReset_FromRecordBearingTerminalOnly(t *testing.T) {
 	for _, e := range st.Ends {
 		_, _, _ = db.CompleteProbeCommand(probe.ID, e.CommandID, "failed", "boom")
 	}
-	_ = db.UpdateIPSecTunnelStatus(id, "rollback_failed", "wedged")
+	_ = setTunnelStatus(db, id, "rollback_failed", "wedged")
 
 	reset := func() int {
 		c, rec := jsonReq(http.MethodPost, "/x", "")
@@ -219,7 +219,7 @@ func TestForceReset_FromRecordBearingTerminalOnly(t *testing.T) {
 	}
 
 	// A working (degraded) tunnel must refuse reset.
-	_ = db.MarkIPSecTunnelDeployed(id, "degraded", "")
+	_ = setTunnelStatus(db, id, "degraded", "")
 	c, rec := jsonReq(http.MethodPost, "/x", "")
 	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(id))}}
 	h.ForceResetIPSecDeploy(c)

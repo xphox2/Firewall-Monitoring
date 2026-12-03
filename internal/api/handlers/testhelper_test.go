@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"firewall-mon/internal/config"
@@ -16,6 +17,16 @@ import (
 
 func init() {
 	gin.SetMode(gin.TestMode)
+}
+
+// itoa formats an id for the query strings and route params the tests build.
+func itoa(n uint) string { return strconv.FormatUint(uint64(n), 10) }
+
+// size is the number of keys a recentKeys holds.
+func (r *recentKeys[K]) size() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.m)
 }
 
 func setupTestHandler(t *testing.T) (*Handler, *database.Database) {
@@ -94,4 +105,11 @@ func doTestRequest(t *testing.T, h func(*gin.Context), method, path string, prob
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	return w
+}
+
+// setTunnelStatus puts an IPSec tunnel straight into a status, the way a
+// deploy that already ran would have left it.
+func setTunnelStatus(db *database.Database, id uint, status, lastErr string) error {
+	return db.Gorm().Model(&models.IPSecTunnel{}).Where("id = ?", id).
+		Updates(map[string]interface{}{"status": status, "last_error": lastErr}).Error
 }

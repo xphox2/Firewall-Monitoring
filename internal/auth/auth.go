@@ -79,7 +79,6 @@ type AdminAuth struct {
 
 type Database interface {
 	GetAdminByUsername(username string) (*AdminAuth, error)
-	UpdateAdminPassword(id uint, password string) error
 	GetAdminTokenVersion(id uint) (uint, error)
 	IncrementAdminTokenVersion(id uint) error
 }
@@ -552,25 +551,4 @@ func (am *AuthManager) PruneExpiredAttempts() {
 			am.loginAttempts[username] = recent
 		}
 	}
-}
-
-func (am *AuthManager) UpdatePassword(username, newPassword string) error {
-	if am.db == nil {
-		return errors.New("database not configured")
-	}
-
-	admin, err := am.db.GetAdminByUsername(username)
-	if err != nil {
-		return err
-	}
-	if admin == nil {
-		return errors.New("admin not found")
-	}
-
-	hashedPassword, err := am.HashPassword(newPassword)
-	if err != nil {
-		return err
-	}
-
-	return am.db.UpdateAdminPassword(admin.ID, hashedPassword)
 }

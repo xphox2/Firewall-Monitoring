@@ -106,9 +106,6 @@ type Option func(*settings)
 // self-signed one) instead of the system roots.
 func WithRootCAs(pool *x509.CertPool) Option { return func(s *settings) { s.rootCAs = pool } }
 
-// WithPartSize sets the multipart part size (at least 5 MiB; default 16 MiB).
-func WithPartSize(n int64) Option { return func(s *settings) { s.partSize = n } }
-
 // WithMaxAttempts sets the SDK's attempts per request (0 = its default, 3).
 func WithMaxAttempts(n int) Option { return func(s *settings) { s.maxAttempts = n } }
 

@@ -73,8 +73,8 @@ func TestResetAuthCmd(t *testing.T) {
 	if !got.MustChangePassword || got.TOTPEnabled || got.TokenVersion != 1 {
 		t.Fatalf("account state after reset-auth: must=%v totp=%v tv=%d", got.MustChangePassword, got.TOTPEnabled, got.TokenVersion)
 	}
-	if n, _ := db.CountPasskeys(admin.ID); n != 0 {
-		t.Fatalf("%d passkeys left", n)
+	if creds, _ := db.ListPasskeys(admin.ID); len(creds) != 0 {
+		t.Fatalf("%d passkeys left", len(creds))
 	}
 	if !strings.Contains(out.String(), "restart the API container") {
 		t.Fatalf("no lockout reminder:\n%s", out.String())

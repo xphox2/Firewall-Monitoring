@@ -312,3 +312,9 @@ func TestEncryptField_BadKeyLengthIsError(t *testing.T) {
 		t.Fatalf("encrypt with a 3-byte key: got (%q, %v), want (\"\", error)", got, err)
 	}
 }
+
+// decryptField decrypts with a single key entry; production always uses
+// decryptFieldWithChain.
+func decryptField(ciphertext string, key fieldKey) string {
+	return decryptFieldWithChain(ciphertext, keyChain{current: key})
+}

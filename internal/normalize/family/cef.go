@@ -19,20 +19,16 @@ type CEF struct {
 }
 
 // cefPrefix is the record marker; a leading `TAG: ` or re-joined syslog
-// header in front of it is tolerated (see HasCEF).
+// header in front of it is tolerated (see cefStart).
 const cefPrefix = "CEF:"
-
-// HasCEF is the cheap gate: the record marker is at the start, or after a
-// space within the first cefSniffLen bytes with nothing but header-like
-// tokens before it (no '='). A key=value line whose quoted value mentions a
-// CEF record (`msg="saw CEF:0|…"`) is not a CEF record — the FortiGate order
-// tries CEF first, so this gate must not steal FortiOS lines.
-func HasCEF(s string) bool {
-	return cefStart(s) >= 0
-}
 
 const cefSniffLen = 160
 
+// cefStart is the offset of the record marker, or -1. The marker is at the
+// start, or after a space within the first cefSniffLen bytes with nothing but
+// header-like tokens before it (no '='). A key=value line whose quoted value
+// mentions a CEF record (`msg="saw CEF:0|…"`) is not a CEF record — the
+// FortiGate order tries CEF first, so this gate must not steal FortiOS lines.
 func cefStart(s string) int {
 	if strings.HasPrefix(s, cefPrefix) {
 		return 0

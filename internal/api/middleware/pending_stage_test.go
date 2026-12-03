@@ -15,7 +15,6 @@ import (
 type pendingFakeAuthDB struct{ version uint }
 
 func (f *pendingFakeAuthDB) GetAdminByUsername(string) (*auth.AdminAuth, error) { return nil, nil }
-func (f *pendingFakeAuthDB) UpdateAdminPassword(uint, string) error             { return nil }
 func (f *pendingFakeAuthDB) GetAdminTokenVersion(uint) (uint, error)            { return f.version, nil }
 func (f *pendingFakeAuthDB) IncrementAdminTokenVersion(uint) error              { return nil }
 

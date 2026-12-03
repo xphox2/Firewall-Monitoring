@@ -116,41 +116,6 @@ func TestDeviceUUID_UniqueIndex(t *testing.T) {
 	}
 }
 
-// TestDeviceUUID_UpdateDeviceKeepsStored: a Save through UpdateDevice never
-// blanks or replaces the stored UUID — neither from a struct built without
-// one (the load-then-save shape) nor from one carrying a different value.
-func TestDeviceUUID_UpdateDeviceKeepsStored(t *testing.T) {
-	d := NewDatabaseForTesting(t)
-	dev := &models.Device{Name: "fw", IPAddress: "10.0.0.1", Enabled: true}
-	if err := d.CreateDevice(dev); err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	stored := dev.UUID
-
-	blank := &models.Device{ID: dev.ID, Name: "fw", IPAddress: "10.0.0.9", Enabled: true}
-	if err := d.UpdateDevice(blank); err != nil {
-		t.Fatalf("UpdateDevice with a zero uuid: %v", err)
-	}
-	got, err := d.GetDevice(dev.ID)
-	if err != nil {
-		t.Fatalf("reload: %v", err)
-	}
-	if got.UUID != stored {
-		t.Errorf("uuid after zero-uuid Save = %q, want the stored %q", got.UUID, stored)
-	}
-	if got.IPAddress != "10.0.0.9" {
-		t.Errorf("Save did not apply the other columns: ip = %q", got.IPAddress)
-	}
-
-	changed := &models.Device{ID: dev.ID, Name: "fw", IPAddress: "10.0.0.9", Enabled: true, UUID: uuid.NewString()}
-	if err := d.UpdateDevice(changed); err != nil {
-		t.Fatalf("UpdateDevice with a different uuid: %v", err)
-	}
-	if got, _ := d.GetDevice(dev.ID); got.UUID != stored {
-		t.Errorf("uuid after a different-uuid Save = %q, want the stored %q", got.UUID, stored)
-	}
-}
-
 // TestMigrateDeviceUUID: the v64 body backfills a NULL row (raw INSERT that
 // does not name the column, as v61 does), an empty-string row and leaves a
 // hook-minted row alone; every value is distinct afterwards and a rerun

@@ -441,7 +441,7 @@ func TestFortiGate_CumulativeAcceptCountersAreNotStored(t *testing.T) {
 // generic one (CEF / filterlog / k=v), never nil.
 func TestNormalize_UnknownVendorIsGeneric(t *testing.T) {
 	t.Parallel()
-	if Lookup("nope").Vendor() != "generic" || Has("nope") || !Has("FortiGate") {
+	if Lookup("nope").Vendor() != "generic" || Lookup("FortiGate").Vendor() != "fortigate" {
 		t.Fatal("registry fallback / case folding broken")
 	}
 	ev, out := Normalize("sonicwall", &models.SyslogMessage{Message: `id=firewall sn=0000000000 time="2026-10-04 12:00:00" fw=203.0.113.1 pri=6 c=262144 m=98 msg="Connection Opened" n=1 src=192.0.2.10:51514:X0 dst=203.0.113.20:443:X1 proto=tcp/https`})

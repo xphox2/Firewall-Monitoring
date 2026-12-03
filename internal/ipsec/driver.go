@@ -2,7 +2,6 @@ package ipsec
 
 import (
 	"fmt"
-	"sort"
 	"sync"
 )
 
@@ -474,18 +473,6 @@ func Driver(vendor string) (VendorDriver, bool) {
 	defer registryMu.RUnlock()
 	d, ok := registry[vendor]
 	return d, ok
-}
-
-// Vendors returns the sorted list of vendors with a provisioning driver.
-func Vendors() []string {
-	registryMu.RLock()
-	defer registryMu.RUnlock()
-	out := make([]string, 0, len(registry))
-	for v := range registry {
-		out = append(out, v)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // Capabilities returns a vendor's descriptor, or an error if unregistered.

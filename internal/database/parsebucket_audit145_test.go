@@ -25,9 +25,9 @@ func TestParseBucketToMillis_AUDIT145(t *testing.T) {
 	// changes the sentinel value (e.g. to math.MinInt64) would
 	// fail the tests below on the "unparseable" cases anyway, so
 	// we don't pin the value here.
-	sentinel := BucketMillisUnparseableSentinel()
+	sentinel := bucketUnparseableMillis
 	if sentinel == 0 {
-		t.Fatal("BucketMillisUnparseableSentinel() returned 0; the sentinel must NOT be 0 because 0 is a real UnixMilli value (Jan 1 1970)")
+		t.Fatal("bucketUnparseableMillis returned 0; the sentinel must NOT be 0 because 0 is a real UnixMilli value (Jan 1 1970)")
 	}
 
 	tests := []struct {

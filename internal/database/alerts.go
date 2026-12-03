@@ -45,15 +45,6 @@ func (d *Database) GetAlertPolicy(id uint) (*models.AlertPolicy, error) {
 	return &policy, nil
 }
 
-func (d *Database) GetDefaultAlertPolicy() (*models.AlertPolicy, error) {
-	var policy models.AlertPolicy
-	err := d.db.Preload("Rules").Where("is_default = ?", true).First(&policy).Error
-	if err != nil {
-		return nil, err
-	}
-	return &policy, nil
-}
-
 // ErrNoDefaultAlertPolicy is returned when an update would leave the fleet
 // without a default notification profile.
 //

@@ -38,7 +38,7 @@ const (
 	FlowSummaryHealthKey = "flow_summary_health"
 )
 
-// Verdicts, in the order flowSummaryVerdict decides them.
+// Verdicts, in the order flowSummaryJudge decides them.
 const (
 	FlowSummaryUnknown    = "unknown"     // cannot be judged: neither alert nor all-clear
 	FlowSummaryStalled    = "stalled"     // failing for the threshold, or no cycle alive for it
@@ -309,18 +309,6 @@ func (d *Database) flowSummaryState(ctx context.Context) (st *FlowSummaryState, 
 	return st, true, nil
 }
 
-// flowSummaryVerdict judges one tier. It is an ORDERED decision: each rule
-// assumes the ones above it did not apply.
-//
-// st is nil when the record was never written. processStart is when the
-// evaluating poller started; `since` — what "how long without a success" is
-// measured from — is never earlier than that, so downtime or a restored backup
-// cannot page at boot for time the summariser was not running.
-func flowSummaryVerdict(st *FlowSummaryState, interval string, now time.Time, threshold time.Duration, processStart time.Time, rollupsExist bool) string {
-	verdict, _ := flowSummaryJudge(st, interval, now, threshold, processStart, rollupsExist)
-	return verdict
-}
-
 // Why a tier is stalled (FlowSummaryTierHealth.StallClass). The three causes
 // read differently to an operator and are handled differently by the poller.
 const (
@@ -329,7 +317,13 @@ const (
 	FlowSummaryStallNoProgress = "no_progress" // passes succeed; the rebuild does not move
 )
 
-// flowSummaryJudge is flowSummaryVerdict with the cause of a stall.
+// flowSummaryJudge judges one tier and, when it is stalled, names the cause.
+// It is an ORDERED decision: each rule assumes the ones above it did not apply.
+//
+// st is nil when the record was never written. processStart is when the
+// evaluating poller started; `since` — what "how long without a success" is
+// measured from — is never earlier than that, so downtime or a restored backup
+// cannot page at boot for time the summariser was not running.
 func flowSummaryJudge(st *FlowSummaryState, interval string, now time.Time, threshold time.Duration, processStart time.Time, rollupsExist bool) (verdict, stallClass string) {
 	var tier *FlowSummaryTierState
 	var cycleAt time.Time

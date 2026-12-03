@@ -36,8 +36,9 @@ func TestAdminMustChangePassword_Lifecycle(t *testing.T) {
 	}
 
 	// Clearing (what ChangePassword does) must stick.
-	if err := d.SetAdminMustChangePassword(admin.ID, false); err != nil {
-		t.Fatalf("SetAdminMustChangePassword: %v", err)
+	clear := false
+	if _, err := d.ResetAdminCredentials(admin.ID, AdminReset{PasswordHash: "hashed-rotated", MustChangePassword: &clear}); err != nil {
+		t.Fatalf("ResetAdminCredentials: %v", err)
 	}
 	must, err = d.GetAdminMustChangePassword(admin.ID)
 	if err != nil {

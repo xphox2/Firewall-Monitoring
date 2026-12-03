@@ -377,7 +377,7 @@ func TestIngest_OneParsePerMessage(t *testing.T) {
 	if err := db.CreateEventRule(&r); err != nil {
 		t.Fatal(err)
 	}
-	am.RefreshEventRules(db)
+	am.RefreshPolicyCache(db)
 
 	const n = 7
 	batch := make([]map[string]interface{}, 0, n)
