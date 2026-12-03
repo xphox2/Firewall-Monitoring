@@ -1,5 +1,42 @@
-import { describe, expect, it } from 'vitest';
-import { shouldOfferMfa } from './mfa-offer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  MFA_OFFERED_SESSION_KEY,
+  clearMfaOffered,
+  markMfaOffered,
+  mfaAlreadyOffered,
+  shouldOfferMfa,
+} from './mfa-offer';
+
+describe('clearMfaOffered', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function memoryStore() {
+    const data = new Map<string, string>();
+    return {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    };
+  }
+
+  it('makes the next sign-in offer 2FA again', () => {
+    vi.stubGlobal('sessionStorage', memoryStore());
+    markMfaOffered();
+    expect(mfaAlreadyOffered()).toBe(true);
+    clearMfaOffered();
+    expect(mfaAlreadyOffered()).toBe(false);
+    expect(sessionStorage.getItem(MFA_OFFERED_SESSION_KEY)).toBeNull();
+  });
+
+  it('does not throw when storage is blocked', () => {
+    vi.stubGlobal('sessionStorage', {
+      removeItem: () => {
+        throw new Error('blocked');
+      },
+    });
+    expect(() => clearMfaOffered()).not.toThrow();
+  });
+});
 
 const base = { totp_enabled: false, mfa_prompt_dismissed: false, must_change_password: false };
 

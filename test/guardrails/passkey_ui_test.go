@@ -37,33 +37,57 @@ func section(t *testing.T, name, body, from, to string) string {
 	return body[a : a+b]
 }
 
-// TestPasskeyLogin_ButtonGatedByServerConfig: the passkey section ships
-// hidden, and the ONLY code that reveals it runs after FwmonPasskey.usable()
-// accepted the config fetched from /api/auth/passkey/config.
+// The sign-in page is the V2 app's LoginApp (ui-v2/src/login); these files
+// carry the passkey sign-in the legacy admin-login.js used to.
+const (
+	loginAppTSX      = "ui-v2/src/login/LoginApp.tsx"
+	passkeyLoginTS   = "ui-v2/src/login/passkey-login.ts"
+	passkeyConfigTS  = "ui-v2/src/lib/passkey-config.ts"
+	webauthnTS       = "ui-v2/src/lib/webauthn.ts"
+	consoleShellHTML = "web/admin/admin-v2.html"
+)
+
+// TestPasskeyLogin_ButtonGatedByServerConfig: the passkey button renders
+// nothing until passkeyLoginUsable() accepted the config fetched from
+// /api/auth/passkey/config, and that gate keeps the legacy page's strict
+// rules (an empty origins list hides it; secure context and
+// credentials.get required).
 func TestPasskeyLogin_ButtonGatedByServerConfig(t *testing.T) {
-	html := readRepoFile(t, "web/admin/login.html")
-	if !regexp.MustCompile(`id="passkey-section"\s+class="hidden[ "]`).MatchString(html) {
-		t.Error(`login.html: #passkey-section must carry class "hidden" in the markup (shown only by admin-login.js after the config check)`)
+	app := readRepoFile(t, loginAppTSX)
+	pk := section(t, "LoginApp.tsx PasskeySignIn", app, "function PasskeySignIn(", "function PasskeyNotices(")
+	if n := strings.Count(pk, "setUsable(true)"); n != 1 {
+		t.Fatalf("LoginApp.tsx: expected exactly one reveal of the passkey button, found %d", n)
 	}
-	helper := strings.Index(html, `src="/static/js/fwmon-passkey.js"`)
-	login := strings.Index(html, `src="/static/js/admin-login.js"`)
-	if helper < 0 || login < 0 || helper > login {
-		t.Error("login.html must load fwmon-passkey.js before admin-login.js")
+	gate := section(t, "LoginApp.tsx PasskeySignIn", pk, "fetchPasskeyLoginConfig().then((config) => {", "setUsable(true)")
+	if !strings.Contains(gate, "if (!alive || !passkeyLoginUsable(config)) return;") {
+		t.Error("LoginApp.tsx: the passkey button must be revealed only after passkeyLoginUsable(config) accepted the fetched config")
+	}
+	// Nothing of the section renders before the gate.
+	section(t, "LoginApp.tsx PasskeySignIn", pk, "if (!usable) return null;", `id="passkey-section"`)
+
+	cfg := readRepoFile(t, passkeyConfigTS)
+	usable := section(t, "passkey-config.ts", cfg, "export function passkeyLoginUsable(", "\n}\n")
+	for _, sig := range []string{
+		"config.enabled !== true) return false;",
+		"config.origins.length === 0) return false;",
+		"!env.isSecureContext || !env.hasPublicKeyCredential || !env.hasCredentialsGet",
+		"return passkeyOriginAllowed(config, env.origin);",
+	} {
+		if !strings.Contains(usable, sig) {
+			t.Errorf("passkeyLoginUsable missing gate signal %q", sig)
+		}
+	}
+	for _, sig := range []string{
+		"window.isSecureContext === true",
+		"typeof window.PublicKeyCredential !== 'undefined'",
+		"typeof navigator.credentials?.get === 'function'",
+	} {
+		if !strings.Contains(cfg, sig) {
+			t.Errorf("passkey-config.ts browserPasskeyEnvironment missing %q", sig)
+		}
 	}
 
-	js := readRepoFile(t, "cmd/api/static/js/admin-login.js")
-	reveal := "section.classList.remove('hidden')"
-	if n := strings.Count(js, reveal); n != 1 {
-		t.Fatalf("admin-login.js: expected exactly one reveal of the passkey section, found %d", n)
-	}
-	gate := section(t, "admin-login.js", js, "PK.getConfig().then(function(cfg) {", reveal)
-	if !strings.Contains(gate, "if (!PK.usable(cfg)) { return; }") {
-		t.Error("admin-login.js: the passkey section must be revealed only after `if (!PK.usable(cfg)) { return; }` inside getConfig().then")
-	}
-	if strings.Contains(js, "passkey-section').classList.remove") {
-		t.Error("admin-login.js: the passkey section is revealed outside the config gate")
-	}
-
+	// The legacy helper stays for the legacy profile and users pages.
 	helperJS := readRepoFile(t, "cmd/api/static/js/fwmon-passkey.js")
 	for _, sig := range []string{
 		"var CONFIG_URL = '/api/auth/passkey/config';",
@@ -83,25 +107,36 @@ func TestPasskeyLogin_ButtonGatedByServerConfig(t *testing.T) {
 // TestPasskeyLogin_SilentCancelGenericError: one generic failure message, a
 // cancelled prompt stays silent, and success shares the password path.
 func TestPasskeyLogin_SilentCancelGenericError(t *testing.T) {
-	js := readRepoFile(t, "cmd/api/static/js/admin-login.js")
+	ts := readRepoFile(t, passkeyLoginTS)
 	for _, sig := range []string{
-		"if (PK.isCancel(err)) {",
-		"showError(PASSKEY_FAILED);",
-		"completeLogin(fin.data);",
-		"API_BASE + '/auth/passkey/login/begin'",
-		"API_BASE + '/auth/passkey/login/finish'",
+		"if (isCancel(err)) {",
+		"return viaGesture ? { kind: 'cancelled' } : { kind: 'failed', message: PASSKEY_BLOCKED };",
+		"return { kind: 'failed', message: PASSKEY_FAILED };",
+		"'/api/auth/passkey/login/begin'",
+		"'/api/auth/passkey/login/finish'",
 	} {
-		if !strings.Contains(js, sig) {
-			t.Errorf("admin-login.js missing %q", sig)
+		if !strings.Contains(ts, sig) {
+			t.Errorf("passkey-login.ts missing %q", sig)
 		}
 	}
-	// No server error text is surfaced for a passkey failure.
-	if strings.Contains(js, "fin.error") || strings.Contains(js, "begin.error") {
-		t.Error("admin-login.js must not surface server error text for passkey sign-in (one generic message)")
+	// No server error text is surfaced for a passkey failure: the only
+	// messages are the two constants.
+	if strings.Contains(ts, "err.message") || strings.Contains(ts, ".error") {
+		t.Error("passkey-login.ts must not surface server error text for passkey sign-in (one generic message)")
 	}
-	helperJS := readRepoFile(t, "cmd/api/static/js/fwmon-passkey.js")
-	if !strings.Contains(helperJS, "err.name === 'NotAllowedError' || err.name === 'AbortError'") {
-		t.Error("fwmon-passkey.js isCancel must treat NotAllowedError / AbortError as a user cancel")
+	app := readRepoFile(t, loginAppTSX)
+	pk := section(t, "LoginApp.tsx PasskeySignIn", app, "function PasskeySignIn(", "function PasskeyNotices(")
+	for _, sig := range []string{
+		"onSuccess(outcome.result);",
+		"if (outcome.kind === 'failed') setError(outcome.message);",
+	} {
+		if !strings.Contains(pk, sig) {
+			t.Errorf("LoginApp.tsx PasskeySignIn missing %q", sig)
+		}
+	}
+	webauthn := readRepoFile(t, webauthnTS)
+	if !strings.Contains(webauthn, "return name === 'NotAllowedError' || name === 'AbortError';") {
+		t.Error("webauthn.ts isCancel must treat NotAllowedError / AbortError as a user cancel")
 	}
 }
 
@@ -111,9 +146,9 @@ var inlineHandlerRe = regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*["']`)
 // unsafe-inline) — inline handlers would silently not run.
 func TestPasskeyUI_NoInlineHandlersOrScripts(t *testing.T) {
 	for _, f := range []string{
-		"web/admin/login.html",
+		consoleShellHTML,
+		loginAppTSX,
 		"cmd/api/static/js/fwmon-passkey.js",
-		"cmd/api/static/js/admin-login.js",
 		"cmd/api/static/js/admin-profile.js",
 		"cmd/api/static/js/admin-users.js",
 	} {
@@ -122,11 +157,18 @@ func TestPasskeyUI_NoInlineHandlersOrScripts(t *testing.T) {
 			t.Errorf("%s contains an inline event handler %q — use addEventListener / data-action", f, strings.TrimSpace(m))
 		}
 	}
-	html := readRepoFile(t, "web/admin/login.html")
+	// The sign-in page is the console shell: every inline <script> in it
+	// carries the per-request nonce.
+	html := readRepoFile(t, consoleShellHTML)
 	for _, tag := range regexp.MustCompile(`<script[^>]*>`).FindAllString(html, -1) {
 		if !strings.Contains(tag, " src=") && !strings.Contains(tag, "{{ .Nonce }}") {
-			t.Errorf("login.html has an inline <script> without the CSP nonce: %s", tag)
+			t.Errorf("admin-v2.html has an inline <script> without the CSP nonce: %s", tag)
 		}
+	}
+	main := readRepoFile(t, "cmd/api/main.go")
+	login := section(t, "main.go", main, `router.GET("/admin/login", func(c *gin.Context) {`, "\n\t})")
+	if !strings.Contains(login, `middleware.RenderHTML(c, http.StatusOK, "admin-v2.html", nil)`) {
+		t.Error("main.go: /admin/login must render the console shell through RenderHTML (the CSP nonce path)")
 	}
 	admin := readRepoFile(t, "web/admin/admin.html")
 	card := section(t, "admin.html", admin, `id="card-passkeys"`, "</div>\n        </div>")
@@ -148,12 +190,13 @@ func TestPasskeyUI_NamesNeverInnerHTML(t *testing.T) {
 	if !strings.Contains(pk, "n.textContent = text;") {
 		t.Error("admin-profile.js passkey section: the element helper must set textContent")
 	}
-	login := readRepoFile(t, "cmd/api/static/js/admin-login.js")
-	if strings.Contains(login, "innerHTML") {
-		t.Error("admin-login.js must not use innerHTML (passkey notice names are user-controlled)")
+	app := readRepoFile(t, loginAppTSX)
+	if strings.Contains(app, "dangerouslySetInnerHTML") || strings.Contains(app, "innerHTML") {
+		t.Error("LoginApp.tsx must not set HTML (passkey notice names are user-controlled)")
 	}
-	if !strings.Contains(login, "li.textContent =") {
-		t.Error("admin-login.js: passkey notice names must be written with textContent")
+	notices := section(t, "LoginApp.tsx PasskeyNotices", app, "function PasskeyNotices(", "Review passkeys")
+	if !strings.Contains(notices, "{String(n?.name || 'Passkey')}") {
+		t.Error("LoginApp.tsx: passkey notice names must be rendered as React text")
 	}
 	users := readRepoFile(t, "cmd/api/static/js/admin-users.js")
 	btn := section(t, "admin-users.js", users, "function passkeyButton(u) {", "\n        }\n")
@@ -255,12 +298,14 @@ func TestPasskeyUI_NoBrowserStorage(t *testing.T) {
 	helper := readRepoFile(t, "cmd/api/static/js/fwmon-passkey.js")
 	profile := readRepoFile(t, "cmd/api/static/js/admin-profile.js")
 	pk := section(t, "admin-profile.js", profile, "/* ---------------- Passkeys (WebAuthn)", "function saveProfile(")
-	login := readRepoFile(t, "cmd/api/static/js/admin-login.js")
-	pkLogin := section(t, "admin-login.js", login, "var PASSKEY_FAILED", "setupPasskeyLogin();")
+	app := readRepoFile(t, loginAppTSX)
+	pkSignIn := section(t, "LoginApp.tsx PasskeySignIn", app, "function PasskeySignIn(", "function PasskeyNotices(")
 	for name, body := range map[string]string{
-		"fwmon-passkey.js":             helper,
-		"admin-profile.js passkeys":    pk,
-		"admin-login.js passkey login": pkLogin,
+		"fwmon-passkey.js":           helper,
+		"admin-profile.js passkeys":  pk,
+		"passkey-login.ts":           readRepoFile(t, passkeyLoginTS),
+		"webauthn.ts":                readRepoFile(t, webauthnTS),
+		"LoginApp.tsx PasskeySignIn": pkSignIn,
 	} {
 		if strings.Contains(body, "localStorage") || strings.Contains(body, "sessionStorage") || strings.Contains(body, "document.cookie") {
 			t.Errorf("%s must not touch browser storage or cookies", name)
@@ -325,6 +370,24 @@ func TestPasskeyUI_ConfigFetchTimesOut(t *testing.T) {
 	if !regexp.MustCompile(`var CONFIG_TIMEOUT_MS = [1-9][0-9]{3};`).MatchString(js) {
 		t.Error("fwmon-passkey.js: CONFIG_TIMEOUT_MS must be a few seconds")
 	}
+
+	// The sign-in page's config fetch: a deadline, and every failure (the
+	// timeout included) is "disabled".
+	ts := readRepoFile(t, passkeyConfigTS)
+	fetchCfg := section(t, "passkey-config.ts", ts, "export async function fetchPasskeyLoginConfig()", "\n}\n")
+	for _, sig := range []string{
+		"apiFetchWithDeadline<PasskeyConfig>(",
+		"PASSKEY_CONFIG_TIMEOUT_MS,",
+		"skipAuthRedirect: true",
+		"} catch {\n    return { enabled: false, origins: [] };",
+	} {
+		if !strings.Contains(fetchCfg, sig) {
+			t.Errorf("fetchPasskeyLoginConfig missing timeout signal %q", sig)
+		}
+	}
+	if !regexp.MustCompile(`export const PASSKEY_CONFIG_TIMEOUT_MS = [1-9]_?[0-9]{3};`).MatchString(ts) {
+		t.Error("passkey-config.ts: PASSKEY_CONFIG_TIMEOUT_MS must be a few seconds")
+	}
 }
 
 // TestPasskeyUI_WebAuthnCalledInsideUserGesture: Safari/WebKit refuse
@@ -333,27 +396,38 @@ func TestPasskeyUI_ConfigFetchTimesOut(t *testing.T) {
 // a dialog button's synchronous run(); a refusal after a non-gesture fallback
 // is reported, not swallowed.
 func TestPasskeyUI_WebAuthnCalledInsideUserGesture(t *testing.T) {
-	login := readRepoFile(t, "cmd/api/static/js/admin-login.js")
-	click := section(t, "admin-login.js", login, "btn.addEventListener('click', function() {", "btn.disabled = true;")
-	for _, sig := range []string{
-		"var fresh = takeFresh();",
-		"attempt = finish(callGet(fresh.publicKey), true);",
-	} {
-		if !strings.Contains(click, sig) {
-			t.Errorf("admin-login.js click handler missing %q (get() must run inside the click)", sig)
-		}
+	app := readRepoFile(t, loginAppTSX)
+	click := section(t, "LoginApp.tsx", app, "const onClick = () => {", "setWaiting(true);")
+	if !strings.Contains(click, "const attempt = login.signIn();") {
+		t.Error("LoginApp.tsx passkey click handler must start the sign-in itself (get() must run inside the click)")
 	}
-	gesturePath := section(t, "admin-login.js gesture path", click, "if (fresh) {", "} else {")
-	if strings.Contains(gesturePath, ".then(") || strings.Contains(gesturePath, "fetch") {
-		t.Error("admin-login.js: nothing may be awaited before get() on the prefetched (gesture) path")
+	if strings.Contains(click, "await") || strings.Contains(click, ".then(") {
+		t.Error("LoginApp.tsx: nothing may be awaited in the click handler before signIn()")
+	}
+	// A mutation awaits before calling its function, losing the gesture.
+	if strings.Contains(app, "useMutation") {
+		t.Error("LoginApp.tsx must not run the passkey sign-in through useMutation")
+	}
+	if !strings.Contains(app, "void controller.current.prefetch();") {
+		t.Error("LoginApp.tsx must prefetch the options when the button appears")
+	}
+
+	ts := readRepoFile(t, passkeyLoginTS)
+	signIn := section(t, "passkey-login.ts", ts, "function signIn(): Promise<PasskeyOutcome> {", "\n  return { prefetch, signIn };")
+	gesturePath := section(t, "passkey-login.ts gesture path", signIn, "if (fresh) {", "return prefetch()")
+	if !strings.Contains(gesturePath, "return finish(callGet(fresh.publicKey), true);") {
+		t.Error("passkey-login.ts: the prefetched path must call get() directly")
+	}
+	if strings.Contains(gesturePath, ".then(") || strings.Contains(gesturePath, "await") {
+		t.Error("passkey-login.ts: nothing may be awaited before get() on the prefetched (gesture) path")
 	}
 	for _, sig := range []string{
-		"fetchOptions();\n            btn.addEventListener", // prefetch when the button appears
-		"if (!viaGesture) { showError(PASSKEY_BLOCKED); }",
-		"Date.now() - p.at < PREFETCH_MAX_AGE_MS",
+		"deps.now() - p.at < PREFETCH_MAX_AGE_MS",
+		"export const PREFETCH_MAX_AGE_MS = 4 * 60 * 1000;",
+		"if (inflight) return inflight;",
 	} {
-		if !strings.Contains(login, sig) {
-			t.Errorf("admin-login.js missing %q", sig)
+		if !strings.Contains(ts, sig) {
+			t.Errorf("passkey-login.ts missing %q", sig)
 		}
 	}
 

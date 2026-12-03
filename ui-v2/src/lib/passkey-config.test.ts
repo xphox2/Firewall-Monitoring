@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  fetchPasskeyLoginConfig,
   passkeyAvailability,
+  passkeyLoginUsable,
   passkeyCreateError,
   passkeyOriginAllowed,
   passkeySyncLabel,
@@ -57,5 +59,91 @@ describe('passkeySyncLabel', () => {
     expect(passkeySyncLabel({ backup_eligible: true, backup_state: true })).toBe('Synced');
     expect(passkeySyncLabel({ backup_eligible: true })).toBe('Can sync (not backed up yet)');
     expect(passkeySyncLabel({})).toBe('This device only');
+  });
+});
+
+describe('passkeyLoginUsable', () => {
+  const env = {
+    origin: 'https://fwmon.example.com',
+    isSecureContext: true,
+    hasPublicKeyCredential: true,
+    hasCredentialsGet: true,
+  };
+  const config = { enabled: true, origins: ['https://fwmon.example.com'] };
+
+  it('offers the button when every condition holds', () => {
+    expect(passkeyLoginUsable(config, env)).toBe(true);
+  });
+
+  it('hides it when the server names no origins (stricter than passkeyOriginAllowed)', () => {
+    expect(passkeyLoginUsable({ enabled: true, origins: [] }, env)).toBe(false);
+    expect(passkeyLoginUsable({ enabled: true, origins: null }, env)).toBe(false);
+    expect(passkeyLoginUsable({ enabled: true }, env)).toBe(false);
+  });
+
+  it('hides it when passkeys are off or the config is missing', () => {
+    expect(passkeyLoginUsable({ ...config, enabled: false }, env)).toBe(false);
+    expect(passkeyLoginUsable(undefined, env)).toBe(false);
+    expect(passkeyLoginUsable(null, env)).toBe(false);
+  });
+
+  it('hides it on another origin, an insecure page, or a browser without WebAuthn', () => {
+    expect(passkeyLoginUsable(config, { ...env, origin: 'https://198.51.100.7' })).toBe(false);
+    expect(passkeyLoginUsable(config, { ...env, isSecureContext: false })).toBe(false);
+    expect(passkeyLoginUsable(config, { ...env, hasPublicKeyCredential: false })).toBe(false);
+    expect(passkeyLoginUsable(config, { ...env, hasCredentialsGet: false })).toBe(false);
+  });
+});
+
+describe('fetchPasskeyLoginConfig', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  const answer = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const disabled = { enabled: false, origins: [] };
+
+  it('reads an enabled config', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        answer({ success: true, data: { enabled: true, rp_id: 'fwmon.example.com', origins: ['https://fwmon.example.com'] } }),
+      ),
+    );
+    await expect(fetchPasskeyLoginConfig()).resolves.toEqual({
+      enabled: true,
+      rp_id: 'fwmon.example.com',
+      origins: ['https://fwmon.example.com'],
+    });
+  });
+
+  it('treats an error answer, a network failure and an odd body as disabled', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => answer({ error: 'nope' }, 500)));
+    await expect(fetchPasskeyLoginConfig()).resolves.toEqual(disabled);
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('offline'))));
+    await expect(fetchPasskeyLoginConfig()).resolves.toEqual(disabled);
+    vi.stubGlobal('fetch', vi.fn(async () => answer({ success: true, data: { enabled: 'yes' } })));
+    await expect(fetchPasskeyLoginConfig()).resolves.toEqual(disabled);
+  });
+
+  it('gives up after five seconds instead of waiting on a hung request', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+          }),
+      ),
+    );
+    let settled: unknown = 'pending';
+    void fetchPasskeyLoginConfig().then((v) => (settled = v));
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(settled).toBe('pending');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(settled).toEqual(disabled);
   });
 });

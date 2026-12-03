@@ -11,7 +11,9 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -431,9 +433,39 @@ func handleAuthFailure(c *gin.Context) {
 	if strings.HasPrefix(c.Request.URL.Path, "/admin/api/") {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
 	} else {
-		c.Redirect(http.StatusFound, "/admin/login")
+		c.Redirect(http.StatusFound, loginRedirectTarget(c.Request))
 	}
 	c.Abort()
+}
+
+// loginRedirectTarget is where a signed-out page request is sent: the sign-in
+// page, carrying the page it asked for as `next` so the sign-in lands back
+// there instead of on the console's front page.
+//
+// Only a GET of a console page keeps it: replaying anything else
+// after sign-in is not what the operator asked for. And only a path under
+// /admin/v2 is kept, so this redirect can never point the sign-in page
+// anywhere else; the sign-in page re-checks the value (it can also be typed
+// into the address bar) before following it.
+//
+// The value is the request URI as sent, query included, and url.Values
+// encodes it, so `/admin/v2/x?a=1&b=2` arrives as ONE `next` parameter.
+func loginRedirectTarget(r *http.Request) string {
+	const login = "/admin/login"
+	if r.Method != http.MethodGet {
+		return login
+	}
+	// Both the path as sent and its cleaned form must be a console page: a
+	// `/admin/v2/../login` is sent with the console prefix but names a
+	// different page.
+	if !isConsolePath(r.URL.EscapedPath()) || !isConsolePath(path.Clean(r.URL.Path)) {
+		return login
+	}
+	return login + "?" + url.Values{"next": {r.URL.RequestURI()}}.Encode()
+}
+
+func isConsolePath(p string) bool {
+	return p == "/admin/v2" || strings.HasPrefix(p, "/admin/v2/")
 }
 
 // csrfNonceBytes is the size of the random part of a CSRF token.

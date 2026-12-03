@@ -1,10 +1,10 @@
 /* Passkey (WebAuthn) browser helpers — window.FwmonPasskey.
  *
- * Shared by the login page (admin-login.js, which does NOT load
- * admin-common.js) and the admin pages (profile passkey management, the
- * change-password forms). No DOM, no storage: only feature detection, the
- * server's public passkey config, and the base64url <-> ArrayBuffer
- * conversion the WebAuthn API needs.
+ * Used by the legacy admin pages (profile passkey management, the users
+ * table, the change-password forms); the sign-in page is the V2 app's
+ * LoginApp, with its own TS helpers. No DOM, no storage: only feature
+ * detection, the server's public passkey config, and the base64url <->
+ * ArrayBuffer conversion the WebAuthn API needs.
  *
  * Rules every caller relies on:
  *  - usable(cfg) is the ONE gate for showing passkey UI. It is true only when

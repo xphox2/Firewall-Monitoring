@@ -26,7 +26,6 @@ import (
 // Scope: web/**/*.html + cmd/api/static/js (hand-written admin JS). Exempt:
 //   - vendored bundles (chart.umd*, uplot*, cytoscape*) — third-party
 //   - public-dashboard.js + web/public — the public page is un-themed
-//   - login.html — intentionally outside the design system
 //   - CSS files — token definitions legitimately hold these hexes
 //     (admin-design-system.css) and admin-tw-bridge.css re-points them
 //
@@ -52,8 +51,7 @@ func TestNoThemeBlindInlineTextColor(t *testing.T) {
 		case strings.Contains(base, "chart.umd"),
 			strings.Contains(base, "uplot"),
 			strings.Contains(base, "cytoscape"),
-			base == "public-dashboard.js",
-			base == "login.html":
+			base == "public-dashboard.js":
 			return true
 		case strings.Contains(filepath.ToSlash(path), "/web/public/"):
 			return true
