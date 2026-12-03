@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -1526,6 +1525,9 @@ func (h *Handler) UpdateAlertNotes(c *gin.Context) {
 	c.JSON(http.StatusOK, response.Message("Alert notes updated"))
 }
 
+// uptimeHistoryLimit caps the snapshots GetUptime returns for charting.
+const uptimeHistoryLimit = 100
+
 // GetUptime returns read-time per-device availability (AUDIT-318). It takes a
 // device_id query param; without one, stats are the zero-value and history is
 // unscoped. Availability is computed from the device's persisted system_status
@@ -1544,19 +1546,33 @@ func (h *Handler) GetUptime(c *gin.Context) {
 	fiveNines := uptime.CalculateFiveNines(stats)
 
 	var records []models.UptimeRecord
+	// history is the newest uptimeHistoryLimit snapshots only; history_total is
+	// every stored snapshot (one per 15 min over the status retention window),
+	// which is what ResetUptime deletes, so the console can say so truthfully.
+	var historyTotal int64
 	if db != nil {
 		var err error
-		records, err = db.GetUptimeRecords(deviceID, 100)
+		// A failed read is an error, not an empty history: the console's reset
+		// dialog quotes history_total, and a guessed count would understate
+		// what the reset deletes.
+		records, err = db.GetUptimeRecords(deviceID, uptimeHistoryLimit)
 		if err != nil {
-			log.Printf("Failed to get uptime records: %v", err)
+			httputil.InternalError(c, "Failed to get uptime history", err)
+			return
+		}
+		historyTotal, err = db.CountUptimeRecords(deviceID)
+		if err != nil {
+			httputil.InternalError(c, "Failed to count uptime history", err)
+			return
 		}
 	}
 
 	c.JSON(http.StatusOK, response.Success(gin.H{
-		"device_id":  deviceID,
-		"stats":      stats,
-		"five_nines": fiveNines,
-		"history":    records,
+		"device_id":     deviceID,
+		"stats":         stats,
+		"five_nines":    fiveNines,
+		"history":       records,
+		"history_total": historyTotal,
 	}))
 }
 

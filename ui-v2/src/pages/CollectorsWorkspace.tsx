@@ -306,7 +306,13 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
   });
 
   const actionMutation = useMutation({
-    mutationFn: async ({ id, action }: { id: number; action: string }) =>
+    mutationFn: async ({
+      id,
+      action,
+    }: {
+      id: number;
+      action: 'approve' | 'decommission' | 'recommission';
+    }) =>
       apiFetch(`/admin/api/probes/${id}/${action}`, {
         method: 'POST',
       }),

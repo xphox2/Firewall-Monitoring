@@ -39,7 +39,7 @@ import (
 // on every page load — that lets operators instantly verify whether
 // their redeploy actually shipped (a browser refresh alone won't update
 // embedded JS/HTML, since they're compiled into this binary).
-const ServerVersion = "0.11.479"
+const ServerVersion = "0.11.480"
 
 // runMigrateCmd implements `fwmon-api migrate` (AUDIT-044): connect, apply any
 // pending migrations, print status, exit non-zero on failure.
@@ -925,6 +925,10 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 			"/admin/api/tokens":                    true,
 			"/admin/api/tokens/:id":                true,
 			"/admin/api/probes/:id/regenerate-key": true,
+			// Resetting a device's uptime history deletes its stored
+			// availability snapshots — admin-only, like the other deletes of
+			// history.
+			"/admin/api/uptime/reset": true,
 			// M-13: the standalone system-health page exposes DB internals —
 			// pool stats, database size, the on-disk data_directory — so it
 			// is admin-only. The shared dashboard composite serves the same

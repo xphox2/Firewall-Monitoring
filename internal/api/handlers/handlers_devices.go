@@ -1092,6 +1092,12 @@ func (h *Handler) GetDeviceStatusHistory(c *gin.Context) {
 	}))
 }
 
+// interfaceHistoryLimit caps the raw interface samples one request returns.
+const interfaceHistoryLimit = 500
+
+// GetInterfaceHistory returns the raw interface_stats rows of one interface
+// over the last `hours` (default 24): the per-sample counters, discards and
+// status that the bucketed /chart endpoint does not carry.
 func (h *Handler) GetInterfaceHistory(c *gin.Context) {
 	db := h.reqDB(c)
 	if !httputil.RequireDB(c, db) {
@@ -1117,12 +1123,22 @@ func (h *Handler) GetInterfaceHistory(c *gin.Context) {
 
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
 
+	// The newest interfaceHistoryLimit samples of the window, oldest first.
+	// Taking the first rows in ascending order returned the OLDEST samples
+	// instead: a 24-hour window of 60-second polls holds ~1,440 rows, so the
+	// answer stopped hours before now and the latest samples never showed.
 	var stats []models.InterfaceStats
 	err = db.Gorm().Where("device_id = ? AND \"index\" = ? AND timestamp > ?", deviceIDUint, ifIndexInt, since).
-		Order("timestamp ASC").Limit(500).Find(&stats).Error
+		Order("timestamp DESC").Limit(interfaceHistoryLimit).Find(&stats).Error
 	if err != nil {
 		httputil.InternalError(c, "Failed to get interface history", err)
 		return
+	}
+	for i, j := 0, len(stats)-1; i < j; i, j = i+1, j-1 {
+		stats[i], stats[j] = stats[j], stats[i]
+	}
+	if stats == nil {
+		stats = []models.InterfaceStats{}
 	}
 
 	c.JSON(http.StatusOK, response.Success(stats))
@@ -1344,9 +1360,13 @@ func (h *Handler) GetDeviceSecurityStats(c *gin.Context) {
 	if err != nil {
 		log.Printf("Device %d: failed to get latest security stats: %v", id, err)
 	}
+	// A failed history read must not answer 200 with history:null: the console
+	// renders that as "no security samples", a false statement about the
+	// device. (A missing latest row is the normal no-data case, hence only logged.)
 	history, err := db.GetSecurityStatsHistory(uint(id), hours)
 	if err != nil {
-		log.Printf("Device %d: failed to get security stats history: %v", id, err)
+		httputil.InternalError(c, "Failed to get security stats history", err)
+		return
 	}
 
 	c.JSON(http.StatusOK, response.Success(gin.H{

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 import type React from 'react';
-import { useParams, useNavigate, Link } from 'react-router';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router';
 import { keepPreviousData, useQuery, useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
 import {
   Server,
@@ -63,6 +63,15 @@ import {
   SdwanPanel,
   SecurityStatsPanel,
 } from '@/components/devices/device-ops-panels';
+import { DeviceDiagDrawer } from '@/components/devices/device-diag-drawer';
+import { FleetCapabilitiesView } from '@/components/devices/fleet-capabilities';
+import {
+  AvailabilityPanel,
+  InterfaceErrorsPanel,
+  InterfaceSamplesTable,
+  ProcessSnapshotsPanel,
+  SecurityHistoryPanel,
+} from '@/components/devices/device-history-panels';
 import {
   changedByCell,
   compareHint,
@@ -281,6 +290,21 @@ function DeviceInventoryView() {
 
   const [search, setSearch] = useState('');
   const [lifecycleFilter, setLifecycleFilter] = useState<'active' | 'retired' | 'all'>('active');
+  // Fleet list or capabilities, kept in the URL so the view can be linked.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const inventoryView = searchParams.get('view') === 'capabilities' ? 'capabilities' : 'fleet';
+  const setInventoryView = (view: 'fleet' | 'capabilities') =>
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (view === 'fleet') next.delete('view');
+        else next.set('view', view);
+        return next;
+      },
+      { replace: true },
+    );
+  // The device whose "No data" cell was opened.
+  const [diagDevice, setDiagDevice] = useState<{ id: number; name: string } | null>(null);
 
   // The list endpoint always returns EVERY device, retired ones included
   // (GetAllDevices is deliberately unscoped), so the lifecycle tabs filter
@@ -1046,6 +1070,7 @@ function DeviceInventoryView() {
             enrichment={enrichments[String(row.original.id)]}
             kind="cpu"
             state={row.original.retired_at ? 'retired' : liveState}
+            onDiag={() => setDiagDevice(row.original)}
           />
         ),
       },
@@ -1057,6 +1082,7 @@ function DeviceInventoryView() {
             enrichment={enrichments[String(row.original.id)]}
             kind="memory"
             state={row.original.retired_at ? 'retired' : liveState}
+            onDiag={() => setDiagDevice(row.original)}
           />
         ),
       },
@@ -1067,6 +1093,7 @@ function DeviceInventoryView() {
           <SessionCell
             enrichment={enrichments[String(row.original.id)]}
             state={row.original.retired_at ? 'retired' : liveState}
+            onDiag={() => setDiagDevice(row.original)}
           />
         ),
       },
@@ -1226,140 +1253,195 @@ function DeviceInventoryView() {
         </button>
       </div>
 
-      {/* Filter & Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="h-3.5 w-3.5 text-text-faint absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by hostname, IP, vendor, or model..."
-            className="w-full rounded-md border border-border bg-bg-card pl-8 pr-3 py-1.5 text-xs text-text focus:border-accent focus:outline-hidden"
-          />
-        </div>
-
-        <div className="flex items-center gap-1 rounded-lg bg-bg-panel p-1 border border-border self-start">
-          {(['active', 'retired', 'all'] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => setLifecycleFilter(mode)}
-              className={cn(
-                'rounded-md px-3 py-1 text-xs font-medium capitalize transition-colors',
-                lifecycleFilter === mode
-                  ? 'bg-bg-card text-text shadow-xs border border-border'
-                  : 'text-text-dim hover:text-text'
-              )}
-            >
-              {mode}
-            </button>
-          ))}
-        </div>
+      {/*
+        The fleet list, or which devices can report each log-derived feature.
+        The capability endpoints are admin-only on the server.
+      */}
+      <div
+        role="tablist"
+        aria-label="Device views"
+        className="flex items-center gap-1 self-start rounded-lg border border-border bg-bg-panel p-1"
+      >
+        {(
+          [
+            ['fleet', 'Fleet'],
+            ['capabilities', 'Capabilities'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={inventoryView === id}
+            onClick={() => setInventoryView(id)}
+            className={cn(
+              'rounded-md px-3 py-1 text-xs font-medium transition-colors',
+              inventoryView === id
+                ? 'border border-border bg-bg-card text-text shadow-xs'
+                : 'text-text-dim hover:text-text',
+            )}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      <PurgeJobsPanel isAdmin={isAdmin} />
+      {inventoryView === 'capabilities' ? (
+        <FleetCapabilitiesView isAdmin={isAdmin} sessionKnown={me !== undefined} />
+      ) : (
+        <>
+        {/* Filter & Search Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="h-3.5 w-3.5 text-text-faint absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter by hostname, IP, vendor, or model..."
+              className="w-full rounded-md border border-border bg-bg-card pl-8 pr-3 py-1.5 text-xs text-text focus:border-accent focus:outline-hidden"
+            />
+          </div>
 
-      <ResponsiveDataView
-        data={filteredDevices}
-        columns={columns}
-        isLoading={isLoading}
-        // A failed load is an error with a Retry, not an empty fleet. Only a
-        // load with nothing to show: the list refreshes every 15 s, and one
-        // failed refresh must not replace the list the operator is reading.
-        isError={Boolean(devicesError) && !devicesList}
-        error={devicesError}
-        onRetry={() => void refetchDevices()}
-        onRowClick={(dev) => navigate(`/devices/${dev.id}`)}
-        emptyTitle={
-          search.trim()
-            ? 'No matching firewall devices.'
-            : lifecycleFilter === 'retired'
-              ? 'No retired devices.'
-              : lifecycleFilter === 'active' && (devicesList ?? []).some((d) => d.retired_at)
-                ? 'No active devices — see the Retired tab.'
-                : 'No firewall devices yet.'
-        }
-        renderMobileCard={(dev) => {
-          const enrichment = enrichments[String(dev.id)];
-          const state: LiveColumnState = dev.retired_at ? 'retired' : liveState;
-          const indicator = alertIndicators.get(dev.id);
-          const probe = probeName(dev);
-          const site = siteName(dev);
-          return (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <StatusDot
-                    state={dev.retired_at ? 'muted' : dev.status === 'online' ? 'online' : 'offline'}
-                    label={dev.retired_at ? 'retired' : dev.status || 'unknown'}
-                  />
-                  <span className="truncate font-semibold text-sm text-text">{dev.name}</span>
-                  {indicator ? (
-                    <span className="shrink-0 rounded bg-bg-panel px-1.5 py-0.5 text-[10px] uppercase text-text-faint">
-                      {indicator === 'muted' ? 'Alerts off' : 'Custom alerts'}
-                    </span>
-                  ) : null}
-                  {/* The purge state the table row shows beside the name. */}
-                  {dev.retired_at ? <PurgeRowBadge job={purgeJobs.get(dev.id)} /> : null}
+          <div className="flex items-center gap-1 rounded-lg bg-bg-panel p-1 border border-border self-start">
+            {(['active', 'retired', 'all'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setLifecycleFilter(mode)}
+                className={cn(
+                  'rounded-md px-3 py-1 text-xs font-medium capitalize transition-colors',
+                  lifecycleFilter === mode
+                    ? 'bg-bg-card text-text shadow-xs border border-border'
+                    : 'text-text-dim hover:text-text'
+                )}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <PurgeJobsPanel isAdmin={isAdmin} />
+
+        <ResponsiveDataView
+          data={filteredDevices}
+          columns={columns}
+          isLoading={isLoading}
+          // A failed load is an error with a Retry, not an empty fleet. Only a
+          // load with nothing to show: the list refreshes every 15 s, and one
+          // failed refresh must not replace the list the operator is reading.
+          isError={Boolean(devicesError) && !devicesList}
+          error={devicesError}
+          onRetry={() => void refetchDevices()}
+          onRowClick={(dev) => navigate(`/devices/${dev.id}`)}
+          emptyTitle={
+            search.trim()
+              ? 'No matching firewall devices.'
+              : lifecycleFilter === 'retired'
+                ? 'No retired devices.'
+                : lifecycleFilter === 'active' && (devicesList ?? []).some((d) => d.retired_at)
+                  ? 'No active devices — see the Retired tab.'
+                  : 'No firewall devices yet.'
+          }
+          renderMobileCard={(dev) => {
+            const enrichment = enrichments[String(dev.id)];
+            const state: LiveColumnState = dev.retired_at ? 'retired' : liveState;
+            const indicator = alertIndicators.get(dev.id);
+            const probe = probeName(dev);
+            const site = siteName(dev);
+            return (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <StatusDot
+                      state={dev.retired_at ? 'muted' : dev.status === 'online' ? 'online' : 'offline'}
+                      label={dev.retired_at ? 'retired' : dev.status || 'unknown'}
+                    />
+                    <span className="truncate font-semibold text-sm text-text">{dev.name}</span>
+                    {indicator ? (
+                      <span className="shrink-0 rounded bg-bg-panel px-1.5 py-0.5 text-[10px] uppercase text-text-faint">
+                        {indicator === 'muted' ? 'Alerts off' : 'Custom alerts'}
+                      </span>
+                    ) : null}
+                    {/* The purge state the table row shows beside the name. */}
+                    {dev.retired_at ? <PurgeRowBadge job={purgeJobs.get(dev.id)} /> : null}
+                  </div>
+                  <span className="shrink-0 font-mono text-xs text-text-dim">{dev.ip_address}</span>
                 </div>
-                <span className="shrink-0 font-mono text-xs text-text-dim">{dev.ip_address}</span>
-              </div>
-              <div className="text-xs text-text-dim">
+                <div className="text-xs text-text-dim">
+                  {/*
+                    No Edit button here: the card already carries the row's
+                    actions column (Inspect, Edit device), so a second Edit made
+                    two controls for one action on every phone-width card.
+                  */}
+                  <span>
+                    {dev.vendor || 'generic'}
+                    {dev.retired_at
+                      ? ` • retired ${formatDateTime(dev.retired_at)}`
+                      : dev.status
+                        ? ` • ${dev.status}`
+                        : ''}
+                  </span>
+                </div>
+                {dev.description ? (
+                  <div className="text-[11px] text-text-faint">{dev.description}</div>
+                ) : null}
                 {/*
-                  No Edit button here: the card already carries the row's
-                  actions column (Inspect, Edit device), so a second Edit made
-                  two controls for one action on every phone-width card.
+                  The columns the table has and the card did not: which probe
+                  and site the device belongs to, its live CPU / memory /
+                  sessions, when it was last polled and whether it is published.
                 */}
-                <span>
-                  {dev.vendor || 'generic'}
-                  {dev.retired_at
-                    ? ` • retired ${formatDateTime(dev.retired_at)}`
-                    : dev.status
-                      ? ` • ${dev.status}`
-                      : ''}
-                </span>
-              </div>
-              {dev.description ? (
-                <div className="text-[11px] text-text-faint">{dev.description}</div>
-              ) : null}
-              {/*
-                The columns the table has and the card did not: which probe
-                and site the device belongs to, its live CPU / memory /
-                sessions, when it was last polled and whether it is published.
-              */}
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
-                <MobileFact label="Probe">{probe ?? '—'}</MobileFact>
-                <MobileFact label="Site">{site ?? '—'}</MobileFact>
-                <MobileFact label="CPU">
-                  <UsageCell enrichment={enrichment} kind="cpu" state={state} />
-                </MobileFact>
-                <MobileFact label="Memory">
-                  <UsageCell enrichment={enrichment} kind="memory" state={state} />
-                </MobileFact>
-                <MobileFact label="Sessions">
-                  <SessionCell enrichment={enrichment} state={state} />
-                </MobileFact>
-                <MobileFact label="Last polled">{formatRelativeTime(dev.last_polled)}</MobileFact>
-                {!dev.retired_at ? (
-                  // The same one-click switch as the table's Public column,
-                  // not a read-only label: a phone operator can change it too.
-                  <MobileFact label="Public dashboard">
-                    <PublicToggle
-                      name={dev.name}
-                      published={publicPending[dev.id] ?? dev.public_visible !== false}
-                      busy={publicPending[dev.id] !== undefined}
-                      allowed={publicGate.allowed}
-                      reason={publicGate.reason}
-                      onToggle={(publish) => publicMutation.mutate({ device: dev, publish })}
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                  <MobileFact label="Probe">{probe ?? '—'}</MobileFact>
+                  <MobileFact label="Site">{site ?? '—'}</MobileFact>
+                  <MobileFact label="CPU">
+                    <UsageCell
+                      enrichment={enrichment}
+                      kind="cpu"
+                      state={state}
+                      onDiag={() => setDiagDevice(dev)}
                     />
                   </MobileFact>
-                ) : null}
-              </dl>
-            </div>
-          );
-        }}
-      />
+                  <MobileFact label="Memory">
+                    <UsageCell
+                      enrichment={enrichment}
+                      kind="memory"
+                      state={state}
+                      onDiag={() => setDiagDevice(dev)}
+                    />
+                  </MobileFact>
+                  <MobileFact label="Sessions">
+                    <SessionCell
+                      enrichment={enrichment}
+                      state={state}
+                      onDiag={() => setDiagDevice(dev)}
+                    />
+                  </MobileFact>
+                  <MobileFact label="Last polled">{formatRelativeTime(dev.last_polled)}</MobileFact>
+                  {!dev.retired_at ? (
+                    // The same one-click switch as the table's Public column,
+                    // not a read-only label: a phone operator can change it too.
+                    <MobileFact label="Public dashboard">
+                      <PublicToggle
+                        name={dev.name}
+                        published={publicPending[dev.id] ?? dev.public_visible !== false}
+                        busy={publicPending[dev.id] !== undefined}
+                        allowed={publicGate.allowed}
+                        reason={publicGate.reason}
+                        onToggle={(publish) => publicMutation.mutate({ device: dev, publish })}
+                      />
+                    </MobileFact>
+                  ) : null}
+                </dl>
+              </div>
+            );
+          }}
+        />
+        </>
+      )}
+
+      <DeviceDiagDrawer device={diagDevice} onClose={() => setDiagDevice(null)} />
 
       {/* Tabbed Slide-Over Drawer (replaces the 1,599px #device-modal) */}
       <SlideOverDrawer
@@ -2669,22 +2751,54 @@ function LiveColumnPlaceholder({ state }: { state: LiveColumnState }) {
   );
 }
 
-function UsageCell({
+/**
+ * "No data", as a button that opens the device's record counts: the cell
+ * alone cannot say whether the collector never reported or stopped.
+ */
+function NoDataButton({
   enrichment,
-  kind,
-  state,
+  onDiag,
 }: {
   enrichment: DeviceEnrichment | undefined;
-  kind: 'cpu' | 'memory';
-  state: LiveColumnState;
+  onDiag?: () => void;
 }) {
-  if (state !== 'ready') return <LiveColumnPlaceholder state={state} />;
-  if (!enrichment?.has_status) {
+  if (!onDiag) {
     return (
       <span className="text-xs text-text-faint" title={enrichmentTooltip(enrichment)}>
         No data
       </span>
     );
+  }
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        // The row itself opens the device page.
+        e.stopPropagation();
+        onDiag();
+      }}
+      title={`${enrichmentTooltip(enrichment)} Click for the record counts.`}
+      className="text-xs text-text-faint underline decoration-dotted underline-offset-2 hover:text-text"
+    >
+      No data
+    </button>
+  );
+}
+
+function UsageCell({
+  enrichment,
+  kind,
+  state,
+  onDiag,
+}: {
+  enrichment: DeviceEnrichment | undefined;
+  kind: 'cpu' | 'memory';
+  state: LiveColumnState;
+  onDiag?: () => void;
+}) {
+  if (state !== 'ready') return <LiveColumnPlaceholder state={state} />;
+  if (!enrichment?.has_status) {
+    return <NoDataButton enrichment={enrichment} onDiag={onDiag} />;
   }
   const pct = Number(kind === 'cpu' ? enrichment.cpu_usage : enrichment.memory_usage) || 0;
   const tone = usageTone(pct);
@@ -2707,17 +2821,15 @@ function UsageCell({
 function SessionCell({
   enrichment,
   state,
+  onDiag,
 }: {
   enrichment: DeviceEnrichment | undefined;
   state: LiveColumnState;
+  onDiag?: () => void;
 }) {
   if (state !== 'ready') return <LiveColumnPlaceholder state={state} />;
   if (!enrichment?.has_status) {
-    return (
-      <span className="text-xs text-text-faint" title={enrichmentTooltip(enrichment)}>
-        No data
-      </span>
-    );
+    return <NoDataButton enrichment={enrichment} onDiag={onDiag} />;
   }
   return (
     <span className="font-mono text-xs text-text" title={enrichmentTooltip(enrichment)}>
@@ -3455,6 +3567,14 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
   const sdwanHealth: any[] = detail?.sdwan_health ?? [];
   const licenceInfo: any[] = detail?.license_info ?? [];
   const interfaces: DeviceInterface[] = detail?.interfaces ?? [];
+  const detailInterfaces: DeviceInterface[] | undefined = detail?.interfaces;
+  const interfaceNames = useMemo(
+    () =>
+      (detailInterfaces ?? [])
+        .map((i) => i.name)
+        .filter((name): name is string => Boolean(name)),
+    [detailInterfaces],
+  );
 
   const [chartRange, setChartRangeState] = useState<string>('24h');
   const [expandedIface, setExpandedIfaceState] = useState<number | null>(null);
@@ -4037,6 +4157,16 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                     notice={ifaceLoad.chartProps.notice}
                     emptyMessage="Not enough history for this interface in this range."
                   />
+                  <div className="mt-4">
+                    <InterfaceSamplesTable
+                      deviceId={deviceId}
+                      ifIndex={expandedIface}
+                      name={
+                        interfaces.find((i) => i.index === expandedIface)?.name ||
+                        `Interface ${expandedIface}`
+                      }
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -4111,12 +4241,16 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                   </div>
                 )}
               </div>
+              <ProcessSnapshotsPanel deviceId={deviceId} />
             </div>
           )}
 
           {activeTab === 'security' && (
             <div className="space-y-4">
-              <SecurityStatsPanel stats={securityStats} />
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                <SecurityStatsPanel stats={securityStats} />
+                <SecurityHistoryPanel deviceId={deviceId} />
+              </div>
               <LicencePanel licences={licenceInfo} />
 
               {/*
@@ -4177,6 +4311,11 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                   Last polled: {formatRelativeTime(device?.last_polled)}
                 </p>
               </div>
+              <AvailabilityPanel
+                deviceId={deviceId}
+                deviceName={device?.name ?? `device ${deviceId}`}
+              />
+              <InterfaceErrorsPanel deviceId={deviceId} interfaceNames={interfaceNames} />
               <HAPanel rows={haStatus} />
               <SdwanPanel rows={sdwanHealth} />
               <PingSlaPanel rows={pingStats} />

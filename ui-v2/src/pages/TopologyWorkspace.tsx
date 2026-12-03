@@ -63,6 +63,8 @@ import {
 import { MapVpnPanel, type MapPanelMode } from '@/components/topology/map-vpn-panel';
 import { IpsecWizard, type WizardDevice } from '@/components/topology/ipsec-wizard';
 import { IpsecOperationPanel } from '@/components/topology/ipsec-operation-panel';
+import { OrphanList, OrphanReportPanel } from '@/components/topology/ipsec-orphan-cleanup';
+import { normaliseOrphanReport, orphanedTunnels, type OrphanReport } from '@/lib/ipsec-orphans';
 import {
   canDeploy,
   canRecheck,
@@ -1653,6 +1655,31 @@ function IpsecTunnelsSubTab() {
     [wizardDevices],
   );
 
+  // The bulk clean-up of tunnels whose far end is retired or deleted. The
+  // confirmation lists them from the same rule the server applies, so it
+  // needs the unscoped device list: until that loads, a device missing from
+  // it cannot be told from a purged one.
+  const orphans = useMemo(
+    () => (wizardDevices ? orphanedTunnels(tunnels, wizardDevices) : []),
+    [tunnels, wizardDevices],
+  );
+  const pendingOrphans = orphans.filter((o) => !o.alreadyClean).length;
+  const [orphanConfirmOpen, setOrphanConfirmOpen] = useState(false);
+  const [orphanReport, setOrphanReport] = useState<OrphanReport | null>(null);
+  const orphanMutation = useMutation({
+    mutationFn: async () => apiFetch<unknown>('/admin/api/ipsec/rollback-orphaned', { method: 'POST' }),
+    onSuccess: (res) => {
+      setOrphanReport(normaliseOrphanReport(res));
+      setOrphanConfirmOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['ipsec-tunnels'] });
+      queryClient.invalidateQueries({ queryKey: ['vpn-map-data'] });
+    },
+    onError: (err: Error) => {
+      setOrphanConfirmOpen(false);
+      toast({ title: 'The orphaned-tunnel clean-up failed', description: err.message, variant: 'error' });
+    },
+  });
+
   const columns = useMemo<ColumnDef<IPSecTunnelIntent, unknown>[]>(
     () => [
       {
@@ -1921,6 +1948,44 @@ function IpsecTunnelsSubTab() {
         </button>
       </div>
 
+      {isAdmin && (pendingOrphans > 0 || orphanReport) ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-xs text-sig-warn-text"
+          data-testid="orphan-banner"
+        >
+          <span>
+            {pendingOrphans > 0
+              ? `${pendingOrphans} tunnel${pendingOrphans === 1 ? ' has' : 's have'} an end on a retired or deleted device and can never come up.`
+              : 'No orphaned tunnel is left to roll back.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setOrphanConfirmOpen(true)}
+            disabled={!isAdmin || pendingOrphans === 0 || orphanMutation.isPending}
+            title={
+              isAdmin
+                ? 'Roll back the live end of every tunnel whose peer is retired or deleted'
+                : roleRequirement('admin')
+            }
+            className="flex items-center gap-1 rounded border border-sig-warn/40 bg-bg-panel px-2 py-1 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Undo2 className="h-3 w-3" /> Roll back orphaned tunnels
+          </button>
+        </div>
+      ) : null}
+
+      {orphanReport ? (
+        <OrphanReportPanel
+          report={orphanReport}
+          onViewProgress={(tunnel) => openRun(tunnel, 'rollback', false)}
+          // Run again re-sends the same bulk rollback, so it goes through the
+          // same confirmation (with the current list) as the first run.
+          onRunAgain={() => setOrphanConfirmOpen(true)}
+          runAgainDisabled={!isAdmin || orphanMutation.isPending}
+          onDismiss={() => setOrphanReport(null)}
+        />
+      ) : null}
+
       <IpsecWizard
         open={wizardOpen}
         onOpenChange={setWizardOpen}
@@ -2168,6 +2233,23 @@ function IpsecTunnelsSubTab() {
           deviceName={deviceName}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={orphanConfirmOpen}
+        onOpenChange={setOrphanConfirmOpen}
+        title={`Roll back ${pendingOrphans} orphaned tunnel${pendingOrphans === 1 ? '' : 's'}?`}
+        description="Each tunnel below has an end on a retired or deleted device. Its live end's Phase 1/Phase 2 configuration is removed; the dead end is skipped and its objects, if any, stay. A tunnel whose objects cannot be located is first looked up on the device (read-only) — run the clean-up again once it has answered. A tunnel with no deploy record is reported for cleaning by hand."
+        confirmLabel="Roll back orphaned tunnels"
+        destructive
+        pending={orphanMutation.isPending}
+        // Run again opens this dialog too; with nothing left to clean (or the
+        // device list not loaded yet) there is nothing to confirm.
+        confirmDisabled={pendingOrphans === 0}
+        confirmDisabledReason="No orphaned tunnels are left to roll back."
+        onConfirm={() => orphanMutation.mutate()}
+      >
+        <OrphanList orphans={orphans} />
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={!!tunnelToReset}

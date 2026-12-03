@@ -15,6 +15,7 @@ import {
   type ProbeDraft,
   type ProbeRecord,
 } from '@/lib/probe-list';
+import { ProbeConnectionTest } from './probe-connection-test';
 
 interface SiteOption {
   id: number;
@@ -152,6 +153,8 @@ export function ProbeEditDrawer({ open, onOpenChange, probe }: ProbeEditDrawerPr
             placeholder="192.0.2.10"
           />
         </Field>
+
+        <ProbeConnectionTest probe={probe} />
       </div>
     </SlideOverDrawer>
   );

@@ -60,6 +60,20 @@ func (d *Database) GetUptimeRecords(deviceID uint, limit int) ([]models.UptimeRe
 	return records, err
 }
 
+// CountUptimeRecords counts the persisted uptime snapshots of one device
+// (deviceID==0 counts every device). GetUptimeRecords reads only a capped page,
+// but the reset deletes every row of the device, so the reset confirmation needs
+// the true total to say what it removes.
+func (d *Database) CountUptimeRecords(deviceID uint) (int64, error) {
+	var n int64
+	q := d.db.Model(&models.UptimeRecord{})
+	if deviceID != 0 {
+		q = q.Where("device_id = ?", deviceID)
+	}
+	err := q.Count(&n).Error
+	return n, err
+}
+
 func (d *Database) SaveLoginAttempt(attempt *models.LoginAttempt) error {
 	return d.db.Create(attempt).Error
 }
