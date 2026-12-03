@@ -142,8 +142,11 @@ test.describe('sign-in page', () => {
     await expect(page.locator('#passkey-btn')).toHaveCount(0);
     await expect(page.getByRole('link', { name: /Back to Dashboard/ })).toHaveAttribute('href', '/');
 
-    // The sign-in page fetched none of the console's code or data.
-    expect(scripts.filter((s) => /\/chunks\/(App|topology-map)\./.test(s))).toEqual([]);
+    // The sign-in page fetched none of the console's code or data: exactly
+    // the entry, React, its own chunk and the chunk it shares with the
+    // console. No icons, no query library, no App or topology chunk.
+    const chunks = [...new Set(scripts.map((s) => /\/static\/v2\/(?:chunks\/)?([^./]+)\./.exec(s)?.[1] ?? s))].sort();
+    expect(chunks).toEqual(['LoginApp', 'v2', 'vendor', 'webauthn']);
     expect(apiCalls).toEqual([]);
 
     const cookie = await preauthCookie(page);
@@ -191,6 +194,37 @@ test.describe('sign-in page', () => {
     await page.goto('/admin/login');
     await signIn(page);
     await expect(page.locator('#error')).toHaveText('Connection error. Please try again.');
+  });
+
+  test("a 200 that is not the server's JSON (a proxy page) is a connection error, not a sign-in", async ({
+    page,
+  }) => {
+    await page.route('**/api/auth/**', (route) =>
+      new URL(route.request().url()).pathname === '/api/auth/login'
+        ? route.fulfill({ status: 200, contentType: 'text/html', body: '<html>Captive portal</html>' })
+        : json(route, 200, ok({ enabled: false })),
+    );
+    await page.goto('/admin/login?next=%2Fadmin%2Fv2%2Fdevices');
+    await signIn(page);
+    await expect(page.locator('#error')).toHaveText('Connection error. Please try again.');
+    await expect(page).toHaveURL(/\/admin\/login\?next=%2Fadmin%2Fv2%2Fdevices$/);
+    await expect(page.locator('#login-btn')).toBeEnabled();
+  });
+
+  test("passkey: a 200 finish that is not the server's JSON fails and stays on the page", async ({ page }) => {
+    await fakeWebAuthn(page, 'assert');
+    const calls = await mockAuth(page, { passkeyConfig: PASSKEYS_ON });
+    // Registered after mockAuth, so it answers the finish first.
+    await page.route('**/api/auth/passkey/login/finish', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<html>Captive portal</html>' }),
+    );
+    await page.goto('/admin/login?next=%2Fadmin%2Fv2%2Ftopology');
+    await expect.poll(() => calls.filter((c) => c.path === '/api/auth/passkey/login/begin').length).toBe(1);
+    await page.locator('#passkey-btn').click();
+    await expect(page.locator('#error')).toHaveText(
+      'Passkey sign-in failed. Try again, or sign in with your password.',
+    );
+    await expect(page).toHaveURL(/\/admin\/login\?next=%2Fadmin%2Fv2%2Ftopology$/);
   });
 
   test('the TOTP step: code form, server message on a bad code, Start over keeps next, then lands', async ({ page }) => {

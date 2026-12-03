@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PASSKEY_BLOCKED,
   PASSKEY_FAILED,
   PREFETCH_MAX_AGE_MS,
+  browserPasskeyLoginDeps,
   createPasskeyLogin,
   type PasskeyLoginDeps,
 } from './passkey-login';
@@ -124,5 +125,50 @@ describe('createPasskeyLogin', () => {
     const noCredential = harness({ get: vi.fn(async () => null) });
     await noCredential.login.prefetch();
     await expect(noCredential.login.signIn()).resolves.toEqual({ kind: 'failed', message: PASSKEY_FAILED });
+  });
+});
+
+describe('browserPasskeyLoginDeps', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function answer(status: number, contentType: string, body: string) {
+    const fetchMock = vi.fn(
+      async (_url: string, _init: RequestInit) =>
+        new Response(body, { status, headers: { 'Content-Type': contentType } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it("a 200 finish that is not the server's JSON is a failed sign-in, shown as the generic message", async () => {
+    answer(200, 'text/html', '<html>proxy</html>');
+    const deps = browserPasskeyLoginDeps();
+    await expect(deps.finish({ id: 'cred-1' })).rejects.toBeInstanceOf(Error);
+
+    const login = createPasskeyLogin({
+      ...deps,
+      begin: async () => ({ challenge: 'AQID' }),
+      get: async () => ASSERTION,
+    });
+    await login.prefetch();
+    expect(await login.signIn()).toEqual({ kind: 'failed', message: PASSKEY_FAILED });
+  });
+
+  it('a finish envelope that is not success: true is a failure', async () => {
+    answer(200, 'application/json', JSON.stringify({ success: false, error: 'x', data: { message: 'y' } }));
+    await expect(browserPasskeyLoginDeps().finish({})).rejects.toThrow();
+  });
+
+  it('finish returns the success data; begin returns the publicKey or null', async () => {
+    const fetchMock = answer(200, 'application/json', JSON.stringify({ success: true, data: { message: 'ok' } }));
+    await expect(browserPasskeyLoginDeps().finish({ id: 'c' })).resolves.toEqual({ message: 'ok' });
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/auth/passkey/login/finish');
+
+    answer(200, 'application/json', JSON.stringify({ success: true, data: { publicKey: { challenge: 'AQID' } } }));
+    await expect(browserPasskeyLoginDeps().begin()).resolves.toEqual({ challenge: 'AQID' });
+    answer(200, 'application/json', JSON.stringify({ success: true, data: { publicKey: 'x' } }));
+    await expect(browserPasskeyLoginDeps().begin()).resolves.toBeNull();
+    answer(200, 'text/html', '<html></html>');
+    await expect(browserPasskeyLoginDeps().begin()).rejects.toBeInstanceOf(Error);
   });
 });

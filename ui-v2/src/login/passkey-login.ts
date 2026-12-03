@@ -1,6 +1,5 @@
-import { apiFetch } from '@/lib/api';
 import { assertionJSON, isCancel, requestOptions } from '@/lib/webauthn';
-import type { LoginResult } from './login-api';
+import { postAuthJSON, type LoginResult } from './login-api';
 
 /**
  * Passkey sign-in.
@@ -136,22 +135,25 @@ export function createPasskeyLogin(deps: PasskeyLoginDeps): PasskeyLogin {
   return { prefetch, signIn };
 }
 
-/** The browser and the server routes, for the sign-in page. */
+/**
+ * The browser and the server routes, for the sign-in page.
+ *
+ * Both routes go through `postAuthJSON`: only the server's own success
+ * envelope counts, so a proxy page answering 200 to the finish is a failed
+ * sign-in (the generic message), not a navigation to `next` without a
+ * session. Neither route checks the pre-auth CSRF token (the ceremony's own
+ * challenge cookie binds them), as before.
+ */
 export function browserPasskeyLoginDeps(): PasskeyLoginDeps {
   return {
     begin: async () => {
-      const data = await apiFetch<{ publicKey?: Record<string, any> }>(
-        '/api/auth/passkey/login/begin',
-        { method: 'POST', body: {}, skipAuthRedirect: true },
-      );
-      return data?.publicKey ?? null;
+      const data = await postAuthJSON<{ publicKey?: unknown }>('/api/auth/passkey/login/begin', {});
+      const publicKey = data.publicKey;
+      return publicKey && typeof publicKey === 'object' && !Array.isArray(publicKey)
+        ? (publicKey as Record<string, any>)
+        : null;
     },
-    finish: (body) =>
-      apiFetch<LoginResult>('/api/auth/passkey/login/finish', {
-        method: 'POST',
-        body,
-        skipAuthRedirect: true,
-      }),
+    finish: (body) => postAuthJSON<LoginResult>('/api/auth/passkey/login/finish', body),
     get: (options) => navigator.credentials.get(options),
     now: () => Date.now(),
   };

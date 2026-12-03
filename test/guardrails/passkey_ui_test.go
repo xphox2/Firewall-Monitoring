@@ -71,11 +71,17 @@ func TestPasskeyLogin_ButtonGatedByServerConfig(t *testing.T) {
 		"config.enabled !== true) return false;",
 		"config.origins.length === 0) return false;",
 		"!env.isSecureContext || !env.hasPublicKeyCredential || !env.hasCredentialsGet",
-		"return passkeyOriginAllowed(config, env.origin);",
+		// An exact origin match, as fwmon-passkey.js's originAllowed
+		// (indexOf); the profile's passkeyOriginAllowed folds case and
+		// trailing slashes, which is looser than the sign-in gate may be.
+		"return config.origins.includes(env.origin);",
 	} {
 		if !strings.Contains(usable, sig) {
 			t.Errorf("passkeyLoginUsable missing gate signal %q", sig)
 		}
+	}
+	if strings.Contains(usable, "passkeyOriginAllowed(") {
+		t.Error("passkeyLoginUsable must compare origins exactly, not through the lenient passkeyOriginAllowed")
 	}
 	for _, sig := range []string{
 		"window.isSecureContext === true",

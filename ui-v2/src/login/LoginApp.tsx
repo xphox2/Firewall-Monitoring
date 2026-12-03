@@ -150,8 +150,12 @@ function Brand() {
   return (
     <div className="mb-7 flex flex-col items-center text-center">
       <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg border border-accent/30 bg-accent/15 text-accent-text">
-        {/* A shield, drawn here rather than taken from the icon set: the icon
-            chunk is the console's, and this page loads none of it. */}
+        {/* A shield, drawn here rather than taken from the icon set. This
+            page loads the entry (v2.js), the React chunk (vendor), its own
+            LoginApp chunk and the small chunk it shares with the console
+            (api, passkey-config, webauthn, mfa-offer). The icons chunk, the
+            query library and the console's App and topology chunks are not
+            loaded; e2e/login.spec.ts pins that list. */}
         <svg
           aria-hidden="true"
           viewBox="0 0 24 24"

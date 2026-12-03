@@ -1,8 +1,11 @@
-import { useQuery } from '@tanstack/react-query';
-import { apiFetch, apiFetchWithDeadline } from './api';
+import { apiFetchWithDeadline } from './api';
 
 /**
  * Whether passkeys are switched on (`GET /api/auth/passkey/config`).
+ *
+ * Plain functions only. The console's React Query hook lives in
+ * `use-passkey-config.ts`: the sign-in page imports this module, and a hook
+ * here would make it download the query library for nothing.
  *
  * The endpoint is public and always answers: `{enabled:false}` when the
  * server has no passkey configuration, else the relying-party id and the
@@ -66,13 +69,13 @@ export function browserPasskeyEnvironment(): PasskeyLoginEnvironment {
 /**
  * Whether the sign-in page offers "Sign in with a passkey".
  *
- * STRICTER than `passkeyOriginAllowed`, on purpose. A signed-in operator
- * managing passkeys gets the controls and a clear error if the ceremony is
- * refused; a signed-out visitor gets a button that can only fail, with no
- * way to tell why. So the button shows only when the server listed origins
- * AND this page's origin is one of them (an empty list hides it), the page
- * is a secure context, and the browser can run `credentials.get`. The
- * password form is offered either way.
+ * STRICTER than `passkeyOriginAllowed` (the profile's lenient check), on
+ * purpose. A signed-in operator managing passkeys gets the controls and a
+ * clear error if the ceremony is refused; a signed-out visitor gets a button
+ * that can only fail, with no way to tell why. So the button shows only when
+ * the server listed origins AND this page's origin is exactly one of them
+ * (an empty list hides it), the page is a secure context, and the browser
+ * can run `credentials.get`. The password form is offered either way.
  */
 export function passkeyLoginUsable(
   config: PasskeyConfig | null | undefined,
@@ -81,7 +84,12 @@ export function passkeyLoginUsable(
   if (!config || config.enabled !== true) return false;
   if (!Array.isArray(config.origins) || config.origins.length === 0) return false;
   if (!env.isSecureContext || !env.hasPublicKeyCredential || !env.hasCredentialsGet) return false;
-  return passkeyOriginAllowed(config, env.origin);
+  // An EXACT match, as the classic sign-in page did (`origins.indexOf`). The
+  // profile's check folds case and trailing slashes; here a configured
+  // origin that only matches after such folding is a configuration the
+  // signed-out visitor cannot see or fix, so the button stays hidden rather
+  // than risk a ceremony the server then refuses.
+  return config.origins.includes(env.origin);
 }
 
 /** How long the sign-in page waits for the passkey config before giving up. */
@@ -138,16 +146,4 @@ export function passkeySyncLabel(passkey: {
   if (passkey.backup_eligible && passkey.backup_state) return 'Synced';
   if (passkey.backup_eligible) return 'Can sync (not backed up yet)';
   return 'This device only';
-}
-
-export function usePasskeyConfig() {
-  const query = useQuery({
-    queryKey: ['passkey-config'],
-    queryFn: () => apiFetch<PasskeyConfig>('/api/auth/passkey/config'),
-    staleTime: 5 * 60_000,
-  });
-  return {
-    config: query.data,
-    availability: passkeyAvailability(query.data, query.isError),
-  };
 }

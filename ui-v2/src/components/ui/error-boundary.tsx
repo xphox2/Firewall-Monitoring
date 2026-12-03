@@ -1,5 +1,4 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { AlertTriangle } from 'lucide-react';
 import { reloadForStaleChunk } from '@/lib/stale-chunk';
 import { installClientErrorReporter } from '@/lib/client-error';
 
@@ -49,7 +48,7 @@ export class ErrorBoundary extends Component<Props, State> {
       <div className="flex min-h-screen items-center justify-center bg-bg p-6">
         <div className="w-full max-w-lg rounded-xl border border-sig-crit/30 bg-bg-card p-6">
           <div className="flex items-center gap-2 text-sig-crit-text">
-            <AlertTriangle className="h-5 w-5" />
+            <WarningIcon />
             <h1 className="text-sm font-semibold">This workspace failed to render</h1>
           </div>
           <p className="mt-2 text-xs text-text-dim">
@@ -78,4 +77,29 @@ export class ErrorBoundary extends Component<Props, State> {
       </div>
     );
   }
+}
+
+/**
+ * Lucide's triangle-alert, drawn inline. The boundary sits in the entry
+ * bundle that the sign-in page loads too; importing the icon from
+ * `lucide-react` would make that page download the console's whole icon
+ * chunk for a glyph it shows only after a crash.
+ */
+function WarningIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-5 w-5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
 }

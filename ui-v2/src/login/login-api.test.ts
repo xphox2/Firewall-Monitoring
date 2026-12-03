@@ -87,19 +87,46 @@ describe('postPasswordLogin', () => {
     expect(hrefs).toEqual([]);
   });
 
-  it('a 2xx envelope that says it failed is a refusal', async () => {
+  function answer(status: number, contentType: string, body: string) {
     vi.stubGlobal('document', { cookie: '' });
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        new Response(JSON.stringify({ success: false, error: 'Nope' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      ),
-    );
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status, headers: { 'Content-Type': contentType } })));
+  }
+
+  it('a 2xx envelope that says it failed is a refusal, even when it carries data', async () => {
+    // `data` beside `success: false` is the case the console's envelope
+    // unwrap used to hide: it returned the data and dropped `success`.
+    answer(200, 'application/json', JSON.stringify({ success: false, error: 'Nope', data: { totp_required: true } }));
     await expect(postPasswordLogin('a', 'b')).rejects.toSatisfy(
       (err: unknown) => loginErrorMessage(err, 'Invalid credentials') === 'Nope',
     );
+  });
+
+  it("a 2xx envelope without success: true is a refusal with the step's text", async () => {
+    answer(200, 'application/json', JSON.stringify({ data: { message: 'Login successful' } }));
+    await expect(postPasswordLogin('a', 'b')).rejects.toSatisfy(
+      (err: unknown) => loginErrorMessage(err, 'Invalid credentials') === 'Invalid credentials',
+    );
+  });
+
+  it("a 200 that is not the server's JSON (a proxy's HTML page) is a connection error, not a sign-in", async () => {
+    for (const [type, body] of [
+      ['text/html', '<html>Welcome to the captive portal</html>'],
+      ['text/plain', 'OK'],
+      ['application/json', 'not json'],
+      ['application/json', JSON.stringify([1, 2])],
+      ['application/json', 'null'],
+      ['application/json', JSON.stringify({ success: true })],
+      ['application/json', JSON.stringify({ success: true, data: 'ok' })],
+    ] as const) {
+      answer(200, type, body);
+      await expect(postPasswordLogin('a', 'b'), `${type} ${body}`).rejects.toSatisfy(
+        (err: unknown) => loginErrorMessage(err, 'Invalid credentials') === CONNECTION_ERROR,
+      );
+    }
+  });
+
+  it('returns the data of a success envelope', async () => {
+    answer(200, 'application/json; charset=utf-8', JSON.stringify({ success: true, data: { totp_required: true } }));
+    await expect(postPasswordLogin('a', 'b')).resolves.toEqual({ totp_required: true });
   });
 });

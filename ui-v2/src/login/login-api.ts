@@ -1,10 +1,11 @@
-import { ApiError, apiFetch } from '@/lib/api';
+import { ApiError } from '@/lib/api';
 
 /**
  * The sign-in page's calls to the pre-session auth routes.
  *
- * Every call passes `skipAuthRedirect`: a 401 here is a refused sign-in to
- * show on this page, not a lost session to redirect away from.
+ * They go through `postAuthJSON`, never the console's `apiFetch`: a 401 here
+ * is a refused sign-in to show on this page, and only the server's own
+ * success envelope counts as a sign-in.
  */
 
 /** A passkey added since the account last acknowledged the notice. */
@@ -42,26 +43,77 @@ export function preauthCSRFToken(cookie: string = document.cookie): string {
   }
 }
 
-async function postAuth(path: string, body: unknown, csrf: boolean): Promise<LoginResult> {
-  const result = await apiFetch<LoginResult & { success?: boolean; error?: string }>(path, {
+/**
+ * POSTs to a pre-session auth route and returns the `data` of its envelope.
+ *
+ * A raw fetch, not `apiFetch`, because sign-in needs the WHOLE answer:
+ *
+ * - Success is `{success: true, data: {...}}` and nothing else. `apiFetch`
+ *   hands back a non-JSON 2xx body (a proxy's or captive portal's HTML page)
+ *   as text and unwraps the envelope dropping `success`, so a page that was
+ *   never the server's answer read as a sign-in, sent the operator to
+ *   `next` with no session, and bounced them straight back here in silence.
+ * - Anything else that IS the server's JSON (`success` not true, at any
+ *   status) is a refusal: an `ApiError` carrying the body, so
+ *   `loginErrorMessage` shows the server's words.
+ * - Anything that is not the server's JSON envelope at all (no answer, a
+ *   non-JSON body, JSON that is not an object, a success without an object
+ *   `data`) is a plain `Error`, which `loginErrorMessage` shows as the
+ *   connection error.
+ *
+ * Nothing here redirects on a 401: on this page that is a refused sign-in,
+ * not a lost session. The routes are outside `/admin/`, so no session CSRF
+ * token applies; the pre-auth one is passed in `headers` where the route
+ * checks it.
+ */
+export async function postAuthJSON<T extends object>(
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<T> {
+  const res = await fetch(path, {
     method: 'POST',
-    body,
-    headers: csrf ? { 'X-CSRF-Token': preauthCSRFToken() } : undefined,
-    skipAuthRedirect: true,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+    credentials: 'same-origin',
   });
-  // A 2xx envelope that still says it failed: the server's own words.
-  if (result && typeof result === 'object' && result.success === false) {
-    throw new ApiError(result.error || '', 200, undefined, result);
+  if (!(res.headers.get('content-type') || '').includes('application/json')) {
+    throw new Error(`not the server's answer (${res.status})`);
   }
-  return result && typeof result === 'object' ? result : {};
+  let envelope: unknown;
+  try {
+    envelope = await res.json();
+  } catch {
+    throw new Error(`unreadable answer (${res.status})`);
+  }
+  if (!isPlainObject(envelope)) {
+    throw new Error(`not the server's answer (${res.status})`);
+  }
+  if (envelope.success !== true || !res.ok) {
+    const said = typeof envelope.error === 'string' ? envelope.error : '';
+    const code = typeof envelope.code === 'string' ? envelope.code : undefined;
+    throw new ApiError(said || `Request failed (${res.status})`, res.status, code, envelope);
+  }
+  if (!isPlainObject(envelope.data)) {
+    throw new Error(`no payload in the answer (${res.status})`);
+  }
+  return envelope.data as T;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function postAuth(path: string, body: unknown): Promise<LoginResult> {
+  return postAuthJSON<LoginResult>(path, body, { 'X-CSRF-Token': preauthCSRFToken() });
 }
 
 export function postPasswordLogin(username: string, password: string): Promise<LoginResult> {
-  return postAuth('/api/auth/login', { username, password }, true);
+  return postAuth('/api/auth/login', { username, password });
 }
 
 export function postTotpCode(code: string): Promise<LoginResult> {
-  return postAuth('/api/auth/totp', { code }, true);
+  return postAuth('/api/auth/totp', { code });
 }
 
 /**

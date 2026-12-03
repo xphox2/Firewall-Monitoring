@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { usePasskeyConfig } from '@/lib/passkey-config';
+import { usePasskeyConfig } from '@/lib/use-passkey-config';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ShieldAlert, Lock, KeyRound, Loader2, X } from 'lucide-react';
 import { apiFetch, ApiError } from '@/lib/api';
+import { loginUrlFor } from '@/lib/login-next';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 
@@ -247,7 +248,10 @@ export function ForcedPasswordChangeModal({
         },
       });
       onSuccess();
-      window.location.href = '/admin/login';
+      // The change ended this session. The forced rotation interrupted the
+      // page the operator had opened (they never chose a password page), so
+      // the sign-in with the new password returns them to it.
+      window.location.href = loginUrlFor(window.location);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update password.');
     } finally {

@@ -46,10 +46,17 @@ export default defineConfig(({ command }) => ({
       output: {
         entryFileNames: 'v2.js',
         chunkFileNames: 'chunks/[name].[hash].js',
-        manualChunks: {
-          vendor: ['react', 'react-dom', 'react-router'],
-          query: ['@tanstack/react-query', '@tanstack/react-table'],
-          icons: ['lucide-react'],
+        // By package directory, not by entry name. With the object form
+        // (`vendor: ['react', ...]`) react's CommonJS files and its JSX
+        // runtime landed in the icons and query chunks, so every page, the
+        // sign-in page too, downloaded both just to start React.
+        manualChunks: (id) => {
+          if (/\/node_modules\/(react|react-dom|scheduler|react-router|cookie|set-cookie-parser)\//.test(id)) {
+            return 'vendor';
+          }
+          if (/\/node_modules\/@tanstack\//.test(id)) return 'query';
+          if (/\/node_modules\/lucide-react\//.test(id)) return 'icons';
+          return undefined;
         },
         assetFileNames: (assetInfo) => {
           if (assetInfo.names && assetInfo.names.some((n) => n.endsWith('.css'))) {
