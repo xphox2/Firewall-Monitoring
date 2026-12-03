@@ -50,7 +50,7 @@ export function FlowStatus({
     refetchOnReconnect: false,
   });
 
-  // Summary health keeps v1's 5-minute background poll so an open tab learns of a stall.
+  // Summary health is polled every 5 minutes in the background so an open tab learns of a stall.
   const { data: summaryRaw } = useQuery({
     queryKey: ['flow-summary-status'],
     queryFn: () => apiFetch<unknown>('/admin/api/flows/summary/status'),

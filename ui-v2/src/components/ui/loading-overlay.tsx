@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils';
 import { OVERLAY_DELAY_MS, elapsedSeconds, overlayShouldShow } from '@/lib/motion';
 import { Spinner } from './spinner';
 
-export { OVERLAY_DELAY_MS };
+;
 
 export interface LoadingOverlayProps {
   /** True while the load is in flight. */
@@ -31,11 +31,7 @@ export interface LoadingOverlayProps {
 /**
  * The loading overlay.
  *
- * Ports V1's `.fwmon-chart-overlay` (cmd/api/static/css/admin-design-system.css:
- * 443-486) together with the machinery behind `AdminCommon.chartLoad()`
- * (cmd/api/static/js/admin-common.js:2194-2287).
- *
- * What V1 did, and what is reproduced here:
+ * What it does:
  *
  * - `role="status"` on the overlay, so it is announced as a status region.
  * - `aria-busy="true"` on the host for the WHOLE load, set immediately - the
@@ -109,9 +105,8 @@ export function LoadingOverlay({
 
   // The `fwmon-loading` class goes on only while the overlay is actually
   // showing. It carries the host's min-height, so a fast load must not
-  // reserve space for an overlay that never appeared. (V1 kept these two
-  // apart for the same reason: admin-common.js:2248 sets aria-busy at once,
-  // :2256 adds the class inside the 250ms show timer.)
+  // reserve space for an overlay that never appeared. (`aria-busy` is set at
+  // once; the class waits for the 250ms show timer.)
   useEffect(() => {
     const host = hostRef?.current;
     if (!host) return;
@@ -120,15 +115,15 @@ export function LoadingOverlay({
     return () => host.classList.remove('fwmon-loading');
   }, [visible, hostRef]);
 
-  // Escape ownership. Ported from V1's `chartLoad` key handler.
+  // Escape ownership: Escape cancels the load, unless something else owns it.
   useEffect(() => {
     if (!visible || !onCancel) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       // An Esc something else already handled is not ours.
       if (event.defaultPrevented) return;
-      // A dialog always owns its own Escape. V1 also excluded its own
-      // confirm overlay, which is not a [role=dialog] element.
+      // A dialog always owns its own Escape, and so does the confirm
+      // overlay, which is not a [role=dialog] element.
       if (document.querySelector('[role="dialog"], .fwmon-confirm-overlay')) return;
       // A load whose results are not rendered is not the one being looked at.
       if (!overlayRef.current || overlayRef.current.getClientRects().length === 0) return;
@@ -162,7 +157,7 @@ export function LoadingOverlay({
             type="button"
             // No focus change on press: a blur would commit a pending text
             // edit, start a new load and remove this button before the click
-            // lands. (V1's chartLoad did the same.)
+            // lands.
             onMouseDown={(event) => event.preventDefault()}
             onClick={onCancel}
             className="rounded-md border border-border bg-bg-card px-2.5 py-1 text-xs font-medium text-text-dim transition-colors hover:text-text"

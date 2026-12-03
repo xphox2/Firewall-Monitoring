@@ -58,9 +58,9 @@ describe('the display timezone', () => {
   });
 
   it('pins the server default and the storage keys', () => {
-    // The classic console reads the SAME localStorage key, so the shell
-    // keeps writing it - but it never reads it (a stale value left by the
-    // classic console must not win over the server's).
+    // The shell writes this key so the other open tabs get a `storage`
+    // event - but it never reads it (a stale stored value must not win over
+    // the server's).
     expect(DISPLAY_TIMEZONE_STORAGE_KEY).toBe('display_timezone');
     expect(DEFAULT_DISPLAY_TIMEZONE).toBe('America/New_York');
     expect(DISPLAY_SETTINGS_QUERY_KEY).toEqual(['display-settings', 'timezone']);

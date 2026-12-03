@@ -5,20 +5,20 @@
  * returns the configured `display_timezone` to every role, and the shell
  * hydrates it once so every page formats timestamps in it.
  *
- * A stale `display_timezone` left in localStorage by the classic console must
- * never win over the server value, so the value the formatters read is the
- * one the shell last received from the server — never the stored one. The
- * classic console reads the same localStorage key, so the shell keeps
- * writing it (that is how the two consoles stay in step), but it never
- * TRUSTS it.
+ * A stale `display_timezone` left in localStorage must never win over the
+ * server value, so the value the formatters read is the one the shell last
+ * received from the server — never the stored one. The shell keeps writing
+ * the key, because the write tells the other open tabs to ask the server
+ * again, but it never TRUSTS it.
  */
 
 /** The zone the server falls back to when no row is configured. */
 export const DEFAULT_DISPLAY_TIMEZONE = 'America/New_York';
 
 /**
- * The localStorage key the classic console uses. The shell writes it (so the
- * classic console follows the server value) and never reads it.
+ * The localStorage key the shell writes on every change. The write fires a
+ * `storage` event in the other open tabs (the signal to refetch); the value
+ * itself is never read.
  */
 export const DISPLAY_TIMEZONE_STORAGE_KEY = 'display_timezone';
 

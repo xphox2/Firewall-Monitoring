@@ -30,8 +30,7 @@ export interface FlowInternalNetworksPayload {
 }
 
 /**
- * The human label of a source, mirroring the classic console's
- * `FLOW_NET_SOURCES` (cmd/api/static/js/admin-main.js:3852).
+ * The human label of a source.
  *
  * An unknown source is shown as its raw value rather than hidden: a source the
  * server invents later must still be legible.

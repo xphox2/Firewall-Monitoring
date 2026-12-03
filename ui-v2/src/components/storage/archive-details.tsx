@@ -22,10 +22,9 @@ import {
 /*
  * The clock the live texts tick against.
  *
- * The V1 console rewrote its ages and countdowns every second
- * (cmd/api/static/js/admin-archive-status.js:420-431); the V2 console only
- * refetched every 15 s, so "reported 3 s ago" froze and a countdown never
- * moved.
+ * The ages and countdowns are rewritten every second. The data is only
+ * refetched every 15 s, so without this clock "reported 3 s ago" froze and
+ * a countdown never moved.
  *
  * ONE interval for the whole page, however many texts tick: every subscriber
  * reads the same instant, so two ages on one row cannot disagree by a tick.
@@ -78,7 +77,7 @@ const clockSnapshot = () => clockNow;
  * Only the component that calls it re-renders, so it belongs in the leaf
  * that shows the text — not in the page.
  */
-export function useArchiveNow(): number {
+function useArchiveNow(): number {
   return useSyncExternalStore(clockSubscribe, clockSnapshot);
 }
 
@@ -109,7 +108,7 @@ export function LiveRelativeTime({ iso }: { iso?: string | null }) {
  *
  * How long is left until an instant, so it shrinks every second.
  */
-export function LiveCountdown({ until }: { until?: string | null }) {
+function LiveCountdown({ until }: { until?: string | null }) {
   const now = useArchiveNow();
   return <>{countdownText(until, now)}</>;
 }
@@ -147,8 +146,8 @@ function Section({
 /**
  * What the worker is doing right now, and why a chunk waits.
  *
- * The V1 console's "Current activity" panel (admin-archive-status.js:263-314):
- * the chunk being worked with its stage and progress, the tables that wait
+ * The "Current activity" panel: the chunk being worked with its stage and
+ * progress, the tables that wait
  * (a settling cut, an open writer), the worker's passes, its runner and its
  * staging directory.
  */
@@ -160,7 +159,7 @@ function CurrentActivity({ status }: { status: ArchiveStatusResponse }) {
   const settling = waits.filter((t) => t.unsettled?.reason === 'settling' && t.unsettled?.until);
   const otherWaits = waits.filter((t) => t.unsettled?.reason !== 'settling');
   const staging = worker?.staging;
-  // The ages and countdowns tick: the V1 console rewrote them every second.
+  // The ages and countdowns tick: they are rewritten every second.
   const now = useArchiveNow();
 
   return (
@@ -199,8 +198,7 @@ function CurrentActivity({ status }: { status: ArchiveStatusResponse }) {
                 )}`
               : ''}
             {/*
-              The chunk's own age, TICKING too (the V1 console showed it:
-              admin-archive-status.js:279). Without it the operator sees the
+              The chunk's own age, TICKING too. Without it the operator sees the
               stage's age but not how long the chunk has been running.
             */}
             {activity.started_at ? `, chunk started ${ageText(activity.started_at, now)} ago` : ''}
@@ -212,8 +210,7 @@ function CurrentActivity({ status }: { status: ArchiveStatusResponse }) {
             <strong className="font-semibold text-text">{t.table}</strong>:{' '}
             {t.unsettled?.detail || 'the cut is settling'} — exported once it has,{' '}
             {/* A COUNTDOWN, not a clock time: what the operator waits for is
-                how long, and it shrinks every second (the V1 console did the
-                same, admin-archive-status.js:286). */}
+                how long, and it shrinks every second. */}
             {countdownText(t.unsettled?.until, now)}
           </div>
         ))
@@ -367,8 +364,7 @@ const retryingColumns: ColumnDef<ArchiveChunkView, unknown>[] = [
     header: 'Retry',
     cell: ({ row }) => (
       <div>
-        {/* A COUNTDOWN, so the operator sees how long is left (the V1
-            console did the same, admin-archive-status.js:341). */}
+        {/* A COUNTDOWN, so the operator sees how long is left. */}
         <span className="font-mono text-[11px] text-text-dim">
           <LiveCountdown until={row.original.retry_at} />
         </span>
@@ -386,8 +382,7 @@ const retryingColumns: ColumnDef<ArchiveChunkView, unknown>[] = [
        * It was truncated with the full text only in a `title` attribute: the
        * reason a chunk failed is the one thing the operator has to read, and
        * a hover-only tooltip hides it from a touch screen and from anyone
-       * reading the row on a phone. The V1 console wrapped it
-       * (admin-archive-status.js:346, `arch-break`).
+       * reading the row on a phone. So it wraps.
        */
       <span className="block max-w-[24rem] whitespace-pre-wrap break-words font-mono text-[10px] text-sig-warn-text">
         {row.original.error || '—'}

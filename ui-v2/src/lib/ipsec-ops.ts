@@ -2,14 +2,13 @@
  * The pure half of the IPSec operation panel (preflight / deploy / rollback /
  * recheck progress).
  *
- * V1 (cmd/api/static/js/admin-ipsec.js:1675-2228) kept this logic inline in its
- * modal code. It lives here instead so every rule can be tested without a DOM —
- * the V2 test environment is node-only — and so the panel component holds no
+ * This logic lives outside the panel so every rule can be tested without a
+ * DOM — the unit-test environment is node-only — and so the panel component holds no
  * ad-hoc "what does this frame mean" logic of its own.
  *
  * WHY a reducer at all: the server's progress frames are NOT self-sufficient.
- * The deploy saga is advanced by whoever reads it first — this panel's poll, the
- * V1 modal, or the server's background advancer — and each transition is served
+ * The deploy saga is advanced by whoever reads it first — this panel's poll,
+ * another admin's panel, or the server's background advancer — and each transition is served
  * exactly once, to whichever reader made it. A panel that rendered only the
  * latest frame would lose the failed step's reason, the "automatic rollback"
  * flag and the SA badges whenever somebody else won the transition. `reduceRun`
@@ -50,7 +49,7 @@ export interface PreflightReport {
 }
 
 /** A NON-BLOCKING finding about pre-existing device state. */
-export interface PreflightAdvisory {
+interface PreflightAdvisory {
   check?: string;
   title?: string;
   detail?: string;
@@ -63,7 +62,7 @@ export interface PreflightAdvisory {
  * FortiGate IKE-TCP lockout guard). `code` is ike_tcp_lockout,
  * lockout_undecidable or preflight_required.
  */
-export interface PreflightBlocker {
+interface PreflightBlocker {
   code: string;
   check?: string;
   title?: string;
@@ -170,7 +169,7 @@ export interface PreflightResult {
   ends: PreflightEnd[];
 }
 
-export type PreflightReportWire = Omit<PreflightReport, 'checks'> & {
+type PreflightReportWire = Omit<PreflightReport, 'checks'> & {
   checks?: PreflightCheck[] | null;
 };
 
@@ -186,7 +185,7 @@ export interface PreflightResultWire {
 }
 
 /** One step of an apply / remove (only failed steps are listed). */
-export interface ApplyStep {
+interface ApplyStep {
   op?: string;
   path?: string;
   status?: number;
@@ -208,7 +207,7 @@ export interface ApplyReport {
   error?: string;
 }
 
-export type ApplyReportWire = Omit<ApplyReport, 'collisions' | 'steps'> & {
+type ApplyReportWire = Omit<ApplyReport, 'collisions' | 'steps'> & {
   collisions?: string[] | null;
   steps?: ApplyStep[] | null;
 };
@@ -286,7 +285,7 @@ export interface ManualCleanup {
   verify_first: string;
 }
 
-export type DeployFrameKind = 'classify' | 'sa' | 'rollback' | 'cleared';
+type DeployFrameKind = 'classify' | 'sa' | 'rollback' | 'cleared';
 
 const FRAME_KINDS: ReadonlySet<string> = new Set(['classify', 'sa', 'rollback', 'cleared']);
 
@@ -394,17 +393,17 @@ export function normaliseDeployFrame(wire: DeployFrameWire | null | undefined): 
 }
 
 // ---------------------------------------------------------------------------
-// Status gates — the same sets as V1's row actions (admin-ipsec.js:79-87).
+// Status gates — which row actions each tunnel status allows.
 // ---------------------------------------------------------------------------
 
 /** A deploy needs no deploy record: the server refuses anything else with 409. */
-export const IPSEC_DEPLOYABLE = new Set(['draft', 'rolled_back']);
+const IPSEC_DEPLOYABLE = new Set(['draft', 'rolled_back']);
 /** A recheck re-verifies SA liveness of a tunnel that was deployed. */
-export const IPSEC_RECHECKABLE = new Set(['up', 'down', 'degraded']);
+const IPSEC_RECHECKABLE = new Set(['up', 'down', 'degraded']);
 /** Reset force-clears a stuck deploy record. */
-export const IPSEC_RESETTABLE = new Set(['error', 'rollback_failed']);
+const IPSEC_RESETTABLE = new Set(['error', 'rollback_failed']);
 /** A saga is in flight: the panel can be (re)opened on it without a POST. */
-export const IPSEC_IN_FLIGHT = new Set(['deploying', 'rolling_back']);
+const IPSEC_IN_FLIGHT = new Set(['deploying', 'rolling_back']);
 
 export function canDeploy(status: string): boolean {
   return IPSEC_DEPLOYABLE.has(status);
@@ -434,9 +433,9 @@ export function viewProgressOp(status: string): IpsecOp {
 
 export const POLL_INTERVAL_MS = 3000;
 /** The collector runs commands on its ~60 s heartbeat; poll well past it. */
-export const PREFLIGHT_WINDOW_MS = 150_000;
+const PREFLIGHT_WINDOW_MS = 150_000;
 /** A deploy is two or more collector round-trips (apply, then SA verify). */
-export const DEPLOY_WINDOW_MS = 300_000;
+const DEPLOY_WINDOW_MS = 300_000;
 
 /**
  * The window as a number of POLLS, not wall-clock time: the poll pauses in a
@@ -453,13 +452,13 @@ const DEPLOY_TERMINAL = new Set([
   'error',
   'rolled_back',
   'rollback_failed',
-  // A tunnel reset elsewhere (Reset… in V1, or another admin) is back at draft:
+  // A tunnel reset elsewhere (by another admin) is back at draft:
   // nothing will ever move it again, so the poll must stop.
   'draft',
 ]);
 
 /**
- * V1's deployTerminal (admin-ipsec.js:1994): degraded with SA probes still in
+ * Whether a deploy has finished: degraded with SA probes still in
  * flight is NOT terminal — the up / down resolution is still to come.
  */
 export function deployTerminal(status: string, saPending: boolean): boolean {
@@ -547,7 +546,7 @@ function endLabel(end: number): string {
 
 /**
  * The failed-apply detail of a frame: each failed apply's error plus each
- * failing step (V1 deployApplyFailure, admin-ipsec.js:2075-2093). Removes are
+ * failing step. Removes are
  * skipped — a remove succeeding is not the failure — and so is an end that
  * applied. A failed command with no parseable report contributes its raw
  * output, which is all the collector left.
@@ -804,7 +803,7 @@ export function rollbackPhase(rb: RollbackEnd, status: string): RollbackPhase {
   return { kind: 'no-result', label: STATUS_WORDS[rb.status] ?? 'No report' };
 }
 
-/** "SA up" / "SA down" / "SA unknown", as V1's deployEndCard. */
+/** "SA up" / "SA down" / "SA unknown", for one end's card. */
 export function saVerdict(sa: TunnelStatus | null | undefined): 'up' | 'down' | 'unknown' | null {
   if (!sa) return null;
   if (sa.ike === 'up' && sa.child === 'up') return 'up';
@@ -822,8 +821,8 @@ export interface Outcome {
 }
 
 /**
- * The terminal banner. Titled per case — V1 called an operator rollback that
- * completed "Deploy failed", which it was not.
+ * The terminal banner. Titled per case — an operator rollback that completed
+ * is not a "Deploy failed", so it is not titled as one.
  */
 export function runOutcome(run: RunState): Outcome {
   const auto = runAuto(run);
@@ -915,7 +914,7 @@ export type CollisionVerdict = 'collision' | 'not-run' | 'inconclusive' | 'clear
  * The collision verdict is only trustworthy once the API was reached and the
  * login worked — otherwise the check never ran, and the report's conflict /
  * indeterminate are Go zero values. Never show a reassuring "no collision"
- * then (V1 admin-ipsec.js:1757).
+ * then.
  */
 export function collisionVerdict(r: PreflightReport): CollisionVerdict {
   if (r.conflict) return 'collision';
@@ -939,7 +938,7 @@ export function checkMark(c: PreflightCheck): string {
  * Apply an update to the open panel only when it is still the same run.
  *
  * A POST's reply can arrive after the operator closed the panel or opened
- * another one (V1's AUDIT-322 generation pin). It is meant to be used as the
+ * another one (the AUDIT-322 generation pin). It is meant to be used as the
  * FUNCTIONAL form of the state setter — `setOpPanel(p => matchRun(p, runId,
  * …))` — because a closure over the render-time panel would compare against a
  * stale value.

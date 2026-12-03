@@ -245,7 +245,7 @@ describe('buildTunnelEdges', () => {
   });
 
   it('keeps two genuine dial-up users as two dial-up lines to two external nodes', () => {
-    // The off-net peers are NOT drawn per peer: the legacy console draws ONE
+    // The off-net peers are NOT drawn per peer: the map draws ONE
     // "N connected" line per device to the Internet cloud. See buildOffnetEdges.
     const { edges, external } = buildTunnelEdges(
       {
@@ -357,8 +357,7 @@ describe('buildTunnelEdges', () => {
 });
 
 describe('the off-net rule', () => {
-  // The legacy console's rule (diagram-cytoscape.js:80-105): an unmatched
-  // tunnel is drawn only while somebody is CONNECTED, and the line to the
+  // An unmatched tunnel is drawn only while somebody is CONNECTED, and the line to the
   // Internet cloud is never DOWN.
   const devices = new Map([
     ['4', { name: 'branch-fw' }],

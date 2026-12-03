@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { installApiMocks } from './mocks';
-import { dataRow, dataView } from './helpers';
+import { dataRow } from './helpers';
 
 test('approves and rejects a pending collector with a reason', async ({ page }) => {
   const calls: Array<{ path: string; body: unknown }> = [];
@@ -38,7 +38,6 @@ test('approves and rejects a pending collector with a reason', async ({ page }) 
   ]);
 
   await page.goto('/admin/v2/collectors');
-  const table = dataView(page);
   const row = dataRow(page, 'edge-probe');
   await expect(row).toBeVisible();
 

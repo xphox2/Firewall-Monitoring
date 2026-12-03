@@ -29,10 +29,6 @@ export function passkeysSupported(): boolean {
   );
 }
 
-export interface CreationOptionsEnvelope {
-  publicKey?: Record<string, any>;
-}
-
 /**
  * Decodes the server's CredentialCreation JSON into the shape
  * `navigator.credentials.create` expects.
@@ -91,10 +87,9 @@ export function encodeRegistrationCredential(
 /*
  * Passkey SIGN-IN (navigator.credentials.get).
  *
- * Ported from the sign-in helpers the classic login page used
- * (cmd/api/static/js/fwmon-passkey.js requestOptions / assertionJSON /
- * isCancel), so the server's /login/begin and /login/finish contract is
- * unchanged.
+ * The request options are decoded and the assertion is encoded exactly as
+ * the server's /login/begin and /login/finish contract expects, and a
+ * cancelled ceremony is told apart from a failed one.
  */
 
 /**

@@ -92,7 +92,7 @@ describe('apiVendor / apiSetupHint', () => {
 });
 
 describe('wanSpeedOptions', () => {
-  it("lists V1's speeds with auto-detect last", () => {
+  it('lists the WAN speeds with auto-detect last', () => {
     const options = wanSpeedOptions(1000);
     expect(options[0]).toEqual({ value: '10', label: '10 Mbps' });
     expect(options.at(-1)).toEqual({ value: '0', label: 'Auto-detect' });

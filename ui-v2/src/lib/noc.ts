@@ -2,9 +2,9 @@
  * The NOC wallboard's feed, links and ordering.
  *
  * The feed arrives as three capped lists (alerts, live detections, silenced
- * or dismissed detections). The classic console merged them, hid the
- * silenced list unless "Show silenced" was ticked, ordered them by the event
- * time and made every row a link. This module holds that logic so it can be
+ * or dismissed detections). The wallboard merges them, hides the silenced
+ * list unless "Show silenced" is ticked, orders them by the event time and
+ * makes every row a link. This module holds that logic so it can be
  * tested without the page.
  */
 
@@ -13,12 +13,15 @@ export type NocFeedKind = 'all' | 'alerts' | 'detections' | 'silenced';
 
 export const NOC_FEED_KINDS = ['all', 'alerts', 'detections'] as const;
 export const NOC_FEED_COUNTS = [10, 20, 50, 100] as const;
-export const NOC_FEED_DEFAULT_COUNT = 20;
+const NOC_FEED_DEFAULT_COUNT = 20;
 
 /** How long after its last row a detection still counts as "firing". */
-export const NOC_FIRING_WINDOW_MS = 20 * 60 * 1000;
+const NOC_FIRING_WINDOW_MS = 20 * 60 * 1000;
 
-/** The localStorage keys the classic console used for the same preferences. */
+/**
+ * The localStorage keys of the feed preferences. The names are fixed, so a
+ * preference an operator saved earlier is still read.
+ */
 export const NOC_FEED_PREF_KEYS = {
   count: 'fwmon.noc.feed.count',
   kind: 'fwmon.noc.feed.kind',
@@ -192,7 +195,7 @@ export function isStillFiring(row: FeedRow, generatedAt: string | undefined, now
 }
 
 /** The site key the Alerts page filters on: the id, or `unassigned`. */
-export function nocSiteKey(siteId: number | null | undefined): string {
+function nocSiteKey(siteId: number | null | undefined): string {
   return siteId != null && siteId !== 0 ? String(siteId) : 'unassigned';
 }
 

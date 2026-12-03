@@ -35,12 +35,12 @@ func TestV2IPSecProgressPanel(t *testing.T) {
 
 	for _, needle := range []string{
 		// Every open is a new run: a reopened panel must not paint the cached
-		// terminal frame of the last one (V1's generation token, AUDIT-322).
+		// terminal frame of the last one (the generation token, AUDIT-322).
 		// Proven by: e2e 16 (reopen after "Tunnel up" paints the spinner).
 		"queryKey: ['ipsec-op', tunnelId, op, runId]",
 		"gcTime: 0",
 		// The first poll waits for the POST to succeed, so it can never read
-		// the previous run's record (V1 AUDIT-232).
+		// the previous run's record (AUDIT-232).
 		// Proven by: e2e 6 (a refused deploy POST → zero GETs).
 		"enabled: polling",
 		// TanStack keeps an interval running while a query is in error.

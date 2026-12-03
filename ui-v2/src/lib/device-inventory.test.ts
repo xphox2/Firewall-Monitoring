@@ -34,7 +34,7 @@ describe('parseEnrichments', () => {
 });
 
 describe('usageTone', () => {
-  it('uses V1 thresholds of 60 and 80', () => {
+  it('warns at 60 and is critical at 80', () => {
     expect(usageTone(10)).toBe('ok');
     expect(usageTone(60)).toBe('warn');
     expect(usageTone(79.9)).toBe('warn');

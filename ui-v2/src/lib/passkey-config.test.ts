@@ -94,7 +94,7 @@ describe('passkeyLoginUsable', () => {
     expect(passkeyLoginUsable(config, { ...env, hasCredentialsGet: false })).toBe(false);
   });
 
-  it('matches the origin exactly, as the classic page did (no case or slash folding)', () => {
+  it('matches the origin exactly (no case or slash folding)', () => {
     for (const listed of ['https://FWMON.example.com', 'https://fwmon.example.com/', 'https://fwmon.example.com//']) {
       const folded = { enabled: true, origins: [listed] };
       // The profile's lenient check accepts it; the sign-in button does not.

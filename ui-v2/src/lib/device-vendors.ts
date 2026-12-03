@@ -28,8 +28,8 @@ export interface DeviceVendorOption {
 }
 
 /**
- * The vendor profiles, in the order the V1 console offered them
- * (web/admin/admin.html, `device-vendor` select).
+ * The vendor profiles, in the order the vendor select offers them
+ * (the generic profile first, as the safe default).
  */
 export const DEVICE_VENDORS: readonly DeviceVendorOption[] = [
   { value: 'generic', label: 'Generic / Auto-Detect (RFC1213)' },
@@ -69,7 +69,7 @@ export function apiVendor(vendor: string | null | undefined): boolean {
   return vendor === 'fortigate' || vendor === 'opnsense';
 }
 
-/** Where on the device the API credential is made (V1's setup hints). */
+/** Where on the device the API credential is made (a setup hint). */
 export function apiSetupHint(vendor: string | null | undefined): string {
   if (vendor === 'fortigate') {
     return 'FortiGate: System → Administrators → Create New → REST API Admin. Paste the generated token; scope its trusthost to the collector.';
@@ -97,7 +97,7 @@ const WAN_SPEEDS: readonly { value: number; label: string }[] = [
 ];
 
 /**
- * The WAN speed choices (V1's list). A stored speed that is not one of them
+ * The WAN speed choices. A stored speed that is not one of them
  * is offered too, so opening and saving a device never changes it.
  */
 export function wanSpeedOptions(current: number | null | undefined): { value: string; label: string }[] {

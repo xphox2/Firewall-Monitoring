@@ -8,7 +8,7 @@
  * The server's contract, which the form follows exactly:
  *
  * - The PUT BINDS ONTO the existing row. The form is seeded from that row, so
- *   it sends the WHOLE override back — the same as V1 — and a field the
+ *   it sends the WHOLE override back, and a field the
  *   operator blanked really is cleared.
  * - A threshold or cooldown of 0 means "inherit": the alert engine only
  *   applies an override that is > 0 (internal/alerts/policy.go,

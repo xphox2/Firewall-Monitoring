@@ -83,7 +83,7 @@ export function enabledChannels(effective: EffectiveAlertValues | undefined): st
   return CHANNELS.filter(([key]) => Boolean(effective?.[key])).map(([, label]) => label);
 }
 
-export type EffectiveTone = 'ok' | 'warn' | 'crit';
+type EffectiveTone = 'ok' | 'warn' | 'crit';
 
 export interface EffectiveState {
   tone: EffectiveTone;

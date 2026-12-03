@@ -27,6 +27,27 @@ export function setSuppressAuthRedirect(suppress: boolean) {
 }
 
 /**
+ * Runs a call that re-issues THIS session, with the 401 redirect held.
+ *
+ * Removing your own passkeys bumps your token version: the server signs out
+ * every session and re-issues this one in the same response. A background
+ * poll that lands between the bump and the new cookie sees a 401, and
+ * without the hold it would send the tab to the sign-in page in the middle
+ * of a change that keeps the operator signed in. The hold is released when
+ * the call settles, success or failure, and the earlier state comes back (a
+ * hold already in place, such as the recovery-code screen's, is kept).
+ */
+export async function withAuthRedirectHold<T>(call: () => Promise<T>): Promise<T> {
+  const previous = suppressAuthRedirect;
+  suppressAuthRedirect = true;
+  try {
+    return await call();
+  } finally {
+    suppressAuthRedirect = previous;
+  }
+}
+
+/**
  * A lost session sends the whole tab to the sign-in page, carrying the page
  * on screen as `next` so signing in lands back on it.
  *
@@ -47,7 +68,7 @@ function redirectToLogin() {
   target.location.href = loginUrlFor(here);
 }
 
-export async function getCsrfToken(forceRefresh = false): Promise<string> {
+async function getCsrfToken(forceRefresh = false): Promise<string> {
   if (cachedCsrfToken && !forceRefresh) {
     return cachedCsrfToken;
   }
@@ -187,8 +208,8 @@ export async function apiFetch<T = unknown>(
   }
 
   // A proxy hiccup or a rolling restart answers 502/503/504 for a moment.
-  // Retried with exponential backoff and jitter (the classic console's
-  // schedule: 3 attempts in all), but only for an idempotent method: a POST
+  // Retried with exponential backoff and jitter (3 attempts in all), but
+  // only for an idempotent method: a POST
   // the gateway did forward before failing must not run twice.
   let retried = false;
   for (let attempt = 1; isTransientStatus(res.status) && attempt < TRANSIENT_MAX_ATTEMPTS; attempt++) {
@@ -335,53 +356,6 @@ export interface MeResponse {
   created_at?: string;
   must_change_password: boolean;
   mfa_prompt_dismissed: boolean;
-}
-
-export interface DashboardSummary {
-  generated_at: string;
-  partial?: boolean;
-  // The dashboard handler emits partial_blocks (the failed-block names).
-  partial_blocks?: string[];
-  device_counts: {
-    total: number;
-    online: number;
-    offline: number;
-  };
-  devices: Array<{
-    id: number;
-    name: string;
-    status: string;
-    last_polled?: string;
-  }>;
-  probe_count_active: number;
-  probe_count_pending: number;
-  probe_count_stale: number;
-  syslog_24h: number;
-  trap_24h: number;
-}
-
-export interface SystemHealthSnapshot {
-  status?: string;
-  uptime_seconds?: number;
-  goroutines?: number;
-  memory_alloc_bytes?: number;
-  memory_sys_bytes?: number;
-  db_size_bytes?: number;
-  db_open_connections?: number;
-  active_alerts_count?: number;
-  runtime?: {
-    goroutines?: number;
-    heap_alloc_mb?: number;
-    heap_sys_mb?: number;
-  };
-  db?: {
-    size_bytes?: number;
-    pool?: {
-      open?: number;
-      in_use?: number;
-      idle?: number;
-    };
-  };
 }
 
 export function hasMinRole(userRole: AdminRole | undefined, minRole: AdminRole): boolean {

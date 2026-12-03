@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, KeyRound, Pencil, Shield, Trash2 } from 'lucide-react';
-import { apiFetch, ApiError, setSuppressAuthRedirect, type MeResponse } from '@/lib/api';
+import { apiFetch, ApiError, setSuppressAuthRedirect, withAuthRedirectHold, type MeResponse } from '@/lib/api';
 import { cn, formatDateTime } from '@/lib/utils';
 import { useLeaveGuard } from '@/lib/leave-guard';
 import { passkeyCreateError, passkeyOriginAllowed, passkeySyncLabel } from '@/lib/passkey-config';
@@ -62,7 +62,7 @@ interface PanelProps {
  * the operator has to WAIT (retrying only extends it), while a wrong code is
  * most often a phone whose clock has drifted.
  */
-export function totpVerifyHint(message: string): string {
+function totpVerifyHint(message: string): string {
   if (/too many|locked/i.test(message)) {
     return 'Too many attempts — wait 15 minutes. Your setup is saved; start again from this page.';
   }
@@ -160,8 +160,8 @@ export function TwoFactorCard({
   const [disablePassword, setDisablePassword] = useState('');
   const [disableCode, setDisableCode] = useState('');
   const [declining, setDeclining] = useState(false);
-  // The wizard opens on its explanation (why 2FA, Not now / Set up), as the
-  // classic console's did. The onboarding offer has already shown that
+  // The wizard opens on its explanation (why 2FA, Not now / Set up). The
+  // onboarding offer has already shown that
   // explanation, so a hand-off from it starts at the password.
   const [introDone, setIntroDone] = useState(false);
   const wizardStep = mfaWizardStep({
@@ -254,8 +254,8 @@ export function TwoFactorCard({
   /**
    * The text of the recovery-codes file.
    *
-   * The same shape the classic console wrote (admin-profile.js:640-655):
-   * whose codes they are, that each works once, and then the codes.
+   * Whose codes they are, that each works once, and then the codes, so a
+   * file found later still says what it is.
    */
   const recoveryCodesFile = (): string =>
     [
@@ -277,9 +277,9 @@ export function TwoFactorCard({
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     // The codes are in a file now, but the CONFIRMATION is the operator's
-    // own: only the tick unlocks the panel (and the button). The classic
-    // console unlocked its button on a successful copy/download; here the
-    // tick is the gate, and the hint says what to do first.
+    // own: only the tick unlocks the panel (and the button). A successful
+    // copy or download is not proof the codes were kept, so the tick is the
+    // gate, and the hint says what to do first.
     setCodesTaken(true);
   };
 
@@ -907,15 +907,12 @@ export function PasskeyCard({ me, onChanged }: PanelProps) {
       // Removing a passkey re-issues THIS session and signs out the others.
       // A background poll landing between the two would see a 401 and
       // bounce to the login, so the redirect is held for the call.
-      setSuppressAuthRedirect(true);
-      try {
-        await apiFetch(`/admin/api/passkeys/${removeTarget.id}`, {
+      await withAuthRedirectHold(() =>
+        apiFetch(`/admin/api/passkeys/${removeTarget.id}`, {
           method: 'DELETE',
           body: { password: removePassword, totp_code: removeCode.trim() },
-        });
-      } finally {
-        setSuppressAuthRedirect(false);
-      }
+        }),
+      );
       toast({
         title: 'Passkey removed',
         description: 'Your other sessions were signed out.',

@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /**
  * The data view's rows, whichever view the viewport shows.
@@ -20,27 +20,6 @@ export function dataRows(page: Page, text: string | RegExp): Locator {
 export function dataView(page: Page): Locator {
   const width = page.viewportSize()?.width ?? 0;
   return page.getByTestId(width < 768 ? 'responsive-mobile-cards' : 'responsive-desktop-table');
-}
-
-/**
- * The workspace navigation link.
- *
- * Below the large breakpoint the navigation lives in the mobile drawer, so
- * the link has to be reached through the drawer rather than the sidebar.
- */
-export async function navTo(page: Page, label: string | RegExp): Promise<void> {
-  const width = page.viewportSize()?.width ?? 0;
-  if (width < 1024) {
-    const menu = page.getByLabel('Open navigation menu');
-    if (await menu.isVisible()) {
-      await menu.click();
-      await expect(page.getByRole('dialog')).toBeVisible();
-      await page.getByRole('dialog').getByText(label, { exact: false }).first().click();
-      await expect(page.getByRole('dialog')).toHaveCount(0);
-      return;
-    }
-  }
-  await page.getByRole('link', { name: label }).first().click();
 }
 
 /**

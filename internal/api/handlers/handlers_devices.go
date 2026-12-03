@@ -729,28 +729,6 @@ func (h *Handler) RestoreDevice(c *gin.Context) {
 	respondDevice(c, db, id, device)
 }
 
-// DeleteDevice is the pre-v0.11.239 hard delete of the devices row. It is no
-// longer routed (DELETE /admin/api/devices/:id → RetireDevice); the permanent
-// purge job in a follow-up repurposes the DB method as its final step.
-func (h *Handler) DeleteDevice(c *gin.Context) {
-	db := h.reqDB(c)
-	if !httputil.RequireDB(c, db) {
-		return
-	}
-
-	id, ok := httputil.ParseID(c)
-	if !ok {
-		return
-	}
-
-	if err := db.DeleteDevice(id); err != nil {
-		httputil.InternalError(c, "Failed to delete device", err)
-		return
-	}
-
-	c.JSON(http.StatusOK, response.Message("Device deleted"))
-}
-
 // revealableDeviceSecrets is the whitelist of device credential fields the
 // reveal endpoint may return in plaintext. Anything not listed is rejected, so
 // the endpoint can never be turned into a general field dumper.

@@ -19,7 +19,7 @@ export function linkState(status: string | null | undefined): LinkState {
  * Whether a link's evidence has gone quiet.
  *
  * The poller marks an inferred link "stale" when the rows that produced it
- * stop arriving. It is neither up nor down: the legacy map draws it amber and
+ * stop arriving. It is neither up nor down: the map draws it amber and
  * dashed, so "the evidence is aging" can be told apart from "never known".
  */
 export function isStaleLink(status: string | null | undefined): boolean {
@@ -40,7 +40,7 @@ export interface LinkPalette {
 }
 
 /** The fallback palette, used when the DOM cannot be read. */
-export const DEFAULT_LINK_PALETTE: LinkPalette = {
+const DEFAULT_LINK_PALETTE: LinkPalette = {
   up: '#4ade80',
   down: '#f87171',
   unknown: '#94a3b8',
@@ -76,9 +76,8 @@ export interface TopologyDeviceLike {
  *
  * `/admin/api/devices` is deliberately UNSCOPED (internal/database/devices.go:
  * "GetDevice and GetAllDevices are deliberately NOT scoped"), so the map has
- * to apply the fleet filter itself. The legacy console did the same thing
- * client-side with its `activeDevices()` helper; without it the V2 map drew
- * deleted devices.
+ * to apply the fleet filter itself; without it the map drew deleted
+ * devices.
  */
 export function activeTopologyDevices<T extends TopologyDeviceLike>(
   devices: T[] | undefined | null,
@@ -116,8 +115,8 @@ export interface BundledEdge extends BundleableEdge {
  *
  * Tunnel bundles are down if any member is down, up if any member is up, else
  * the first member's original status — the same down-over-up precedence used
- * for the KPI counters. Bundles of direct links follow the classic map
- * instead: up, else stale, else down, else the first member's status.
+ * for the KPI counters. Bundles of direct links roll up the other way:
+ * up, else stale, else down, else the first member's status.
  */
 export function bundleEdges<T extends BundleableEdge>(
   edges: T[],
@@ -143,8 +142,8 @@ export function bundleEdges<T extends BundleableEdge>(
     }
     const first = members[0];
     const states = members.map((member) => linkState(member.status));
-    // Direct links between one pair are redundant paths, so the classic map
-    // rolls them up up > stale > down: one working link keeps the pair
+    // Direct links between one pair are redundant paths, so the map rolls
+    // them up up > stale > down: one working link keeps the pair
     // connected, and aging evidence ("going quiet", amber) reads differently
     // from a hard down. Tunnel bundles have no stale state and keep the
     // down-over-up precedence of the KPI counters.
@@ -179,11 +178,11 @@ export function bundleEdges<T extends BundleableEdge>(
 /**
  * "Hide DOWN", applied to the edges as they are DRAWN (after bundling).
  *
- * The rule is the legacy map's: an edge whose own status is down is hidden,
+ * The rule: an edge whose own status is down is hidden,
  * and a bundle is judged as a WHOLE — it goes away, sublanes included, only
  * when it is down and no member is up. The bundle's drawn colour is
  * down-over-up (one down member paints it red), but "Hide DOWN" must never
- * take a working tunnel off the map with it: the legacy map rolls a bundle
+ * take a working tunnel off the map with it: the map rolls a bundle
  * with an up member up to up and keeps it. A bundle that stays keeps every
  * sublane (a down member of a working bundle stays visible when the bundle
  * is expanded, because it is part of what the operator opened).
@@ -317,7 +316,7 @@ export interface DeadPeerTunnel {
  * row, its dial-up instance rows and the far end's row — and falls back to the
  * phase1 then the row name, so a row is never keyless.
  */
-export function logicalTunnelKey(t: Pick<VpnMapTunnel, 'tunnel_group' | 'phase1_name' | 'tunnel_name'>): string {
+function logicalTunnelKey(t: Pick<VpnMapTunnel, 'tunnel_group' | 'phase1_name' | 'tunnel_name'>): string {
   return (t.tunnel_group?.trim() || t.phase1_name?.trim() || t.tunnel_name || '').toLowerCase();
 }
 
@@ -330,7 +329,7 @@ export function logicalTunnelKey(t: Pick<VpnMapTunnel, 'tunnel_group' | 'phase1_
  * "up" was borrowed from its connected instance — it is not a connected user
  * on its own.
  */
-export function isConnectedTunnelRow(
+function isConnectedTunnelRow(
   row: Pick<VpnMapTunnel, 'status' | 'status_inferred'>,
 ): boolean {
   if (row.status_inferred) return false;
@@ -340,9 +339,8 @@ export function isConnectedTunnelRow(
 /**
  * Whether an UNMATCHED tunnel row is a CONNECTED remote peer.
  *
- * This is the legacy console's off-net rule (diagram-cytoscape.js
- * offnetConnected, admin-connection-detail.js:85-94), and it is the difference
- * between "somebody is dialled in" and "a config row is sitting there":
+ * This is the off-net rule, and it is the difference between "somebody is
+ * dialled in" and "a config row is sitting there":
  *
  *   - the row must NOT be matched to a monitored device (matched_device_id) —
  *     a matched row is a real tunnel between two devices, not an off-net peer;
@@ -367,9 +365,9 @@ export function isConnectedOffnetTunnel(
 /**
  * How many CONNECTED off-net peers a device has.
  *
- * The legacy console draws one "N connected" line from the device to the
- * Internet cloud for this count. The count is what an operator reads, so it is
- * computed the same way here: unmatched, up and not inferred.
+ * The map draws one "N connected" line from the device to the Internet
+ * cloud for this count. The count is what an operator reads, so it is
+ * computed by the off-net rule: unmatched, up and not inferred.
  */
 export function offnetConnectedCount(
   tunnels: Array<Pick<VpnMapTunnel, 'status' | 'status_inferred' | 'matched_device_id'>> | undefined | null,
@@ -396,8 +394,8 @@ export function tunnelEdgeType(tunnelType: string | undefined): string {
  * The map's per-type link filters.
  *
  * The list is the set of connection types the SERVER accepts (the same
- * allowlist the connection editor offers), grouped the way the legacy console
- * groups them: the four physical/same-site types share one "Direct" button,
+ * allowlist the connection editor offers), grouped by colour: the four
+ * physical/same-site types share one "Direct" button,
  * because they share one colour on the map.
  */
 export interface MapTypeFilter {
@@ -437,8 +435,9 @@ export function mapTypeFilterFor(type: string | undefined): string {
 /**
  * The Internet cloud the off-net peers are drawn against.
  *
- * The legacy console draws ONE cloud node and one "N connected" line per
- * device that has somebody dialled in (diagram-cytoscape.js offnetEdgeData).
+ * The map draws ONE cloud node and one "N connected" line per device that
+ * has somebody dialled in, so a hundred road-warriors do not draw a hundred
+ * lines.
  */
 export const OFFNET_CLOUD_ID = 'cloud-internet';
 
@@ -463,8 +462,7 @@ export interface OffnetEdge {
  * The off-net edges: ONE "N connected" line per device that has a remote
  * peer actually connected.
  *
- * This is the legacy console's rule (diagram-cytoscape.js:80-105,
- * offnetConnected / offnetEdgeData), and it is the difference between
+ * This is the off-net rule, and it is the difference between
  * "somebody is dialled in" and "a config row is sitting there":
  *
  *   - the row must NOT be matched to a monitored device (matched_device_id) -
@@ -559,8 +557,8 @@ export function logicalTunnelStatus(members: Array<Pick<VpnMapTunnel, 'status' |
  * rows draw nothing and are listed instead (once per device and tunnel).
  *
  * An UNMATCHED row (a remote user / an unmonitored peer) draws nothing here
- * either: the legacy console draws those as one "N connected" line per device
- * to the Internet cloud, and only while somebody is connected. See
+ * either: those are drawn as one "N connected" line per device to the
+ * Internet cloud, and only while somebody is connected. See
  * buildOffnetEdges.
  */
 export function buildTunnelEdges(
@@ -606,8 +604,8 @@ export function buildTunnelEdges(
       let targetId = remoteDevice;
       if (!targetId) {
         // An UNMATCHED row (no matched_device_id) is an OFF-NET peer: a remote
-        // user, or a peer this system does not monitor. The legacy console
-        // draws those as ONE "N connected" line per device to the Internet
+        // user, or a peer this system does not monitor. Those are drawn
+        // as ONE "N connected" line per device to the Internet
         // cloud - and only while somebody is actually connected. An idle
         // dial-up phase 1 is a config row with no SA, so it must not become a
         // red "remote peer" diamond nor be counted in the Down KPI.
@@ -659,8 +657,8 @@ export function buildTunnelEdges(
 }
 
 /**
- * Whether a tunnel row's byte counters are an OBSERVATION. Mirrors the legacy
- * console's tunnelCountersObserved: non-zero counters always are; a zero pair
+ * Whether a tunnel row's byte counters are an OBSERVATION: non-zero counters
+ * always are; a zero pair
  * is only when the row itself claims a state. A config row counts nothing —
  * and neither does a config row whose "up" was taken from a dial-up instance
  * (status_inferred) — so its 0/0 renders as a dash, never as "0 B" of traffic.
@@ -863,10 +861,10 @@ export type DeviceTapTarget = 'alerts' | 'tunnels';
 /**
  * What a tap on a device node opens.
  *
- * The classic map gave a device two targets in one click: the VPN line of the
- * node opened its tunnel panel, and anywhere else on the device went straight
+ * A device has two targets in one click: the VPN line of the
+ * node opens its tunnel panel, and anywhere else on the device goes straight
  * to its open alerts - the same place a NOC card leads, so "click a device"
- * meant the same thing everywhere. A device with no tunnels has no VPN line,
+ * means the same thing everywhere. A device with no tunnels has no VPN line,
  * so every tap on it is an alerts tap.
  *
  * `y` is the tap's model coordinate; `labelTop` / `labelBottom` bound the

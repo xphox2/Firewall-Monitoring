@@ -27,9 +27,9 @@ function Card({
 }
 
 /**
- * A panel with nothing to show, saying why. V1 drew every panel and put the
+ * A panel with nothing to show, saying why. Every panel is drawn with the
  * reason in it ("Enable SSH polling…", "requires FortiGate REST API…"), so
- * an operator could tell "not collected" from "not supported" and knew what
+ * an operator can tell "not collected" from "not supported" and knows what
  * to turn on.
  */
 function EmptyCard({ title, hint }: { title: string; hint: string }) {
@@ -40,7 +40,7 @@ function EmptyCard({ title, hint }: { title: string; hint: string }) {
   );
 }
 
-/** The collection hints of the empty panels (V1's wording). */
+/** The collection hints of the empty panels. */
 export const PANEL_EMPTY_HINTS = {
   cpu: 'Awaiting processor data from the poller…',
   disks: 'Awaiting disk/load data from the poller…',
@@ -149,9 +149,9 @@ export function LoadAveragePanel({ load }: { load: any }) {
 
 export function SecurityStatsPanel({ stats }: { stats: any }) {
   if (!stats) return <EmptyCard title="Security Inspection Counters" hint={PANEL_EMPTY_HINTS.security} />;
-  // The counters V1 showed, grouped as V1 grouped them
-  // (cmd/api/static/js/admin-device-detail.js:1660-1685). The HTTP / SMTP
-  // antivirus split and the three lower IPS severities were dropped by V2.
+  // The counters, grouped by inspection engine. The HTTP / SMTP antivirus
+  // split and the three lower IPS severities are shown too: a panel without
+  // them hid where the detections came from.
   const groups: Array<{ title: string; rows: Array<[string, unknown, string?]> }> = [
     {
       title: 'Antivirus',
@@ -283,8 +283,7 @@ export function HAPanel({ rows }: { rows: any[] }) {
                 Which member is the PRIMARY one. The server reports the
                 primary's serial in `master_serial` on EVERY member row
                 (internal/models/models.go:318), so the primary is the row
-                whose member_serial equals it (V1:
-                cmd/api/static/js/admin-device-detail.js:1623, 1633).
+                whose member_serial equals it.
               */}
               <th scope="col" className="px-2 py-1.5">Role</th>
             </tr>
@@ -317,8 +316,8 @@ export function HAPanel({ rows }: { rows: any[] }) {
                 </td>
                 <td className="px-2 py-1.5 text-right">{Math.round(ha.cpu_usage ?? 0)}%</td>
                 <td className="px-2 py-1.5 text-right">{Math.round(ha.memory_usage ?? 0)}%</td>
-                {/* The same conversion V1 made for its "Network (kbps)"
-                    column (cmd/api/static/js/admin-device-detail.js:1630). */}
+                {/* The reported value divided by 1000, for the column's
+                    "Network (kbps)" unit. */}
                 <td className="px-2 py-1.5 text-right">
                   {ha.network_usage ? (Number(ha.network_usage) / 1000).toFixed(1) : '0'}
                 </td>
@@ -386,7 +385,7 @@ export function SdwanPanel({ rows }: { rows: any[] }) {
                 {/*
                   A missing measurement is a dash, not "0.0 ms": a member
                   that reports nothing is not a member with a perfect link.
-                  The thresholds are V1's (latency 100 / 200 ms, loss 1 / 5 %).
+                  The thresholds: latency 100 / 200 ms, loss 1 / 5 %.
                 */}
                 <td
                   className={cn(
@@ -481,12 +480,11 @@ export function PingSlaPanel({ rows }: { rows: any[] }) {
  *
  * The server returns the twenty most recent alerts
  * (internal/api/handlers/handlers_devices.go — GetDeviceDetail, the
- * `recent_alerts` block, which limits to 20) and V1 showed all of them
- * (cmd/api/static/js/admin-device-detail.js:1521-1556). V2 showed the first
- * TEN, so half the history was dropped.
+ * `recent_alerts` block, which limits to 20) and all of them are shown:
+ * showing only the first TEN dropped half the history.
  *
- * The severity filter and the search box are V1's too, and the "view all
- * alerts" link is the pivot to the device's full history.
+ * The severity filter and the search box narrow the twenty, and the "view
+ * all alerts" link is the pivot to the device's full history.
  */
 export function RecentAlertsPanel({
   alerts,

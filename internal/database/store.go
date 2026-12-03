@@ -255,7 +255,6 @@ type IPSecStore interface {
 // DeviceStore covers device CRUD and probe-scoped device lookups.
 type DeviceStore interface {
 	CreateDevice(device *models.Device) error
-	DeleteDevice(id uint) error
 	GetDevice(id uint) (*models.Device, error)
 	GetAllDevices() ([]models.Device, error)
 	GetActiveDevices() ([]models.Device, error)
@@ -318,7 +317,6 @@ type AlertStore interface {
 	AcknowledgeAlertEnhanced(id uint, notes string) error
 	AcknowledgeAlertsBulk(ids []uint, notes string) (int64, error)
 	AcknowledgeAlertsByFilter(f AlertFilter, notes string) (int64, error)
-	GetAlerts(limit int, acknowledged *bool) ([]models.Alert, error)
 	UpdateAlertNotes(id uint, notes string) error
 	SnoozeAlert(id uint, until time.Time, by, reason string) error
 	SnoozeAlertsBulk(ids []uint, until time.Time, by, reason string) (int64, error)

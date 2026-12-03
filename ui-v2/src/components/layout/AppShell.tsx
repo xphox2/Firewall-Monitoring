@@ -434,8 +434,8 @@ export function AppShell() {
             phone rather than dropping the collectors and the syslog count.
           */}
           {/*
-            The whole strip is the live region, as V1's rail was (role=status
-            on the rail): a change in the verdict, the collector count or the
+            The whole strip is the live region (role=status): a change in
+            the verdict, the collector count or the
             24 h syslog count is announced. Not atomic, so only the readout
             that changed is read — and a 30-second poll that changes nothing
             touches no text, so it is not announced at all.

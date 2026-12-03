@@ -71,7 +71,7 @@ export interface TimeSeriesChartProps {
  * `tzDate`. The hover readout already used the console's display timezone,
  * so the ticks and the readout disagreed by the operator's UTC offset.
  */
-export function chartAxisTimezone(tz: string | null | undefined): string | undefined {
+function chartAxisTimezone(tz: string | null | undefined): string | undefined {
   if (!tz || tz === 'local') return undefined;
   return isSupportedTimezone(tz) ? tz : undefined;
 }
@@ -104,9 +104,8 @@ function resolveColour(value: string, fallback: string): string {
 }
 
 /**
- * uPlot wrapper used by every V2 time-series chart. The classic console uses
- * uPlot too, so the axis/grid palette and interaction model stay identical
- * without adding a second charting engine to the bundle. Supports line and bar
+ * uPlot wrapper used by every time-series chart, so the axis/grid palette
+ * and interaction model are the same everywhere. Supports line and bar
  * series, secondary right-hand scales, per-series units, zero-anchored bar
  * scales, and an opt-in cursor hover readout.
  */
@@ -131,7 +130,7 @@ export function TimeSeriesChart({
   const { theme } = useTheme();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   // Series hidden from the legend, by label: kept across a reload of the
-  // data (a poll, a new range), as the classic console's legend did.
+  // data (a poll, a new range), so a poll never undoes the operator's choice.
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
@@ -438,8 +437,8 @@ export function TimeSeriesChart({
         * is actually shown, so a fast load never jumps the layout.
         *
         * A REFETCH (data already on screen, new range loading) keeps the old
-        * chart and dims it under the overlay, which is what V1 did: swapping
-        * it for a spinner would lose the operator's place.
+        * chart and dims it under the overlay: swapping it for a spinner would
+        * lose the operator's place.
         */}
       <div className="fwmon-load-host" ref={loadHostRef}>
         {isLoading && !hasData ? (

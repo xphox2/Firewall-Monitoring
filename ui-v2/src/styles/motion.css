@@ -1,23 +1,20 @@
 /*
- * Motion primitives ported from the V1 console.
+ * The console's motion primitives: the loading and progress visuals.
  *
- * The V2 console had no loading or motion layer at all: every loading state
- * was static grey text or a rendered zero, and no animated graph existed
- * anywhere in ui-v2/src. These are the V1 visuals, re-expressed against V2's
- * token set (the `--fwmon-*` variables are the same ones V1 used, so the
- * colours carry over unchanged).
+ * Without them every loading state was static grey text or a rendered zero,
+ * which an operator cannot tell from a real answer. They are drawn against
+ * the `--fwmon-*` token set, so they follow the theme.
  *
- * Every rule here has a targeted `prefers-reduced-motion` counterpart. V1
- * deliberately did NOT kill all animation - its design note is "we don't kill
- * ALL animation - very short transitions (<=80ms) ... are kept" - so a blanket
- * `* { animation: none }` would have been wrong, and would also have killed
- * the meaningful motion V2 already had (the SSE connected pulse, the save-bar
- * ping, the button spinners).
+ * Every rule here has a targeted `prefers-reduced-motion` counterpart. Not
+ * all animation is killed: very short transitions (<=80ms) are kept, so a
+ * blanket `* { animation: none }` would be wrong, and would also kill the
+ * meaningful motion elsewhere (the SSE connected pulse, the save-bar ping,
+ * the button spinners).
  */
 
 @layer components {
   /* ---------------------------------------------------------------- spinner
-   * Ports V1's `.fwmon-spinner` (web/admin/admin.html:38-39): a 14px ring
+   * A 14px ring
    * with a 2px border whose top edge is the accent colour.
    */
   .fwmon-spinner {
@@ -37,54 +34,9 @@
     }
   }
 
-  /* -------------------------------------------------------------- skeleton
-   * Ports V1's `.dash-skeleton` (cmd/api/static/css/admin-design-system.css:
-   * 1392-1405): module bodies show their SHAPE while the first payload is
-   * still in flight, rather than the whole grid collapsing to one centred
-   * spinner. Three staggered bars, the second and third narrower.
-   */
-  .dash-skeleton {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 4px 0;
-  }
-
-  .dash-skeleton > span {
-    display: block;
-    height: 10px;
-    border-radius: 4px;
-    background: var(--fwmon-panel-bg);
-    border: 1px solid var(--fwmon-border);
-    animation: dash-skeleton-pulse 1.4s ease-in-out infinite;
-  }
-
-  .dash-skeleton > span:nth-child(2) {
-    width: 78%;
-    animation-delay: 0.15s;
-  }
-
-  .dash-skeleton > span:nth-child(3) {
-    width: 55%;
-    animation-delay: 0.3s;
-  }
-
-  @keyframes dash-skeleton-pulse {
-    0%,
-    100% {
-      opacity: 0.45;
-    }
-    50% {
-      opacity: 0.9;
-    }
-  }
-
   /* ------------------------------------------------------------ status dot
-   * Ports V1's `.pulse-dot` (cmd/api/static/css/admin-shared.css:966-991).
-   *
-   * V1's `@keyframes pulse` hard-coded a GREEN glow for every pulsing state,
-   * so the amber `.pending` dot glowed green. The glow colour is a custom
-   * property here, so each state glows in its own colour.
+   * The glow colour is a custom property, so each state glows in its own
+   * colour: a hard-coded green glow made the amber `.pending` dot glow green.
    */
   .pulse-dot {
     --dot-glow: transparent;
@@ -128,8 +80,7 @@
   }
 
   /* --------------------------------------------------------- loading overlay
-   * Ports V1's `.fwmon-chart-overlay` (admin-design-system.css:443-486): a
-   * dimmer over the kept content plus a floating panel with the spinner, the
+   * A dimmer over the kept content plus a floating panel with the spinner, the
    * label, an elapsed counter and a Cancel button.
    */
   .fwmon-chart-overlay {
@@ -151,7 +102,7 @@
   }
 
   /* An overlay that does not dim: the content behind it stays fully legible
-   * (V1's `.fwmon-chart-notice-plain`, used over a results table). */
+   * (used over a results table, which must stay readable while it reloads). */
   .fwmon-chart-overlay--plain::before {
     display: none;
   }
@@ -199,8 +150,7 @@
   }
 
   /* --------------------------------------------------------- chart loading
-   * Ports V1's `.chart-loading` (admin-design-system.css:488-513): a pulsing
-   * dot beside the text, not a bare string.
+   * A pulsing dot beside the text, not a bare string.
    */
   .chart-loading {
     display: flex;
@@ -236,7 +186,7 @@
   }
 
   /* --------------------------------------------------------------- gauge
-   * Ports V1's `.gauge` / `.gauge-fill` (admin-shared.css:1311-1346).
+   * A semicircular dial whose fill sweeps to the value.
    */
   .gauge {
     position: relative;
@@ -275,9 +225,9 @@
   }
 
   /* ------------------------------------------------------- NOC feed arrival
-   * V1's `.fwmon-noc-feed-new` (admin-flows.css:641): a row that arrived since
-   * the last refresh slides in under an accent wash, once. A one-shot
-   * entrance, so it is stopped (not kept) for reduced motion as V1 did.
+   * A row that arrived since the last refresh slides in under an accent
+   * wash, once. The slide moves a whole row, so it is stopped (not kept) for
+   * reduced motion.
    */
   .fwmon-noc-feed-new {
     animation: fwmon-noc-feed-in 0.6s ease-out;
@@ -300,7 +250,7 @@
 /* ---------------------------------------------------------------------
  * Reduced motion.
  *
- * Targeted, per V1's approach: the long, looping, decorative motions are
+ * Targeted: the long, looping, decorative motions are
  * stopped; short transitions (<=80ms) and one-shot entrances are kept,
  * because stopping them makes an interface feel broken rather than calm.
  *
@@ -308,11 +258,6 @@
  * entirely, so the bridge particles are gated in JavaScript instead.
  */
 @media (prefers-reduced-motion: reduce) {
-  .dash-skeleton > span {
-    animation: none;
-    opacity: 0.6;
-  }
-
   .fwmon-chart-overlay {
     animation: none;
   }
@@ -328,9 +273,8 @@
   }
 
   /*
-   * V1 killed the spinner outright ("the legacy console has no reduced-motion
-   * rule for it anywhere in the codebase" - admin-ipsec.css:649). A stopped
-   * ring reads as a static circle, which is the honest answer for a
+   * The spinner is stopped outright. A stopped ring reads as a static
+   * circle, which is the honest answer for a
    * reduced-motion user: the surrounding text says what is happening.
    */
   .fwmon-spinner {

@@ -465,7 +465,7 @@ export function StorageWorkspace() {
       {
         id: 'volume',
         header: 'Current Volume',
-        // The legacy table hid this below `lg`, so it starts there - not
+        // The column starts at its own breakpoint - not
         // at `xl`, which is where the shared view's blanket option hides a
         // column.
         meta: { hideUntil: 'sm' },
@@ -534,7 +534,7 @@ export function StorageWorkspace() {
       {
         id: 'category',
         header: 'Category',
-        // The legacy table hid this below `lg`, so it starts there - not at
+        // The column shows from `lg` - not at
         // `xl`, which is where the shared view's blanket option hides a
         // column.
         meta: { hideUntil: 'lg' },
@@ -714,8 +714,7 @@ export function StorageWorkspace() {
    */
   const editArchiveField = (key: string, value: string) => {
     setArchEdits((prev) => ({ ...prev, [key]: value }));
-    // Editing a field after "revert" keeps the edit instead (the V1 console
-    // did the same, admin-archive-settings.js:561-567). The draft sends a
+    // Editing a field after "revert" keeps the edit instead. The draft sends a
     // reverted key as a revert only, so without this the typed value stayed
     // on screen and was silently dropped by the save.
     setArchReverts((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
@@ -745,9 +744,8 @@ export function StorageWorkspace() {
   /*
    * The draft the form sends: the keys the operator CHANGED.
    *
-   * The V1 console sent only those
-   * (cmd/api/static/js/admin-archive-settings.js, `draft()`), and the server
-   * applies them ON TOP of the configuration in effect. Sending every field
+   * Only those are sent, and the server applies them ON TOP of the
+   * configuration in effect. Sending every field
    * is not the same thing: the server refuses a blank bool or int
    * ("ARCHIVE_MIN_AGE_HOURS needs a value"), so a field nobody touched could
    * fail the whole request.
@@ -828,9 +826,8 @@ export function StorageWorkspace() {
       /*
        * The draft: the keys the operator CHANGED.
        *
-       * The V1 console sent only those
-       * (cmd/api/static/js/admin-archive-settings.js, `draft()`), and the
-       * server applies them ON TOP of the configuration in effect. Sending
+       * Only those are sent, and the server applies them ON TOP of the
+       * configuration in effect. Sending
        * every field is not the same thing: the server refuses a blank bool
        * or int ("ARCHIVE_MIN_AGE_HOURS needs a value"), so a field nobody
        * touched could fail the whole request.
@@ -2134,10 +2131,9 @@ function ArchiveGatePanel({
   /**
    * The parked chunks (the archive status's `needs_attention`).
    *
-   * The ONE list of parked chunks: the V1 console showed them once, in the
-   * status card, with the mismatch count, the "holds deletes" badge, the
-   * error and the Reset button (admin-archive-status.js:349-353). The V2
-   * console listed them TWICE — here (with the Reset) and in the details
+   * The ONE list of parked chunks, in the status card, with the mismatch
+   * count, the "holds deletes" badge, the error and the Reset button. They
+   * were once listed TWICE — here (with the Reset) and in the details
    * (with the mismatch count) — so a chunk parked on a table with a mismatch
    * appeared in two places and the operator could not tell which list was
    * the real one.

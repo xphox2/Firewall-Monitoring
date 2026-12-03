@@ -11,16 +11,6 @@ func (d *Database) SaveAlert(alert *models.Alert) error {
 	return d.db.Create(alert).Error
 }
 
-func (d *Database) GetAlerts(limit int, acknowledged *bool) ([]models.Alert, error) {
-	var alerts []models.Alert
-	query := d.db.Order("timestamp DESC").Limit(limit)
-	if acknowledged != nil {
-		query = query.Where("acknowledged = ?", *acknowledged)
-	}
-	err := query.Find(&alerts).Error
-	return alerts, err
-}
-
 func (d *Database) AcknowledgeAlert(id uint) error {
 	return d.db.Model(&models.Alert{}).Where("id = ?", id).Update("acknowledged", true).Error
 }

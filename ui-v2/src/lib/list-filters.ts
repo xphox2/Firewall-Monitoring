@@ -92,6 +92,3 @@ export function buildTrapQuery(
  * bigger request is capped rather than refused.
  */
 export const LIST_PAGE_SIZE = 100;
-
-/** The server's page-size ceiling. */
-export const LIST_MAX_PAGE_SIZE = 500;

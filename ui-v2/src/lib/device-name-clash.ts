@@ -84,8 +84,7 @@ export function isNameInUseConflict(err: unknown): boolean {
 
 /**
  * The name the console offers as the default when a restore has to be
- * renamed (V1's default: `<name>-old`,
- * cmd/api/static/js/admin-device-detail.js:242).
+ * renamed: `<name>-old`, which says which of the two is the earlier device.
  */
 export function defaultRestoreName(name: string | null | undefined): string {
   return `${name || 'device'}-old`;

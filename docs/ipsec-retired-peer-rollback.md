@@ -8,8 +8,8 @@ record carries a `FailReason` (so a live end that could not be built keeps its r
 generic one), and the V2 map LISTS the tunnels whose peer is decommissioned below the map instead of
 drawing them (the plan assumed a device VPN panel that ui-v2 does not have).
 
-> **Historical record.** This plan predates v0.11.483, which deleted the first (V1) admin console.
-> Where it mentions "the legacy console", it describes that console as it was when the plan was
+> **Historical record.** This plan predates v0.11.483, which deleted the first admin console.
+> Where it mentions "the first console", it describes that console as it was when the plan was
 > written; its source citations were dropped with its files. The console is `ui-v2/` now (served
 > at `/admin/v2`).
 
@@ -33,7 +33,7 @@ leaves the "provisioned" set — so the phantom peers are **re-created every 5 m
 aging out.
 
 The operator cannot even start the cleanup from V2: the ui-v2 IPSec tab wires only
-`preflight` / `deploy` / `recheck`. Only the legacy console's IPSec page has a Rollback button.
+`preflight` / `deploy` / `recheck`. Only the first console's IPSec page had a Rollback button.
 
 ## 2. Decisions taken (operator-confirmed)
 
@@ -259,7 +259,7 @@ terminal rules, three callers. Rules preserved verbatim:
   (`degraded|up|down|error|rollback_failed|deploying` — mirrors the server), behind a
   `ConfirmDialog` stating exactly what it removes.
 - After the POST, poll `GET /admin/api/ipsec/tunnels/:id/deploy` until a terminal
-  (`rolled_back` / `rollback_failed`), then refresh. The legacy console's IPSec page already has
+  (`rolled_back` / `rollback_failed`), then refresh. The first console's IPSec page already had
   this flow — mirror it.
 
 ## 9. Part 6 — Bulk endpoint for the orphaned set
@@ -359,9 +359,9 @@ route is in the allow-list.
    Part 4 removes the phantom nodes for anything still outstanding.
 5. The operator then deletes the orphaned tunnel rows (now deletable — the record is cleared).
 
-**Legacy console:** the legacy map shows the same
-symptom as a *count* (`VPN up/total`, `down`) rather than as phantom nodes, and stale rows inflate
-it for up to 3 hours. The legacy console is out of scope; the count self-corrects.
+**First console:** its map showed the same
+symptom as a *count* (`VPN up/total`, `down`) rather than as phantom nodes, and stale rows inflated
+it for up to 3 hours. It is out of scope; the count self-corrects.
 
 ## 14. Review outcome — DeepSeek V4 Pro (read-only), 2026-10-24
 

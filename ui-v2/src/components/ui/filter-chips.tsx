@@ -7,8 +7,7 @@ export interface FilterChip {
 
 /**
  * The active filters at a glance, each removable on its own, plus Clear all.
- * (V1's filter chip strip, `admin-controls.js`.) Renders nothing when no
- * filter is set.
+ * Renders nothing when no filter is set.
  */
 export function FilterChips({
   chips,

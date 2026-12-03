@@ -75,9 +75,8 @@ function VerifiedCell({ row }: { row: ArchiveStreamRow }) {
         The age of the last check, TICKING.
         It was the absolute instant, which never changed: the operator read
         "checked 07:00 UTC" and could not tell whether that was a second ago
-        or an hour ago. The V1 console rewrote it every second
-        (admin-archive-status.js:246), so it says how long ago the check
-        was and moves with the clock.
+        or an hour ago. It is rewritten every second, so it says how long
+        ago the check was and moves with the clock.
       */}
       {row.last_verified_at ? (
         <div className="font-mono text-[10px] text-text-faint">

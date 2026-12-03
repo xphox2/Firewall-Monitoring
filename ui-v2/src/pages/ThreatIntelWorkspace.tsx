@@ -644,7 +644,7 @@ function IndicatorsSection() {
   });
   const { isLoading, error: searchErrorObj, refetch: refetchSearch } = searchQuery;
   // Cancel and a failed search put the controls back to the search whose
-  // results are on screen, and say so with Retry (V1's indicator search).
+  // results are on screen, and say so with Retry.
   const searchLoad = useFilterLoad({
     query: searchQuery,
     queryKey: searchKey,

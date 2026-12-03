@@ -294,13 +294,28 @@ func TestPasskeyUI_ReissueHoldsAuthRedirect(t *testing.T) {
 	if !strings.Contains(api, "if (res.status === 401 && !options.skipAuthRedirect && !suppressAuthRedirect) {") {
 		t.Error("apiFetch no longer honours setSuppressAuthRedirect on 401")
 	}
+	// The hold is withAuthRedirectHold, which releases it in a finally
+	// whatever the call does (pinned below and by the vitest suite).
+	hold := section(t, "api.ts withAuthRedirectHold", api, "export async function withAuthRedirectHold<T>(", "\n}\n")
+	for _, sig := range []string{
+		"suppressAuthRedirect = true;",
+		"return await call();",
+		"} finally {\n    suppressAuthRedirect = previous;",
+	} {
+		if !strings.Contains(hold, sig) {
+			t.Errorf("withAuthRedirectHold missing %q", sig)
+		}
+	}
 	remove := section(t, "security-panels.tsx remove", passkeyCard(t), "const remove = async () => {", "toast({\n        title: 'Passkey removed',")
-	held := section(t, "security-panels.tsx remove (held)", remove, "setSuppressAuthRedirect(true);", "setSuppressAuthRedirect(false);")
+	held := section(t, "security-panels.tsx remove (held)", remove, "await withAuthRedirectHold(() =>", "),\n      );")
 	if !strings.Contains(held, "method: 'DELETE',") {
 		t.Error("security-panels.tsx: the passkey DELETE must run while the auth redirect is held")
 	}
-	if !strings.Contains(remove, "} finally {\n        setSuppressAuthRedirect(false);") {
-		t.Error("security-panels.tsx: the auth redirect hold must be released in a finally")
+	// The Users page: removing your OWN passkeys re-issues your session too.
+	users := readRepoFile(t, "ui-v2/src/pages/SystemWorkspace.tsx")
+	bulk := section(t, "SystemWorkspace.tsx removePasskeysMutation", users, "const removePasskeysMutation = useMutation({", "onSuccess:")
+	if !strings.Contains(bulk, "!me || id === me.id ? withAuthRedirectHold(call) : call()") {
+		t.Error("SystemWorkspace.tsx: removing your own passkeys must run with the auth redirect held")
 	}
 }
 
@@ -322,7 +337,7 @@ func TestPasskeyUI_ConfigFetchTimesOut(t *testing.T) {
 			t.Errorf("fetchPasskeyLoginConfig missing timeout signal %q", sig)
 		}
 	}
-	if !regexp.MustCompile(`export const PASSKEY_CONFIG_TIMEOUT_MS = [1-9]_?[0-9]{3};`).MatchString(ts) {
+	if !regexp.MustCompile(`(?:export )?const PASSKEY_CONFIG_TIMEOUT_MS = [1-9]_?[0-9]{3};`).MatchString(ts) {
 		t.Error("passkey-config.ts: PASSKEY_CONFIG_TIMEOUT_MS must be a few seconds")
 	}
 }

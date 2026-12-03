@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { installApiMocks, type ApiHandler } from './mocks';
 
-// The V2 IPSec tab used to answer Preflight / Deploy / Recheck / Rollback with a
+// The IPSec tab used to answer Preflight / Deploy / Recheck / Rollback with a
 // toast and nothing else: the preflight result was never read, a deploy was
-// never polled (so it sat at "deploying" until somebody opened the legacy
-// console), and the rollback polled silently. These specs pin the progress
+// never polled (so it sat at "deploying" until another reader advanced it),
+// and the rollback polled silently. These specs pin the progress
 // panel that replaced the toasts, frame by frame, against the shapes the
 // server sends — including the frames a reader only sees when SOMEBODY ELSE
 // (the background advancer, another tab) won the transition.

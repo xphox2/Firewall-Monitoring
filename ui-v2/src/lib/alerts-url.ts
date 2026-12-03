@@ -1,18 +1,14 @@
 /**
  * The alerts page's URL-backed filters.
  *
- * The legacy console kept the filter state in the query string: it read it
- * out of the URL on load (`stateFromURL`,
- * cmd/api/static/js/admin-controls.js:150-167) and wrote it back on every
- * change (`syncURL`, :169-185). A bookmarked or shared filtered view
- * survived a reload, and the Back button walked the filters.
+ * The filter state lives in the query string: it is read out of the URL on
+ * load and written back on every change, so a bookmarked or shared filtered
+ * view survives a reload and the Back button walks the filters.
  *
- * The V2 console kept the filters in component state, so a copied link
- * opened an unfiltered page and the Back button left the page instead of
- * undoing the last filter change.
+ * Kept in component state, a copied link opened an unfiltered page and the
+ * Back button left the page instead of undoing the last filter change.
  *
- * The keys are the ones the legacy console used
- * (cmd/api/static/js/admin-main.js:5085-5109) and the ones the server
+ * The keys are the ones links already in circulation carry and the ones the server
  * accepts (internal/api/handlers/handlers_analytics.go, applyAlertFilters):
  *
  *   device_id, site_id, alert_type, severity, acknowledged
@@ -26,11 +22,11 @@
  * move the operator off the tab they are on.
  */
 
-/** The severities the page offers — the same three the legacy console had. */
-export const ALERT_SEVERITY_VALUES = ['critical', 'warning', 'info'] as const;
+/** The severities the page offers. */
+const ALERT_SEVERITY_VALUES = ['critical', 'warning', 'info'] as const;
 
 /** The acknowledgement states the server's `acknowledged` filter accepts. */
-export const ALERT_ACKNOWLEDGED_VALUES = ['true', 'false'] as const;
+const ALERT_ACKNOWLEDGED_VALUES = ['true', 'false'] as const;
 
 /**
  * The site filter's "no site" sentinel.
@@ -182,10 +178,10 @@ export function writeAlertUrlFilters(
 }
 
 /** The statistics windows the page offers, in hours. */
-export const ALERT_HOURS_VALUES = [1, 6, 12, 24, 168, 720] as const;
+const ALERT_HOURS_VALUES = [1, 6, 12, 24, 168, 720] as const;
 
 /** The window the page opens with. */
-export const ALERT_DEFAULT_HOURS = 24;
+const ALERT_DEFAULT_HOURS = 24;
 
 /**
  * The statistics window the URL names.

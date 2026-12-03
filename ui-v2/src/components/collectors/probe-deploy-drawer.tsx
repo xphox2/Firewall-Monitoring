@@ -59,9 +59,8 @@ export interface ProbeDeployDrawerProps {
 /**
  * The collector's deploy information.
  *
- * The legacy console had a "Deploy Info" modal that showed the environment
- * block an operator pastes into the collector, and a "Regenerate Key"
- * button for the case where the key was lost.
+ * The environment block an operator pastes into the collector, and a
+ * "Regenerate Key" button for the case where the key was lost.
  *
  * The block is composed on the client — the server has no deploy-env
  * endpoint — and the key is shown ONCE, at creation: every later read

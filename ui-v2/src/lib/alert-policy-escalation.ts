@@ -21,15 +21,13 @@ export const ESCALATION_CHANNELS = [
   'teams',
 ] as const;
 
-export type EscalationChannel = (typeof ESCALATION_CHANNELS)[number];
-
 export interface EscalationStepDraft {
   afterMinutes: string;
   channels: string[];
   recipients: string;
 }
 
-export const MAX_ESCALATION_STEPS = 10;
+const MAX_ESCALATION_STEPS = 10;
 
 export function emptyEscalationStep(afterMinutes = 5): EscalationStepDraft {
   return { afterMinutes: String(afterMinutes), channels: [], recipients: '' };

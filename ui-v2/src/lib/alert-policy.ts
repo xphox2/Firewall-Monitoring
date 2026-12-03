@@ -13,7 +13,7 @@
 export const REDACTED_MASK = '********';
 
 /** One rule of a policy — `models.AlertRule` on the wire. */
-export interface AlertPolicyRule {
+interface AlertPolicyRule {
   alert_type: string;
   enabled?: boolean;
   severity?: string;
@@ -84,7 +84,7 @@ export interface AlertPolicyDraft {
   escalationSteps?: string;
 }
 
-/** A positive integer, or the fallback. Mirrors V1's `parseInt(x) || n`. */
+/** A positive integer, or the fallback (blank, zero or not a number). */
 function positiveInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === '') return fallback;
   const value = Number(raw);
@@ -93,7 +93,7 @@ function positiveInt(raw: string | undefined, fallback: number): number {
 }
 
 /** The cooldown of a new profile — the model's column default. */
-export const DEFAULT_COOLDOWN_MINUTES = 5;
+const DEFAULT_COOLDOWN_MINUTES = 5;
 
 /**
  * Build the PUT/POST body for a notification profile.

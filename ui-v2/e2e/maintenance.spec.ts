@@ -64,7 +64,7 @@ test('schedules a weekly recurring maintenance window', async ({ page }) => {
   expect(String(posted[0].end_time)).toMatch(/Z$/);
 });
 
-// Four states, as the classic console: a series that has started and is
+// Four states: a series that has started and is
 // between occurrences reads "Recurring", not "Scheduled".
 test('labels each window active, scheduled, recurring or expired', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-12-02T15:00:00Z'));

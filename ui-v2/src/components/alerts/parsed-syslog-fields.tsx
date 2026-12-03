@@ -30,7 +30,7 @@ function appRiskTone(risk: string): string {
 }
 
 /**
- * The classic console's "Parsed Syslog Fields" panel: key/value extraction for
+ * The "Parsed Syslog Fields" panel: key/value extraction for
  * syslog-sourced alerts (metric_name === 'syslog'). Renders nothing when the
  * message has no recognisable fields, so non-syslog alerts are untouched.
  */

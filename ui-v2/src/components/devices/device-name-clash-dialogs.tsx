@@ -21,9 +21,6 @@ import type { RetiredNameClash } from '@/lib/device-name-clash';
  *   - CREATE A NEW device that REUSES the name. The create is re-posted
  *     with `reuse_name: true`; the retired device keeps its own history.
  *   - CANCEL, which leaves the form open so another name can be picked.
- *
- * This is V1's `AC.choose` (cmd/api/static/js/admin-common.js:1326-1338,
- * called from cmd/api/static/js/admin-main.js:3313).
  */
 export function NameClashDialog({
   open,
@@ -107,8 +104,7 @@ export function NameClashDialog({
  * with a 409 "device name already in use"
  * (internal/api/handlers/handlers_devices.go — RestoreDevice). The console
  * then asks for a new name and re-posts the restore with it, so the restore
- * and the rename land in one statement (V1:
- * cmd/api/static/js/admin-device-detail.js:237-256).
+ * and the rename land in one statement.
  */
 export function RenameOnRestoreDialog({
   open,

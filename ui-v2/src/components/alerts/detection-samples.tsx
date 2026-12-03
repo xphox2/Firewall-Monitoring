@@ -28,8 +28,8 @@ export function DetectionSamples({ srcAddr, dstAddr, dstPort }: DetectionSamples
     staleTime: 60_000,
   });
   const rows = useMemo(() => data ?? [], [data]);
-  // The same enrichment as the Flows sample table (V1's shared
-  // flowSamplesTable): a country flag and the ASN beside each address.
+  // The same enrichment as the Flows sample table: a country flag and the
+  // ASN beside each address.
   const addresses = useMemo(() => rows.flatMap((row) => [row.src_addr, row.dst_addr]), [rows]);
   const geoMap = useGeoLookup(addresses);
 

@@ -280,8 +280,8 @@ export function EventFilterBar({
   const chips = [...ownChips, ...extraChips];
 
   /*
-   * The order is the one the operator already knows from the old console:
-   * the selects, then the page's own controls, then the free-text boxes,
+   * The order is the same on every page, so an operator finds each control
+   * where they expect it: the selects, then the page's own controls, then the free-text boxes,
    * then Clear, and the refresh at the far end of the row.
    */
   return (

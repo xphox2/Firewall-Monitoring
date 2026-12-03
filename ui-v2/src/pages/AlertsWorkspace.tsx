@@ -374,9 +374,8 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
   /*
    * The filters live in the URL.
    *
-   * The legacy console read them out of the query string and wrote them
-   * back on every change, so a copied link opened the same view and the
-   * Back button undid the last filter change. Here the URL IS the state:
+   * A copied link opens the same view and the Back button undoes the last
+   * filter change, because the URL IS the state:
    * the filters are read from it on every render and written back with
    * `replace`, so no history entry is piled up per keystroke.
    *
@@ -613,9 +612,8 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
    * Step back when the last row of the last page is acknowledged.
    *
    * The page the operator is on empties out, and the list would read "No
-   * open alerts." while N open alerts sit on an earlier page. The legacy
-   * console did the same (it reloaded the previous offset when a page came
-   * back empty).
+   * open alerts." while N open alerts sit on an earlier page. So a page that
+   * comes back empty loads the previous offset.
    */
   useEffect(() => {
     if (isLoading || listError) return;
@@ -721,8 +719,8 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
       toast({ title: 'Bulk acknowledge failed', description: err.message, variant: 'error' }),
   });
 
-  // The by-FILTER bulk snooze. This one is NEW: the legacy console had no
-  // bulk-snooze-by-filter UI, but the endpoint was already live.
+  // The by-FILTER bulk snooze: it snoozes every alert the filters match,
+  // not just the rows on screen.
   const bulkSnoozeFilter = useMutation({
     mutationFn: async () =>
       apiFetch<{ snoozed: number }>(
@@ -1372,8 +1370,8 @@ function AlertsQueue({ acknowledged, onOpenAlert, onOpenIncident }: AlertsQueueP
 
       {/*
         The cross-page selection. It appears once the whole page is selected
-        and there are more matching rows than fit on it — the same shape the
-        legacy console used.
+        and there are more matching rows than fit on it, so the operator
+        chooses between "this page" and "every match" explicitly.
 
         It is only offered on the OPEN tab: the history tab holds nothing
         that can still be acknowledged.

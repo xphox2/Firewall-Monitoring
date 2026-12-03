@@ -65,8 +65,8 @@ describe('hideDownEdges', () => {
   });
 
   it('never hides a working tunnel along with a down one in its bundle', () => {
-    // The bundle is PAINTED down (one member is down), but the classic map
-    // rolls a bundle with an up member up to up and keeps it - "Hide DOWN"
+    // The bundle is PAINTED down (one member is down), but the map rolls a
+    // bundle with an up member up to up and keeps it - "Hide DOWN"
     // must not take the working tunnel off the map.
     const drawn = bundleEdges(
       [edge({ id: 't1', status: 'down' }), edge({ id: 't2', status: 'up' })],
@@ -114,7 +114,7 @@ describe('bundleEdges: stale', () => {
     expect(bundle?.status).toBe('down');
   });
 
-  it('rolls a direct-link bundle up up > stale > down, like the classic map', () => {
+  it('rolls a direct-link bundle up up > stale > down', () => {
     const roll = (...statuses: string[]) =>
       bundleEdges(
         statuses.map((status, i) => edge({ id: `c${i}`, kind: 'connection', status })),

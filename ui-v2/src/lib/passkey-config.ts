@@ -55,7 +55,7 @@ export interface PasskeyLoginEnvironment {
   hasCredentialsGet: boolean;
 }
 
-export function browserPasskeyEnvironment(): PasskeyLoginEnvironment {
+function browserPasskeyEnvironment(): PasskeyLoginEnvironment {
   const hasWindow = typeof window !== 'undefined';
   return {
     origin: hasWindow ? window.location.origin : '',
@@ -84,7 +84,7 @@ export function passkeyLoginUsable(
   if (!config || config.enabled !== true) return false;
   if (!Array.isArray(config.origins) || config.origins.length === 0) return false;
   if (!env.isSecureContext || !env.hasPublicKeyCredential || !env.hasCredentialsGet) return false;
-  // An EXACT match, as the classic sign-in page did (`origins.indexOf`). The
+  // An EXACT match (no case or slash folding). The
   // profile's check folds case and trailing slashes; here a configured
   // origin that only matches after such folding is a configuration the
   // signed-out visitor cannot see or fix, so the button stays hidden rather
@@ -93,7 +93,7 @@ export function passkeyLoginUsable(
 }
 
 /** How long the sign-in page waits for the passkey config before giving up. */
-export const PASSKEY_CONFIG_TIMEOUT_MS = 5_000;
+const PASSKEY_CONFIG_TIMEOUT_MS = 5_000;
 
 /**
  * The passkey config for the sign-in page. Never rejects: a failure, a

@@ -154,7 +154,7 @@ import { Field } from '@/components/ui/field';
 import { Button } from '@/components/ui/button';
 import { useChartLoad } from '@/lib/use-chart-load';
 
-export interface DeviceRecord {
+interface DeviceRecord {
   id: number;
   name: string;
   ip_address: string;
@@ -335,7 +335,7 @@ function DeviceInventoryView() {
    * The live columns of the inventory.
    *
    * The device LIST endpoint carries the device's own configuration but not
-   * its telemetry. V1 filled the CPU / memory / session columns from the
+   * its telemetry. The CPU / memory / session columns come from the
    * dashboard composite (`GET /admin/api/dashboard` — its `enrichments` map
    * holds one row per device; internal/api/handlers/handlers_dashboard.go,
    * GetDashboardAll), and the console still exposes it.
@@ -348,7 +348,7 @@ function DeviceInventoryView() {
     queryKey: ['dashboard'],
     queryFn: () => apiFetch<unknown>('/admin/api/dashboard'),
     // The composite aggregates every device's telemetry, so it is refreshed
-    // once a minute (V1 fetched it once per list render) and a remount within
+    // once a minute rather than on every list render, and a remount within
     // half a minute reuses the cached answer.
     staleTime: 30_000,
     refetchInterval: 60_000,
@@ -403,7 +403,7 @@ function DeviceInventoryView() {
    *
    * One request for the whole fleet (the running-jobs panel shares it). A
    * job that finishes removes its device: the list is reloaded and says so
-   * once, as V1 did.
+   * once.
    */
   const { data: purgeJobsList } = useQuery({
     queryKey: ['purge-jobs'],
@@ -497,8 +497,7 @@ function DeviceInventoryView() {
    *
    * A device with NO alert-config row inherits the global thresholds and
    * carries no indicator; a row with `alerts_enabled: false` is muted, and
-   * any other row is a custom override (V1:
-   * cmd/api/static/js/admin-main.js:669-694).
+   * any other row is a custom override.
    */
   const alertConfigQueries = useQueries({
     queries: filteredDevices
@@ -507,7 +506,7 @@ function DeviceInventoryView() {
         queryKey: ['device-alert-config', d.id],
         queryFn: () =>
           apiFetch<DeviceAlertConfigRow>(`/admin/api/devices/${d.id}/alert-config`),
-        // One small request per listed device, as V1 made. The override
+        // One small request per listed device. The override
         // drawer invalidates this key on save, so the answer can stay
         // cached for a while instead of being re-asked on every visit.
         staleTime: 5 * 60_000,
@@ -713,9 +712,9 @@ function DeviceInventoryView() {
    *
    * SSH polling with no username, or with no password at all, saves cleanly
    * and then fails silently on the collector — the operator only finds out
-   * when no configuration backup ever arrives. V1 checked both in the form
-   * (cmd/api/static/js/admin-main.js:3280-3291). A password the device
-   * already holds counts, unless this save removes it.
+   * when no configuration backup ever arrives, so the form checks both before
+   * saving. A password the device already holds counts, unless this save
+   * removes it.
    */
   const sshProblem = (): string | null => {
     if (!editingDevice.ssh_poll_enabled) return null;
@@ -735,7 +734,7 @@ function DeviceInventoryView() {
 
   const requestSave = () => {
     // A half-typed OPNsense credential would be stored as "key:" or
-    // ":secret" and fail on the collector; V1 refused it here.
+    // ":secret" and fail on the collector, so it is refused here.
     const problem =
       sshProblem() ??
       (editingDevice.vendor === 'opnsense' && opnDraft ? opnsenseCredentialValue(opnDraft).problem : null);
@@ -809,7 +808,8 @@ function DeviceInventoryView() {
       const body = variables.body ? { ...variables.body } : undefined;
       if (body) {
         // The restore re-enables the device; the server strips `enabled`
-        // from the body, and V1 stripped it client-side too.
+        // from the body, and the client strips it too so the request says
+        // only what the restore changes.
         delete body.enabled;
       }
       return apiFetch(`/admin/api/devices/${variables.deviceId}/restore`, {
@@ -971,9 +971,8 @@ function DeviceInventoryView() {
           <div>
             <div className="flex items-center gap-2">
               {/*
-                The pulsing status dot. V1's device list had one
-                (cmd/api/static/js/admin-main.js:533) and V2 had a flat dot
-                that never moved.
+                The pulsing status dot: a live device is visibly live, which a
+                flat dot did not show.
                 */}
               <StatusDot
                 state={
@@ -1000,7 +999,7 @@ function DeviceInventoryView() {
               {/*
                 The alert indicator. A device whose alerts are DISABLED has
                 to be spotable from the list, or a silent device looks like a
-                healthy one (V1: cmd/api/static/js/admin-main.js:669-694).
+                healthy one.
               */}
               {alertIndicators.get(row.original.id) === 'muted' ? (
                 <span
@@ -1591,8 +1590,7 @@ function DeviceInventoryView() {
                       not polled devices since v0.11.74
                       (cmd/poller/main.go:1323-1327): a device with no probe
                       has NO collector assigned and is not monitored
-                      (:1360-1368). V1's option was plain "None"
-                      (cmd/api/static/js/admin-main.js:755), and the label
+                      (:1360-1368). A plain "None" hid that, so the label
                       here says what the choice really means.
                     */}
                     <option value="">None — not monitored (assign a collector)</option>
@@ -1650,7 +1648,7 @@ function DeviceInventoryView() {
 
             {/*
               The WAN link speed the public dashboard sizes utilisation
-              against (V1's select; 0 = auto-detect).
+              against (0 = auto-detect).
             */}
             <Field label="WAN Speed" hint="The link speed utilisation is measured against.">
               <Select
@@ -2249,7 +2247,7 @@ function PurgeRowBadge({ job }: { job: PurgeJob | undefined }) {
 }
 
 /**
- * A retired row's actions, as V1 had them on the list: while a purge runs,
+ * A retired row's actions, on the list itself: while a purge runs,
  * only "Cancel purge"; otherwise Restore and Delete permanently.
  */
 function RetiredRowActions({
@@ -2315,7 +2313,7 @@ function RetiredRowActions({
 }
 
 /**
- * The one-click Public switch of a device row (V1's checkbox). The public
+ * The one-click Public switch of a device row. The public
  * dashboard is unauthenticated, so the state stays loud; changing it is
  * admin-only on the server, and a refused change puts the switch back.
  */
@@ -2552,8 +2550,7 @@ function PurgeJobPanel({ deviceId, isAdmin }: { deviceId: number; isAdmin: boole
  * The one-click SSH launch.
  *
  * An `ssh://user@host:port` link, which the operating system hands to the
- * operator's own SSH client (V1: cmd/api/static/js/admin-common.js —
- * sshLaunchButton). It is a plain link: the console opens no session and
+ * operator's own SSH client. It is a plain link: the console opens no session and
  * sends no credential.
  */
 function SshLaunchLink({
@@ -2724,7 +2721,7 @@ function prevIp(p: Partial<DeviceRecord>, ip: string): Partial<DeviceRecord> {
  * The numbers come from the dashboard composite's enrichment, and a device
  * with NO telemetry says so — "No data" with the record count in the
  * tooltip, so "the collector never reported" is distinguishable from "the
- * device reports 0%" (V1: cmd/api/static/js/admin-main.js:696-732).
+ * device reports 0%".
  */
 /**
  * What a live column can say besides a number: the composite is still
@@ -2979,7 +2976,7 @@ function DeviceSecretField({
 }
 
 /**
- * OPNsense's API credential: a key and a secret, as V1 asked for them.
+ * OPNsense's API credential: a key and a secret, asked for separately.
  *
  * The device stores the pair as ONE `api_token` ("key:secret", split by the
  * collector on the first colon for HTTP basic auth). Two inputs mean the
@@ -3197,8 +3194,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
     },
   });
   // A purge that finishes while the page is open: the device row is gone, so
-  // say so once and stop showing its stale telemetry (V1 reloaded the page
-  // into its "permanently deleted" state).
+  // say so once and stop showing its stale telemetry.
   const lastPurgeStatus = useRef<string | null>(null);
   useEffect(() => {
     const status = purgeJob?.status ?? null;
@@ -3245,8 +3241,8 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
         total_all?: number;
       }>(`/admin/api/devices/${deviceId}/config-history`),
     enabled: activeTab === 'config',
-    // V1 re-rendered the list on its 60 s device poll, so a backup taken
-    // while the tab is open appears without a reload.
+    // Re-read every 60 s, so a backup taken while the tab is open appears
+    // without a reload.
     refetchInterval: 60_000,
   });
   const configRevs = useMemo(() => configHistory?.revisions ?? [], [configHistory]);
@@ -3514,8 +3510,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
    * 409 "device name already in use"
    * (internal/api/handlers/handlers_devices.go — RestoreDevice). The
    * operator is then asked for a new name and the restore is re-posted with
-   * it, so the restore and the rename land in one statement
-   * (V1: cmd/api/static/js/admin-device-detail.js:237-256).
+   * it, so the restore and the rename land in one statement.
    */
   const restoreDeviceMutation = useMutation({
     mutationFn: async (variables: { name?: string }) =>
@@ -3641,7 +3636,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
   // Cancel (and Escape) on the overlay, and the notice of a load that did
   // not land, for the three telemetry charts.
   // Cancel on a chart puts the pills (and that chart's zoom) back to the
-  // window whose data is on screen, as V1 did: the pill must not name a
+  // window whose data is on screen: the pill must not name a
   // range the chart is not showing.
   const restoreStatusWindow = useShownWindow(statusQuery, chartRange, statusZoom, (shown) => {
     setChartRangeState(shown.range);
@@ -3725,7 +3720,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
       }
       const sflow = sflowResult.status === 'fulfilled' ? (sflowResult.value ?? []) : [];
       const snmp = snmpResult.status === 'fulfilled' ? (snmpResult.value ?? []) : [];
-      // Same freshness rule as the classic console: sFlow wins only when it is
+      // The freshness rule: sFlow wins only when it is
       // at least as current as SNMP, so a stopped exporter cannot hide live
       // SNMP-measured traffic.
       const lastMs = (rows: any[]) =>
@@ -3765,7 +3760,8 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
   });
 
   // Interface rows are cumulative counters; per-interval deltas (not a single
-  // median span) are what the classic console plots.
+  // median span) are what the chart plots, so a counter reset or a gap shows
+  // as what it is.
   const ifaceData = useMemo(() => interfaceBandwidth(ifaceChart?.rows ?? []), [ifaceChart]);
 
   // A logical tunnel is several vpn_status rows (provisioned name, dialup
@@ -3884,7 +3880,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
-          {/* The device's initials, as V1's header had them (decorative). */}
+          {/* The device's initials (decorative). */}
           <div
             aria-hidden="true"
             className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-accent/40 bg-accent/15 font-mono text-sm font-bold text-accent-text sm:flex"
@@ -3952,14 +3948,12 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
 
         <div className="flex flex-wrap items-center gap-2 self-start">
           {/*
-            One click to an SSH session in the operator's own client
-            (V1: cmd/api/static/js/admin-device-detail.js:299-304).
+            One click to an SSH session in the operator's own client.
           */}
           <SshLaunchLink device={device} />
           {/*
             The pivot to the device's full alert history. The Alerts page
-            reads `device_id` out of the URL (V1: cmd/api/static/js/
-            admin-device-detail.js:1562-1565), so the link carries the filter
+            reads `device_id` out of the URL, so the link carries the filter
             and the page applies it.
           */}
           <Link
@@ -4226,10 +4220,9 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
                 </h2>
               </div>
               {/*
-                The gauges and the three telemetry charts moved ABOVE the tabs:
-                V1 drew them on the device page itself
-                (web/admin/device-detail.html:111-184), and V2 hid them in
-                this tab and only fetched the history when it opened.
+                The gauges and the three telemetry charts sit ABOVE the tabs,
+                on the device page itself: hidden in this tab, the history was
+                only fetched when the tab opened.
               */}
               {/* Each panel says, when empty, what it is waiting for. */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -4646,7 +4639,7 @@ function DeviceDetailView({ deviceId }: { deviceId: number }) {
         deviceId={deviceId}
         deviceName={detail?.device?.name ?? `device ${deviceId}`}
         totpEnabled={me?.totp_enabled}
-        // The page stays open on the device, as V1 did: the banner follows
+        // The page stays open on the device: the banner follows
         // the job, and the page says so when the device is gone.
         onExistingJob={() => setActiveTab('lifecycle')}
       />

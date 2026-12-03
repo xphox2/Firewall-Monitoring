@@ -1,17 +1,14 @@
 /**
  * The events page's URL-backed filters.
  *
- * The legacy console kept the filter state in the query string: it read it
- * out of the URL on load (`stateFromURL`, cmd/api/static/js/admin-events.js:149-164)
- * and wrote it back on every change (`syncURL`, :166-188). A bookmarked or
- * shared filtered view survived a reload, and the Back button walked the
- * filters.
+ * The filter state lives in the query string: it is read out of the URL on
+ * load and written back on every change, so a bookmarked or shared filtered
+ * view survives a reload and the Back button walks the filters.
  *
- * The V2 console kept the filters in component state, so a copied link
- * opened an unfiltered page and the Back button left the page instead of
- * undoing the last filter change.
+ * Kept in component state, a copied link opened an unfiltered page and the
+ * Back button left the page instead of undoing the last filter change.
  *
- * The keys are the ones the legacy console used:
+ * The keys, which links already in circulation carry:
  *
  *   net:  hours, site_id, device_id, probe_id, activity, action,
  *         src_ip, dst_ip, rule_key
@@ -30,10 +27,10 @@
  */
 
 /** The window the page opens with, in hours. */
-export const EVENTS_DEFAULT_HOURS = 24;
+const EVENTS_DEFAULT_HOURS = 24;
 
 /** The severities the security stream accepts (CEF 0-10). */
-export const EVENTS_SEC_SEVERITIES = [
+const EVENTS_SEC_SEVERITIES = [
   '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10',
 ] as const;
 
@@ -117,12 +114,12 @@ function sanitizeToken(raw: string | null | undefined, max = 200): string {
 /**
  * The window, in hours.
  *
- * The legacy console accepted any positive number (`parseFloat`), but the
- * server bounds the window (`httputil.ParseHours`: 1..8760). A value outside
+ * An old link can carry any positive number, but the server bounds the
+ * window (`httputil.ParseHours`: 1..8760). A value outside
  * that range is dropped rather than sent: the server would ignore it and the
  * page would claim a window it is not showing.
  */
-export function sanitizeHours(
+function sanitizeHours(
   raw: string | null | undefined,
   fallback: number = EVENTS_DEFAULT_HOURS,
 ): number {
@@ -212,8 +209,8 @@ export function writeEventsUrlFilters(
 /**
  * The tab a legacy `events_tab` parameter names.
  *
- * The legacy console had two streams ('network' and 'security'); the V2
- * console has four tabs, and 'network' is the event STREAM. An unknown value
+ * Old links name one of two streams ('network' and 'security'); the page
+ * has four tabs, and 'network' is the event STREAM. An unknown value
  * is ignored, so the page falls back to its own default.
  */
 export function legacyEventsTab(value: string | null | undefined): string {

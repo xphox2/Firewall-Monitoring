@@ -118,9 +118,9 @@ const EMPTY: FormState = {
  *   sends the whole override back, so a blanked field is really cleared — a
  *   threshold of 0 and a null pointer both mean "inherit" (lib/alert-config).
  * - `policy_id` and `event_profile_id` are pointers: null means "inherit".
- * - The Event Profile rides in the SAME body. V1 assigned it through a
- *   second, admin-only endpoint, and the server caches the resolution. Two
- *   requests meant a failure between them left HALF an override applied with
+ * - The Event Profile rides in the SAME body. Assigning it through a
+ *   second, admin-only endpoint (the server caches the resolution) took two
+ *   requests, and a failure between them left HALF an override applied with
  *   a save that reported failure; the server writes both in one
  *   transaction now.
  * - `storm_sources` is a site-only tri-state: blank inherits, 0 disables the
@@ -170,7 +170,7 @@ export function AlertConfigDrawer({
   /**
    * The value that will actually FIRE, per threshold.
    *
-   * One small request per metric alert type, as V1 made
+   * One small request per metric alert type
    * (GET /admin/api/alert-config/effective). The answer describes the SAVED
    * state, so it is re-asked after a save or a reset.
    */

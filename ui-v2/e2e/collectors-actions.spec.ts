@@ -65,8 +65,8 @@ function probeMocks(extra: ApiHandler[] = []): ApiHandler[] {
 // The rotation asks FIRST, shows the new key ONCE, and the drawer refuses to
 // go away before the operator has copied it.
 //
-// The old console threw the key away with a toast that said "copy it now",
-// which locked the collector out and lost the key.
+// A toast that said "copy it now" and then threw the key away locked the
+// collector out and lost the key.
 test('rotating the key asks first, shows the new key, and refuses to close before Done', async ({
   page,
 }) => {
@@ -224,8 +224,7 @@ test('a key issued for one collector is never shown under another', async ({ pag
 // The edit sends exactly the fields the server accepts.
 //
 // models.Probe has no `location` column: the description is the free-text
-// field, and the site and the TFTP server IP are the two fields the V1 form
-// had and this one did not.
+// field, and the site and the TFTP server IP are editable too.
 test('the probe edit sends the fields the server accepts', async ({ page }) => {
   const puts: Array<Record<string, unknown>> = [];
   await installApiMocks(
@@ -380,8 +379,8 @@ test('the status filter tabs show the collectors of that state', async ({ page }
 
 // A decommissioned collector offers only Restore.
 //
-// The V1 console did the same (admin-probes.js:161-179): a retired collector
-// has no command channel, no deploy block to show and nothing to edit.
+// A retired collector has no command channel, no deploy block to show and
+// nothing to edit.
 test('a decommissioned collector offers only Restore', async ({ page }) => {
   await installApiMocks(
     page,

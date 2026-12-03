@@ -36,8 +36,9 @@ describe('the rule prefill hand-off', () => {
     delete (globalThis as unknown as { window?: unknown }).window;
   });
 
-  it('uses the key the legacy console used', () => {
-    // admin-main.js:2270 wrote it, admin-event-rules.js:94 read it.
+  it('keeps the stash under a fixed key', () => {
+    // The Alerts page writes it and the Event Rules page reads it, so the
+    // name is a contract between the two.
     expect(RULE_PREFILL_KEY).toBe('fwmon_rule_prefill');
   });
 

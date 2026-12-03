@@ -16,7 +16,7 @@ import {
 } from './flow-url';
 
 describe('flow-url', () => {
-  it('round-trips all 16 v1 URL keys', () => {
+  it('round-trips all 16 URL keys', () => {
     expect(FLOW_URL_KEYS).toHaveLength(16);
     const input = {
       hours: 72,
@@ -108,7 +108,7 @@ describe('flow-url', () => {
     expect(parseFlowUrl('').hours).toBe(24);
   });
 
-  it('parses v1 deep links (incl. NOC empty params and old v2 tabs) into buildFlowQuery', () => {
+  it('parses old deep links (incl. NOC empty params and old tab names) into buildFlowQuery', () => {
     const noc = parseFlowUrl('?hours=6&tab=samples&src=192.0.2.4&dst=');
     expect(noc.hours).toBe(6);
     expect(noc.tab).toBe('samples');

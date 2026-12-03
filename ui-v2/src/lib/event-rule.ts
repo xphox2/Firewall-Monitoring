@@ -103,10 +103,10 @@ export const EMPTY_DRAFT: Draft = {
 };
 
 /** The shipped state-rule dampening: an hour up before a fresh alert, one a day. */
-export const STATE_DEFAULT_MIN_UP_MINUTES = 60;
-export const STATE_DEFAULT_DAILY_CAP = 1;
+const STATE_DEFAULT_MIN_UP_MINUTES = 60;
+const STATE_DEFAULT_DAILY_CAP = 1;
 
-export function safeParse(json?: string | null): any {
+function safeParse(json?: string | null): any {
   if (!json || !json.trim()) return null;
   try {
     return JSON.parse(json);
@@ -366,9 +366,8 @@ export function draftError(draft: Draft): string | null {
  * The "no conditions" guard.
  *
  * An empty match matches EVERY event, so a suppress rule with no conditions
- * silences its whole scope. V1 refused to save one (admin-event-rules.js:897
- * -901: "a rule with no conditions would match every message") and the server
- * still accepts it — so the console has to refuse it.
+ * silences its whole scope ("a rule with no conditions would match every
+ * message"). The server accepts it, so the console has to refuse it.
  *
  * Advanced (raw JSON) mode owns its own expression: `draftError` already
  * requires a non-empty one there, and an empty AND group is refused here.

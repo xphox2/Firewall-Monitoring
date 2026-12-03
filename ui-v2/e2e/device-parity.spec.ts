@@ -33,7 +33,7 @@ async function openFleet(page: Page, extra: ApiHandler[] = []) {
   await page.getByRole('button', { name: 'all', exact: true }).click();
 }
 
-test('retired rows carry their purge state and the actions V1 had on the list', async ({ page }) => {
+test('retired rows carry their purge state and their actions on the list', async ({ page }) => {
   await openFleet(page);
 
   const failed = dataRow(page, 'fw-retired');

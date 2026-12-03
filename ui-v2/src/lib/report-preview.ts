@@ -1,9 +1,9 @@
 /**
  * The executive report preview on the System → Email Reports tab.
  *
- * The classic console built the report inline on the page and rebuilt it on
- * every period / theme / layout change, cancellably (admin-reports.js). The
- * pure parts of that live here so they can be tested without a DOM.
+ * The report is built inline on the page and rebuilt on every period / theme
+ * / layout change, cancellably. The pure parts of that live here so they can
+ * be tested without a DOM.
  */
 
 export type ReportPeriod = 'daily' | 'weekly';

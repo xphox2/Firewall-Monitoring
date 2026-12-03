@@ -26,9 +26,8 @@ import { Select } from '@/components/ui/input';
 /**
  * The per-connection sFlow analysis.
  *
- * The legacy console's "Traffic Analysis" tab (web/admin/connection-detail.html:
- * 193-250, cmd/api/static/js/admin-connection-detail.js:711-844): a range
- * selector, three KPI tiles, a protocol split, a throughput chart, the top
+ * The "Traffic Analysis" tab: a range selector, three KPI tiles, a protocol
+ * split, a throughput chart, the top
  * sources and destinations, and the top conversations with GeoIP.
  *
  * The endpoint is `GET /admin/api/connections/:id/flows?hours=` -

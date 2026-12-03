@@ -34,8 +34,8 @@ describe('safeNext', () => {
     ['lookalike prefix', '/admin/v2evil'],
     ['dot segments out of the console', '/admin/v2/../login'],
     ['encoded dot segments out of the console', '/admin/v2/%2e%2e/login'],
-    ['the legacy console', '/admin'],
-    ['the legacy console page', '/admin/devices'],
+    ['the bare /admin path', '/admin'],
+    ['an old /admin page path', '/admin/devices'],
     ['the sign-in page itself', '/admin/login'],
     ['the public dashboard', '/'],
   ])('refuses %s', (_label, raw) => {

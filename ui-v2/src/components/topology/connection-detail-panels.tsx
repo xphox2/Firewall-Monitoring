@@ -40,9 +40,8 @@ import { BandwidthViewToggle } from '@/components/devices/bandwidth-chart';
 import { bandwidthSeries, type BandwidthView } from '@/lib/device-charts';
 
 /**
- * How often the open detail re-reads itself. The classic detail page did the
- * same every 30 s while its tab was visible; TanStack Query pauses an
- * interval while the page is hidden, which is the same gate.
+ * How often the open detail re-reads itself: every 30 s while its tab is
+ * visible. TanStack Query pauses an interval while the page is hidden.
  */
 export const CONNECTION_REFRESH_MS = 30_000;
 
@@ -74,7 +73,7 @@ export interface InterfaceRow {
   out_errors?: number;
 }
 
-export interface OverlayRow {
+interface OverlayRow {
   device_id?: number;
   device_name?: string;
   type?: string;
@@ -90,7 +89,7 @@ export interface OverlayRow {
   out_bytes?: number;
 }
 
-export interface EvidenceRow {
+interface EvidenceRow {
   tier?: string;
   device_id?: number;
   device_name?: string;
@@ -106,7 +105,7 @@ export interface EvidenceRow {
   note?: string;
 }
 
-export interface Phase2Row {
+interface Phase2Row {
   source_tunnel?: string;
   dest_tunnel?: string;
   source_phase1?: string;
@@ -607,9 +606,9 @@ export function ConnectionTunnels({
  * alerts, the traps and the warning-level syslog of the two devices and
  * sorts them newest first.
  *
- * The legacy console's panel had the same table (diagram-panels.js:194-241).
+ * One table, so the operator reads what both ends saw in one order.
  */
-export interface ConnectionEventRow {
+interface ConnectionEventRow {
   timestamp?: string;
   source?: string;
   device_id?: number;
@@ -667,7 +666,7 @@ export function ConnectionEvents({
     placeholderData: keepPreviousData,
     refetchInterval: CONNECTION_REFRESH_MS,
   });
-  // V1's panel load: the previous rows stay under an overlay with Cancel; a
+  // The panel load: the previous rows stay under an overlay with Cancel; a
   // cancelled or failed switch puts the range back to the rows on screen and
   // says so, with Retry.
   const load = useFilterLoad({
@@ -848,7 +847,7 @@ function TrafficCell({
 
 /**
  * The paired path table: ONE group per logical tunnel, one line per path,
- * both ends' state on the same line (the legacy panel's Tunnels tab).
+ * both ends' state on the same line (the Tunnels tab).
  *
  * The model - the pairing, "not reported", whose traffic figure it is - is
  * buildTunnelPathModel; this only draws it.
@@ -1232,8 +1231,8 @@ export function ConnectionInterfaces({ detail }: { detail: ConnectionDetail | un
 
 /**
  * An overlay link: its overlay interfaces (VNI, carrier, VTEPs, counters and
- * a chart), then the carrier tunnel each end rides on - in the same tab, as
- * the classic panel had it, because the carrier's state is what explains an
+ * a chart), then the carrier tunnel each end rides on - in the same tab,
+ * because the carrier's state is what explains an
  * overlay that is down.
  */
 export function ConnectionOverlays({

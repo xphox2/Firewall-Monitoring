@@ -22,7 +22,7 @@ export interface ClientErrorReport {
 }
 
 export const CLIENT_ERROR_MAX_PER_LOAD = 5;
-export const CLIENT_ERROR_ENDPOINT = '/api/client-error';
+const CLIENT_ERROR_ENDPOINT = '/api/client-error';
 
 function clip(value: unknown, max: number): string {
   if (value === null || value === undefined) return '';

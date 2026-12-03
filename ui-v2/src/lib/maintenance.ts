@@ -47,7 +47,7 @@ export function normalizeRecurDays(days: Iterable<string>): string {
   return parseRecurDays(Array.from(days).join(',')).join(',');
 }
 
-export function weekdayLabel(value: string): string {
+function weekdayLabel(value: string): string {
   return WEEKDAYS.find((day) => day.value === value)?.label ?? value;
 }
 

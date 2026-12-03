@@ -34,10 +34,10 @@ export interface DetectionEndpoints {
 }
 
 /** How far back the samples are looked up, in hours (7 days). */
-export const DETECTION_SAMPLES_HOURS = 168;
+const DETECTION_SAMPLES_HOURS = 168;
 
 /** How many samples are shown. */
-export const DETECTION_SAMPLES_LIMIT = 25;
+const DETECTION_SAMPLES_LIMIT = 25;
 
 function validPort(port: number | null | undefined): port is number {
   return typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535;

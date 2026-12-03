@@ -2,9 +2,9 @@ import type { GeoInfo } from '@/lib/geo';
 import { cn } from '@/lib/utils';
 import { Flag } from './flag';
 
-export type AsnOrgVisibility = 'sr-only' | 'always' | 'xl' | '2xl';
+type AsnOrgVisibility = 'sr-only' | 'always' | 'xl' | '2xl';
 
-export interface AsnChipProps {
+interface AsnChipProps {
   asn: number | string | null | undefined;
   org?: string | null;
   prefix?: string | null;
@@ -12,7 +12,7 @@ export interface AsnChipProps {
   className?: string;
 }
 
-export function formatAsnTitle(
+function formatAsnTitle(
   asnNum: string,
   org?: string | null,
   prefix?: string | null,
@@ -30,7 +30,7 @@ export function formatAsnTitle(
  * accessible text (`sr-only` by default, visible from `xl` or always when requested)
  * and keeps the prefix in `title`.
  */
-export function AsnChip({
+function AsnChip({
   asn,
   org,
   prefix,

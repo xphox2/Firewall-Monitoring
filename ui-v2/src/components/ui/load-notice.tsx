@@ -4,7 +4,7 @@ import type { FilterLoadNotice } from '@/lib/filter-load';
 /**
  * The notice of a load that did not land: cancelled, failed, or a refresh
  * that failed. The results it refers to stay on screen; Retry re-runs the
- * load and Dismiss hides the notice. (V1's `chartNotice`.)
+ * load and Dismiss hides the notice.
  */
 export function LoadNotice({
   notice,

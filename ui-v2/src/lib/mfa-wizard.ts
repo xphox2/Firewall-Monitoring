@@ -1,14 +1,13 @@
 /**
  * The steps of the two-factor setup wizard.
  *
- * The classic console showed a row of progress dots over its wizard
- * (intro, password, scan, verify, codes, done — admin-profile.js). The V2
- * wizard scans and confirms on one screen and closes from the codes step,
- * so it has four: why 2FA, the password, scan & confirm, the recovery codes.
+ * A row of progress dots over the wizard. It scans and confirms on one
+ * screen and closes from the codes step, so it has four: why 2FA, the
+ * password, scan & confirm, the recovery codes.
  */
 export type MfaWizardStep = 'intro' | 'password' | 'scan' | 'codes';
 
-export const MFA_WIZARD_STEPS: ReadonlyArray<{ id: MfaWizardStep; label: string }> = [
+const MFA_WIZARD_STEPS: ReadonlyArray<{ id: MfaWizardStep; label: string }> = [
   { id: 'intro', label: 'Why 2FA' },
   { id: 'password', label: 'Password' },
   { id: 'scan', label: 'Scan & confirm' },

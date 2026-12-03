@@ -7,8 +7,8 @@
  * Every reader here treats a missing block as "unknown", never as a healthy
  * zero.
  *
- * The module ids are the classic console's, so a layout an operator saved
- * there (`/admin/api/me/dashboard`, stored per user) keeps working.
+ * The module ids are fixed, so a layout an operator saved earlier
+ * (`/admin/api/me/dashboard`, stored per user) keeps working.
  */
 
 export type HealthSeverity = 'ok' | 'warn' | 'crit';
@@ -21,14 +21,14 @@ export interface HealthProbe {
   site?: string;
 }
 
-export interface HealthDeviceRef {
+interface HealthDeviceRef {
   id: number;
   name: string;
   status?: string;
   last_polled?: string;
 }
 
-export interface HealthNoisyDevice {
+interface HealthNoisyDevice {
   device_id: number;
   name: string;
   alerts?: number;
@@ -36,7 +36,7 @@ export interface HealthNoisyDevice {
   total?: number;
 }
 
-export interface HealthService {
+interface HealthService {
   name: string;
   status: string;
 }
@@ -112,7 +112,7 @@ export function hasHealthSnapshot(payload: unknown): payload is DashboardHealth 
   return !!p.fleet && typeof p.fleet === 'object';
 }
 
-/** 60 % warns, 80 % is critical - the classic console's thresholds. */
+/** 60 % warns, 80 % is critical - the same thresholds as the device list. */
 export function percentSeverity(percent: number | null | undefined): HealthSeverity | null {
   if (percent === null || percent === undefined || !Number.isFinite(percent)) return null;
   if (percent >= 80) return 'crit';
@@ -158,7 +158,7 @@ export function probeSeverity(probe: HealthProbe): HealthSeverity {
   return 'crit';
 }
 
-export const HEALTH_MODULE_IDS = [
+const HEALTH_MODULE_IDS = [
   'platform',
   'resources',
   'database',

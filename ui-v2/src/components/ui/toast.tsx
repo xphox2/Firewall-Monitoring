@@ -14,7 +14,7 @@ export interface ToastItem {
 }
 
 /** How long a toast that is not sticky stays on screen. */
-export const TOAST_AUTO_DISMISS_MS = 5000;
+const TOAST_AUTO_DISMISS_MS = 5000;
 
 /**
  * Whether a toast stays until it is dismissed.

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { installApiMocks, type ApiHandler, type RawResponse } from './mocks';
 
-export const DASHBOARD_SUMMARY_FIXTURE = {
+const DASHBOARD_SUMMARY_FIXTURE = {
   generated_at: '2026-11-28T12:00:00Z',
   device_counts: { total: 2, online: 2, offline: 0 },
   devices: [
@@ -15,16 +15,16 @@ export const DASHBOARD_SUMMARY_FIXTURE = {
   trap_24h: 3,
 };
 
-export const DEVICES_FIXTURE = [
+const DEVICES_FIXTURE = [
   { id: 1, name: 'edge-fw-01' },
   { id: 2, name: 'core-sw-01' },
 ];
 
-export const SITES_FIXTURE = [{ id: 1, name: 'HQ-East' }];
+const SITES_FIXTURE = [{ id: 1, name: 'HQ-East' }];
 
-export const PROBES_FIXTURE = [{ id: 1, name: 'collector-east-01' }];
+const PROBES_FIXTURE = [{ id: 1, name: 'collector-east-01' }];
 
-export const GEO_LOOKUP_FIXTURE: Record<
+const GEO_LOOKUP_FIXTURE: Record<
   string,
   { country: string; asn: number; asn_org: string; asn_prefix: string }
 > = {

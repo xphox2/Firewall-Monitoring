@@ -1,10 +1,10 @@
 /**
  * The formatters follow the SERVER's display timezone.
  *
- * The classic console wrote the zone into `localStorage` and read it back on
- * every format, so a browser that last ran the classic console kept THAT
- * zone until an admin opened System -> Display. The V2 console reads the
- * server's answer instead and must never let the stored value win.
+ * A formatter that read the zone back out of `localStorage` on every format
+ * kept a stale stored zone until an admin opened System -> Display. The
+ * formatters read the server's answer instead and must never let the stored
+ * value win.
  *
  * These are the formatters' own tests: the pure helpers live in
  * display-timezone.ts, this file pins the behaviour they protect.
@@ -20,8 +20,8 @@ const TOKYO = 'Dec 01, 2026, 19:00:00';
 const stored: Record<string, string> = {};
 
 /**
- * A localStorage stub that holds a STALE zone - exactly what a browser that
- * last ran the classic console carries around.
+ * A localStorage stub that holds a STALE zone, as a browser that last saw an
+ * older setting carries around.
  */
 function installStaleStorage(zone: string) {
   stored.display_timezone = zone;
@@ -48,7 +48,7 @@ describe('the timestamp formatters', () => {
     setDisplayTimezone('America/New_York');
   });
 
-  it('ignores a stale zone left in localStorage by the classic console', () => {
+  it('ignores a stale zone left in localStorage', () => {
     // The stored value says Tokyo. The console has not been told a zone by
     // the server yet, so it uses the server's own default - never the
     // stored one.
@@ -60,7 +60,7 @@ describe('the timestamp formatters', () => {
     expect(formatDateTime(INSTANT)).toBe(TOKYO);
   });
 
-  it('writes the zone back so the classic console stays in step', () => {
+  it('writes the zone back so the other open tabs hear of the change', () => {
     setDisplayTimezone('Asia/Tokyo');
     expect(stored.display_timezone).toBe('Asia/Tokyo');
   });

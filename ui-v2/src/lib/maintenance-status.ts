@@ -242,7 +242,7 @@ export function isMaintenanceActive(
 }
 
 /**
- * The window's status, by the classic console's rule.
+ * The window's status.
  *
  * `active` — it is suppressing right now. `scheduled` — its first occurrence
  * has not started yet (one-off or recurring). `recurring` — a repeating

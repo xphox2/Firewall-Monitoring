@@ -40,7 +40,7 @@ function epoch(value: string): number {
 // Availability — GET /admin/api/uptime?device_id=
 // ---------------------------------------------------------------------------
 
-export interface UptimeStats {
+interface UptimeStats {
   uptimePercent: number;
   downtimeSeconds: number;
   downtimeEvents: number;
@@ -254,7 +254,7 @@ export interface InterfaceErrorRow {
 }
 
 /** The server's largest page of rows. */
-export const INTERFACE_ERROR_LIMIT = 500;
+const INTERFACE_ERROR_LIMIT = 500;
 
 const COUNTERS = ['inErrors', 'inDiscards', 'outErrors', 'outDiscards'] as const;
 

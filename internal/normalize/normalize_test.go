@@ -464,7 +464,7 @@ func TestConsoleEventLabelsMirrorTheEnums(t *testing.T) {
 	ts := string(raw)
 	ids := func(table string) map[int64]bool {
 		t.Helper()
-		m := regexp.MustCompile(`(?s)export const ` + table + `: Record<number, string> = \{(.*?)\n\};`).FindStringSubmatch(ts)
+		m := regexp.MustCompile(`(?s)(?:export )?const ` + table + `: Record<number, string> = \{(.*?)\n\};`).FindStringSubmatch(ts)
 		if m == nil {
 			t.Fatalf("events.ts: %s not found", table)
 		}

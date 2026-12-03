@@ -54,7 +54,7 @@ func TestV2DeviceEditorSendsOnlyAcceptedFields(t *testing.T) {
 	// The DeviceRecord type is the console's view of a device. The fields
 	// the editor can SET are the ones it writes back, so they are checked
 	// against the allow-list.
-	typeBlock := regexp.MustCompile(`(?s)export interface DeviceRecord \{(.*?)\n\}`).FindStringSubmatch(editor)
+	typeBlock := regexp.MustCompile(`(?s)(?:export )?interface DeviceRecord \{(.*?)\n\}`).FindStringSubmatch(editor)
 	if typeBlock == nil {
 		t.Fatal("DevicesWorkspace.tsx: the DeviceRecord type was not found")
 	}

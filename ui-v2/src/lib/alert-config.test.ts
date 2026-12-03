@@ -91,7 +91,7 @@ describe('buildAlertConfigBody', () => {
 
   it('sends storm_sources for a site only, and null when blank (inherit)', () => {
     // Tri-state: blank inherits, 0 disables the digest, N sets it. The column
-    // is a pointer, so inherit must be an explicit null - as V1 sends it.
+    // is a pointer, so inherit must be an explicit null.
     expect(buildAlertConfigBody({ ...BASE, storm_sources: '0' }, 'site').storm_sources).toBe(0);
     expect(buildAlertConfigBody({ ...BASE, storm_sources: '25' }, 'site').storm_sources).toBe(25);
     expect(buildAlertConfigBody(BASE, 'site').storm_sources).toBeNull();

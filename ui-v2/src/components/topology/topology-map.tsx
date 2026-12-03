@@ -648,8 +648,7 @@ export function TopologyMap({
   const [linkFilter, setLinkFilter] = useState<LinkFilter>('all');
   const [groupTunnels, setGroupTunnels] = useState(true);
   // The per-TYPE filters. A type that is switched off is not drawn at all -
-  // the legacy console's "IPSec / SSL / GRE / Direct / VXLAN / L3VLAN /
-  // Off-net" buttons (web/admin/admin.html:398-406).
+  // the "IPSec / SSL / GRE / Direct / VXLAN / L3VLAN / Off-net" buttons.
   const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(() => new Set());
   // "Hide DOWN": the down links (and the sublanes of a down bundle) are not
   // drawn, so a wallboard shows only what works.
@@ -700,7 +699,8 @@ export function TopologyMap({
     );
     const visibleEdges = kindVisible.filter(edgeIsVisible);
     // Collapse parallel tunnels AND parallel direct links between the same
-    // device pair into one click-to-expand bundle, like the classic map.
+    // device pair into one click-to-expand bundle, so a busy pair stays
+    // readable.
     const drawnEdges = hideDownEdges(bundleEdges(visibleEdges, groupTunnels), hideDown);
     const linked = new Set<string>();
     for (const edge of drawnEdges) {
@@ -810,7 +810,7 @@ export function TopologyMap({
     const container = cy.container();
 
     // Collapsing hides the carrier, so the bundle itself can no longer be
-    // hit-tested: collapse on background tap / Escape like the classic map.
+    // hit-tested: collapse on background tap / Escape.
     const collapseBundles = () => {
       const open = cy.edges('.bundle.expanded');
       open.forEach((bundle) => {
@@ -820,7 +820,7 @@ export function TopologyMap({
       expandedRef.current.clear();
       if (container) container.style.cursor = 'default';
       // The operator spread a bundle out to read it; closing it brings the
-      // whole map back into view, as the classic map does. Only when
+      // whole map back into view. Only when
       // something really closed - a plain background tap must not move the
       // viewport.
       if (open.nonempty()) cy.fit(undefined, 40);
@@ -839,7 +839,7 @@ export function TopologyMap({
       if (node) {
         setSelected(node);
         if (node.deviceId) {
-          // Two targets on one device, as the classic map had: the "VPN
+          // Two targets on one device: the "VPN
           // up/total" line (the label's last line) opens the tunnel panel in
           // place; the device itself goes straight to its open alerts.
           const target = event.target as NodeSingular;
@@ -1079,7 +1079,7 @@ export function TopologyMap({
     cy.fit(undefined, 40);
   };
 
-  // Fullscreen. The map CARD goes fullscreen (as in the legacy console), and
+  // Fullscreen. The map CARD goes fullscreen (with its controls), and
   // the graph is resized and re-fitted afterwards: Cytoscape keeps the canvas
   // size it was created with, so without the resize the fullscreen map shows
   // a small graph in the middle of a large card.
@@ -1166,8 +1166,8 @@ export function TopologyMap({
           {/*
             The per-TYPE filters. The list is the connection types the server
             accepts (the same allowlist the connection editor offers), grouped
-            the way the legacy console groups them: the four physical /
-            same-site types share one "Direct" button.
+            by colour: the four physical / same-site types share one "Direct"
+            button.
           */}
           <div
             className="flex flex-wrap items-center gap-0.5 rounded border border-border bg-bg-panel p-0.5"

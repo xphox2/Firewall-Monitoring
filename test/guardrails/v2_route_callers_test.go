@@ -11,9 +11,9 @@ import (
 
 // Every admin API route has a caller in the V2 console.
 //
-// Ten routes carried data no screen showed: V1 never had screens for them
-// either, and the V1→V2 parity audit compared the two consoles, so it could
-// not notice. This guardrail asks the question the audit could not: is each
+// Ten routes carried data no screen showed, and a parity audit that compared
+// this console with the first one could not notice: neither had screens for
+// them. This guardrail asks the question the audit could not: is each
 // `admin.<METHOD>("/api/...")` route in cmd/api/main.go called by a non-test
 // source file under ui-v2/src? A route nothing calls is either dead (remove
 // it) or data nobody can see (give it a screen).

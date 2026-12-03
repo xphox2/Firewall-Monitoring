@@ -18,7 +18,7 @@
 import { tunnelCountersObserved } from './topology';
 
 /** The endpoint device as the list endpoint nests it. */
-export interface ConnectionDeviceRef {
+interface ConnectionDeviceRef {
   id?: number;
   name?: string;
   ip_address?: string;
@@ -83,14 +83,14 @@ export interface ConnectionRange {
 }
 
 /**
- * The traffic ranges, in the legacy console's order.
+ * The traffic ranges, shortest first.
  *
  * `parseTrafficRangeHours` (internal/api/handlers/handlers_connections.go)
  * accepts a NUMBER of hours - `strconv.ParseFloat` - and only the four
- * legacy launch tokens as words. So the windows the legacy dropdown offered
- * (15m, 30m, 6h, 12h, 3m, 1y) are reachable by sending their hours.
+ * legacy launch tokens as words. So the other windows (15m, 30m, 6h, 12h,
+ * 3m, 1y) are reachable by sending their hours.
  *
- * The V2 console used to send the TOKENS ("6h"), which do not parse and
+ * The console used to send the TOKENS ("6h"), which do not parse and
  * fell back to the 24h window - so six of the ten windows silently served
  * the wrong data.
  */
@@ -106,9 +106,6 @@ export const CONNECTION_TRAFFIC_RANGES: ConnectionRange[] = [
   { value: '2160', label: '3m', hours: 2160 },
   { value: '8760', label: '1y', hours: 8760 },
 ];
-
-/** The default window. */
-export const DEFAULT_CONNECTION_RANGE_HOURS = 24;
 
 /**
  * One end's view of a logical tunnel.
@@ -136,9 +133,8 @@ export interface TunnelRowLike {
 /**
  * The logical key a tunnel row belongs to.
  *
- * Mirrors the legacy console (admin-connection-detail.js
- * countLogicalTunnels): the provisioning group, else the phase 1, else the
- * row name.
+ * The provisioning group, else the phase 1, else the row name: the rows of
+ * one logical tunnel (one per phase 2) collapse onto one key.
  */
 export function tunnelLogicalKey(row: TunnelRowLike): string {
   return (
@@ -179,7 +175,6 @@ export function countLogicalTunnels(
  * Only "up" and "down" are claims. A config-derived row (a FortiGate's SSH
  * row) cannot observe liveness and reports "unknown": that is the ABSENCE of
  * a claim, and painting it DOWN would state something the device never said.
- * Mirrors the legacy console's AC.tunnelClaim.
  */
 export type TunnelClaim = 'up' | 'down' | '';
 
@@ -210,7 +205,7 @@ export interface TunnelWindowTotal {
 }
 
 /** database.VPNCounterProvenance. */
-export interface TunnelCounterProvenance {
+interface TunnelCounterProvenance {
   shared_counter?: boolean;
   interleaved?: Record<string, boolean> | null;
 }
@@ -241,7 +236,7 @@ export interface TunnelTraffic {
 }
 
 /** One phase-2 path: the same selector pair as each end reported it. */
-export interface TunnelPath {
+interface TunnelPath {
   source: TunnelRowLike | null;
   dest: TunnelRowLike | null;
   /** Paired on mirrored selectors, not by the server's match. */
@@ -450,8 +445,7 @@ function groupTraffic(
 
 /**
  * The paired path table: one group per LOGICAL tunnel, one line per path,
- * both ends' state on the same line. A port of the legacy console's
- * renderPanelPathTable model (cmd/api/static/js/diagram-panels.js).
+ * both ends' state on the same line.
  *
  * Two independent per-side tables put unrelated rows on one visual line: the
  * ends name a path differently and describe it from opposite perspectives.
@@ -589,7 +583,7 @@ const INDIRECT_METHODS = new Set(['tunnel_indirect', 'wan_inferred', 'name_match
 export type DiscoveryKind = 'manual' | 'direct' | 'indirect';
 
 /**
- * Manual, Direct or Indirect - the legacy list's Discovery column.
+ * Manual, Direct or Indirect - the connections list's Discovery column.
  *
  * A link an operator declared is Manual whatever its stored method says (the
  * column default is "ip_match", which would read "Direct" for a link nobody
@@ -712,7 +706,7 @@ export type ConnectionDetailTab =
  *
  *   tunnel  - the paired path table, then each end's own rows;
  *   overlay - the overlay interfaces, and under them the carrier tunnel on
- *             each end (one tab, as the classic panel had it);
+ *             each end (one tab, since the carrier explains the overlay);
  *   direct  - the member interfaces and the L2 evidence, no tunnels at all;
  *   offnet  - the peers: only the source device reports, so no pairing.
  *
@@ -836,7 +830,7 @@ export function normalizeIfName(name: string | null | undefined): string {
   return out;
 }
 
-export interface InterfaceSegment<T extends SegmentInterface> {
+interface InterfaceSegment<T extends SegmentInterface> {
   /** What the segment is: a bridge, a VLAN, a network, or just a name. */
   label: string;
   /** "bridge" / "vlan" / "network" / "parent interface" / "interface". */
@@ -1022,8 +1016,8 @@ export function headlineBytes(detail: {
 
 /**
  * A connection type's name and colour, for the badge in the connections list
- * (V1's `typeBadgeHtml`: "IPSec", "SSL VPN", "L2VLAN"… on a chip in the
- * type's colour). The colours are the theme's series tokens, so the chip
+ * ("IPSec", "SSL VPN", "L2VLAN"… on a chip in the type's colour). The
+ * colours are the theme's series tokens, so the chip
  * follows Day/Night; an unknown type keeps its own text on a neutral chip.
  */
 const CONNECTION_TYPE_LABELS: Record<string, string> = {

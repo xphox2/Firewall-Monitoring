@@ -1,8 +1,8 @@
 /**
  * The audit log's URL-backed filters: `?hours=&actor=&action=`.
  *
- * The classic console kept them in the query string, so a filtered audit
- * view could be bookmarked, shared and reloaded. Defaults are omitted from
+ * They live in the query string, so a filtered audit view can be
+ * bookmarked, shared and reloaded. Defaults are omitted from
  * the URL; every other parameter (the page's `tab`) is left alone.
  */
 
@@ -15,7 +15,7 @@ export const AUDIT_RANGES = [
   { value: '720', label: '30d' },
 ] as const;
 
-export const AUDIT_DEFAULT_HOURS = '24';
+const AUDIT_DEFAULT_HOURS = '24';
 
 export interface AuditUrlFilters {
   hours: string;

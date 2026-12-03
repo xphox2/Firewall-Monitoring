@@ -51,16 +51,13 @@ if (isLoginPage) {
   }
 } else {
   /*
-   * The legacy alert deep link.
+   * The old notification links.
    *
-   * Every notification link used to point at `<base>/admin/#alert/<id>`, a
-   * hash fragment the LEGACY console owned. `/admin` still serves that
-   * console today, and it handles `#alert/<id>` itself — so a link that
-   * lands there needs no rewriting.
-   *
-   * This code runs where the V2 app is the one being served: under
-   * `/admin/v2/`, and under `/admin` as well once `/admin` redirects to V2.
-   * There the hash is rewritten into the V2 form before the router renders —
+   * Every notification link used to point at `<base>/admin/#alert/<id>`, and
+   * such links are still sitting in inboxes. The server redirects `/admin`
+   * to the console, and the browser keeps the fragment across the redirect,
+   * so the link arrives here as `/admin/v2/#alert/<id>`. The hash is
+   * rewritten into the query form before the router renders —
    * `/admin/v2/alerts?alert=<id>` — which opens that alert's drawer on
    * whatever tab is active.
    *

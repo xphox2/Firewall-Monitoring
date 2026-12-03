@@ -9,8 +9,8 @@ import {
 } from './syslog-url';
 
 describe('parseSyslogUrlFilters', () => {
-  it('reads the filters the legacy console used', () => {
-    // The key names are the legacy console's (admin-main.js:5060-5083).
+  it('reads the filters from the query string', () => {
+    // The key names are the ones links already in circulation carry.
     const filters = parseSyslogUrlFilters(
       '?hours=168&device_id=7&probe_id=3&severity=4&search=firewall',
     );

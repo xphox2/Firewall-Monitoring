@@ -6,7 +6,7 @@
  * anything worth asserting on has to be a function.
  */
 
-/** V1 showed the overlay only after this long, so a fast load never flashes. */
+/** The overlay shows only after this long, so a fast load never flashes. */
 export const OVERLAY_DELAY_MS = 250;
 
 /**
@@ -21,7 +21,7 @@ export function elapsedSeconds(startedAt: number | null, now: number): number {
 }
 
 /**
- * V1's elapsed format: seconds under a minute, then minutes and seconds.
+ * The elapsed format: seconds under a minute, then minutes and seconds.
  *
  * The report has no time limit, so the operator needs to see that the clock
  * is running rather than watching a frozen number.
@@ -35,8 +35,8 @@ export function formatElapsed(seconds: number): string {
 /**
  * The gauge's fill percentage.
  *
- * V1's `createGauge` (cmd/api/static/js/admin-connection-detail.js:104-128)
- * computed this in JavaScript; the CSS only carried the arc's presentation.
+ * Computed here rather than in CSS: the CSS only carries the arc's
+ * presentation.
  */
 export function gaugePercent(value: number, max: number): number {
   if (!(max > 0)) return 0;
@@ -44,7 +44,7 @@ export function gaugePercent(value: number, max: number): number {
 }
 
 /**
- * The gauge's stroke colour, from V1's thresholds.
+ * The gauge's stroke colour, from the usage thresholds.
  *
  * The colour is a `var()` so a Day/Night flip re-resolves instantly: SVG
  * presentation attributes cannot take `var()`, but an inline style can.
@@ -58,8 +58,8 @@ export function gaugeStrokeColour(percent: number): string {
 /**
  * The traffic particles' colour.
  *
- * V1 coloured particles by the connection type, from a 12-entry palette. V2's
- * edge model does not carry the type, so the colour is the edge's own role: a
+ * The edge model does not carry the connection type, so the colour is the
+ * edge's own role: a
  * tunnel is the accent, a declared link is the healthy green.
  */
 export function particleColourForKind(kind: string): string {

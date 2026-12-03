@@ -46,8 +46,8 @@ import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/toast';
 
 /**
- * The live progress of one IPSec tunnel operation — the V2 port of V1's
- * preflight and deploy modals (cmd/api/static/js/admin-ipsec.js:1675-2228).
+ * The live progress of one IPSec tunnel operation: preflight, deploy,
+ * rollback and recheck.
  *
  * WHY it never POSTs: the operation is started by the click / confirm handler
  * in the workspace, exactly once per run. A POST issued from this component's
@@ -55,12 +55,12 @@ import { useToast } from '@/components/ui/toast';
  * and the panel would report a failure for a deploy that started — and again
  * whenever a parent re-render remounted it. The panel only READS: it polls
  * once the workspace says the POST succeeded (`polling`), so the first poll
- * can never show the previous run's record (V1 AUDIT-232).
+ * can never show the previous run's record (AUDIT-232).
  *
  * WHY the run id is in the query key, with `gcTime: 0`: every open is a new
  * run. A reopened panel must not first paint the cached terminal frame of the
  * last one, and a late reply for a closed run must have nowhere to land
- * (V1's generation token, AUDIT-322).
+ * (the generation token, AUDIT-322).
  */
 export interface IpsecOperationPanelProps {
   tunnelId: number;
@@ -422,7 +422,7 @@ function PreflightEndCard({
   let body: ReactNode;
   if (!r) {
     // A terminal end with no parseable report must never spin: show what the
-    // collector left, so it cannot hide the real message (V1 :1730).
+    // collector left, so it cannot hide the real message.
     if (end.status === 'none') {
       body = (
         <div className="text-xs text-sig-warn-text">

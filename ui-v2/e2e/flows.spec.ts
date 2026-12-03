@@ -108,7 +108,7 @@ test.describe('v2 Flows parity', () => {
     expect(page.url()).toContain('dport=443');
   });
 
-  test('toggles ranking rows on/off (sending unfiltered stats on second click), clears via chip x, and handles v1 deep links', async ({
+  test('toggles ranking rows on/off (sending unfiltered stats on second click), clears via chip x, and handles old deep links', async ({
     page,
   }) => {
     const streamQueries: string[] = [];
@@ -122,7 +122,7 @@ test.describe('v2 Flows parity', () => {
       },
     ]);
 
-    // v1-style NOC deep link with empty dst=
+    // An old NOC deep link with an empty dst=
     await page.goto('/admin/v2/flows?hours=6&tab=samples&src=10.0.0.5&dst=');
     await expect(page.getByRole('button', { name: '6h' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('tab', { name: 'Flow Samples' })).toHaveAttribute(

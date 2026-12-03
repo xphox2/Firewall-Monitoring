@@ -177,8 +177,8 @@ export function TopologyWorkspace() {
   };
 
   // The open connection lives in the URL (`?conn=<id>`), so the drawer can be
-  // reloaded, bookmarked and shared, and so the classic `/connections/<id>`
-  // links land on it. It is independent of the tab: opening a link from the
+  // reloaded, bookmarked and shared, and so the old `/connections/<id>`
+  // URLs land on it. It is independent of the tab: opening a link from the
   // map keeps the map mounted underneath, with its zoom and expanded bundles.
   //
   // Stable identity: the map's Cytoscape init effect depends on this callback
@@ -372,8 +372,8 @@ function NetworkMapSubTab({
   // connected" line opens it IN PLACE: navigating away would throw away the
   // zoom, the expanded bundles and the positions the operator arranged.
   const [panel, setPanel] = useState<{ deviceId: number; mode: MapPanelMode } | null>(null);
-  // The device itself leads to its open alerts in one click, as on the
-  // classic map and on a NOC card.
+  // The device itself leads to its open alerts in one click, as a NOC card
+  // does.
   const navigate = useNavigate();
   const openDeviceAlerts = useCallback(
     (deviceId: number) => navigate(deviceOpenAlertsPath(deviceId)),
@@ -775,7 +775,7 @@ function ConnectionsSubTab({
         accessorKey: 'connection_type',
         header: 'Type',
         cell: ({ row }) => {
-          // V1's type badge: the type's name on a chip in the type's colour.
+          // The type badge: the type's name on a chip in the type's colour.
           const badge = connectionTypeBadge(row.original.connection_type || 'ipsec');
           return (
             <span
@@ -1025,8 +1025,8 @@ function parseConnectionId(raw: string): number {
  * It reads the connection by ID - not from the list - so a link to a
  * connection works on any tab and for a connection the list has not loaded,
  * and it says so when the id names nothing (a deleted link, a mistyped URL).
- * While it is open it re-reads itself every 30 s, like the classic detail
- * page; the chosen tab, ranges and chart modes are component state and
+ * While it is open it re-reads itself every 30 s; the chosen tab, ranges and
+ * chart modes are component state and
  * survive each refresh.
  */
 function ConnectionDetailDrawer({ rawId, onClose }: { rawId: string; onClose: () => void }) {
@@ -1257,9 +1257,8 @@ interface IpsecOpPanelState {
   startFindings?: Finding[];
 }
 
-// IPSEC_DELETABLE mirrors the legacy console's delete rule (admin-ipsec.js
-// canDelete): the intent row can only be removed once the tunnel carries no
-// deployment — a rollback clears the deploy record, and the server refuses the
+// IPSEC_DELETABLE is the delete rule: the intent row can only be removed once
+// the tunnel carries no deployment — a rollback clears the deploy record, and the server refuses the
 // delete with "roll back before deleting" otherwise.
 //
 // The server states the rule directly on each row (`deletable`), so the button
@@ -1272,7 +1271,7 @@ const IPSEC_DELETABLE = new Set(['draft', 'rolled_back', 'error']);
 //
 // The server states its own rule on each row (`deletable` = the tunnel carries
 // no deployment). The status set is only the fallback for a server that
-// predates the field — the same approximation the legacy console makes.
+// predates the field, and it is an approximation.
 function ipsecTunnelDeletable(t: IPSecTunnelIntent): boolean {
   if (typeof t.deletable === 'boolean') return t.deletable;
   return IPSEC_DELETABLE.has(ipsecTunnelStatus(t));
@@ -1408,7 +1407,7 @@ function IpsecTunnelsSubTab() {
   const [selectedTunnel, setSelectedTunnel] = useState<IPSecTunnelIntent | null>(null);
   const [tunnelToDeploy, setTunnelToDeploy] = useState<IPSecTunnelIntent | null>(null);
   // The Deploy confirmation reads the tunnel again and lists its blocking
-  // findings, as the classic console's startDeploy did - but as information,
+  // findings - but as information,
   // not as a gate. The stored tunnel is validated without the identity-type
   // coercion the deploy applies first, so this list can name a finding the
   // deploy fixes itself (or miss one it raises); the server decides, and its
@@ -1699,8 +1698,8 @@ function IpsecTunnelsSubTab() {
         },
       },
       {
-        // The two firewalls the tunnel joins. The legacy console showed the
-        // vendors here; the device NAMES are what an operator recognises.
+        // The two firewalls the tunnel joins, by device NAME: that is what an
+        // operator recognises, not the vendors.
         id: 'endpoints',
         header: 'Endpoints',
         cell: ({ row }) => {

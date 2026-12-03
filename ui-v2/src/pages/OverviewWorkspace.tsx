@@ -1021,8 +1021,7 @@ function HealthModules({ isAdmin }: { isAdmin: boolean }) {
   /*
    * The per-user layout (`/admin/api/me/dashboard`): which modules are
    * shown and in which order. It is stored on the server per account, so it
-   * follows the operator between browsers - and it is the same record the
-   * classic console wrote.
+   * follows the operator between browsers.
    */
   const { data: savedLayout, isError: layoutError } = useQuery({
     queryKey: ['dashboard-layout'],
@@ -1666,7 +1665,7 @@ function LiveNocWallboard() {
   const [feed, setFeed] = useState<NocFeed | null>(null);
   // A feed frame that arrived while the list was held; shown on release.
   const [heldFeed, setHeldFeed] = useState<NocFeed | null>(null);
-  // The feed preferences persist across visits (the classic console's keys),
+  // The feed preferences persist across visits (in localStorage),
   // read through whitelists so a stale value cannot slice the feed to nothing.
   const [feedKind, setFeedKind] = useState<FeedKind>(() =>
     sanitizeFeedKind(readPref(NOC_FEED_PREF_KEYS.kind)),
@@ -1900,8 +1899,8 @@ function LiveNocWallboard() {
     [feed, feedKind, feedCount, showSilenced],
   );
   const shownKeys = useMemo(() => new Set(feedItems.map(feedRowKey)), [feedItems]);
-  // The rows that arrived since the list last changed slide in (V1's
-  // `fwmon-noc-feed-new`). Worked out during render, so a new row is drawn
+  // The rows that arrived since the list last changed slide in
+  // (`fwmon-noc-feed-new`). Worked out during render, so a new row is drawn
   // with its entrance from the first frame; the first list animates nothing.
   const [feedKeysSeen, setFeedKeysSeen] = useState<Set<string> | null>(null);
   const [arrivedKeys, setArrivedKeys] = useState<Set<string>>(() => new Set());
@@ -2028,7 +2027,7 @@ function LiveNocWallboard() {
             tone: 'text-accent-text',
           },
           {
-            // Flows AND bytes of the window, as the classic wallboard showed.
+            // Flows AND bytes of the window: a count alone hides one huge flow.
             label: `Flows (${Math.max(1, Math.round((snapshot.window_seconds ?? 300) / 60))}m)`,
             value: `${formatCompactNumber(snapshot.total_flows ?? 0)} / ${formatBytes(
               snapshot.total_bytes ?? 0,

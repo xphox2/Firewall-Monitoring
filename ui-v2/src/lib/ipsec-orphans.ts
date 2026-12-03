@@ -80,13 +80,13 @@ export function deadEndText(end: DeadEnd): string {
   return `end ${end.side} (${end.name ?? `device #${end.deviceId}`}, ${end.reason})`;
 }
 
-export interface OrphanSkippedEnd {
+interface OrphanSkippedEnd {
   end: number;
   deviceId: number;
   reason: string;
 }
 
-export interface OrphanReportRow {
+interface OrphanReportRow {
   tunnelId: number;
   name: string;
   status: string;

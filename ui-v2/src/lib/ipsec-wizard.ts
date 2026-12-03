@@ -366,10 +366,9 @@ export function capabilitySummary(allowed: {
 export type EndSlot = 'peer' | 'egress' | 'inside' | 'id' | 'subnets' | 'gateway';
 
 /**
- * The field each finding code is about, as the classic wizard's ANCHOR map
- * had it (cmd/api/static/js/admin-ipsec.js), from the codes the server emits
- * (internal/ipsec/validation.go). Two end-scoped subnet codes the server
- * gained since are added. A code that is not here stays in the end's (or the
+ * The field each finding code is about, from the codes the server emits
+ * (internal/ipsec/validation.go), so a finding is shown under the field it
+ * is about. A code that is not here stays in the end's (or the
  * tunnel's) own list - a finding is never lost.
  */
 const FINDING_SLOT: Record<string, EndSlot | 'psk'> = {
@@ -543,7 +542,7 @@ export interface LinkNodeModel {
 }
 
 /**
- * One end's card on the wizard's link diagram (V1's `nodeHtml`): the vendor,
+ * One end's card on the wizard's link diagram: the vendor,
  * the device, the address it is reached on and how it leaves.
  */
 export function linkNode(

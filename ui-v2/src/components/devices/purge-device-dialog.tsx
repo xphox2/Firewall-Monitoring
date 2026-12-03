@@ -8,7 +8,7 @@ import { useRouteGate } from '@/lib/role-gate';
 import { useToast } from '@/components/ui/toast';
 import { existingPurgeJobId } from '@/lib/device-purge';
 
-export interface PurgeEstimateTable {
+interface PurgeEstimateTable {
   table: string;
   rows: number;
   /** True when the count hit the cap, so the table holds MORE than `rows`. */
@@ -166,7 +166,7 @@ export function PurgeDeviceDialog({
           // A job is already queued or running for this device (another
           // admin, or a second tab, got there between the estimate and this
           // click). There is nothing to retry in the dialog: close it and
-          // show the job that exists, as V1 did.
+          // show the job that exists.
           const jobId = existingPurgeJobId(err);
           if (jobId !== null) {
             toast({

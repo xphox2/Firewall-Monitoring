@@ -6,8 +6,8 @@ export interface ParsedSyslog {
 }
 
 /**
- * FortiGate-style `key=value` (or `key="quoted value"`) extraction, matching the
- * classic console's parseFortiGateLog. Repeated keys keep the last value, as
+ * FortiGate-style `key=value` (or `key="quoted value"`) extraction. Repeated
+ * keys keep the last value, as
  * the vendors' log lines do when a field is restated.
  */
 export function parseSyslogKeyValues(raw: string | null | undefined): ParsedSyslog {
@@ -28,8 +28,8 @@ export function parseSyslogKeyValues(raw: string | null | undefined): ParsedSysl
 }
 
 /**
- * The labelled fields the detail panel shows, in the classic console's order
- * (the same 37 keys). Everything else stays in the raw payload below the panel.
+ * The labelled fields the detail panel shows, in a fixed order (37 keys).
+ * Everything else stays in the raw payload below the panel.
  */
 export const SYSLOG_KEY_FIELDS = [
   'srcip',
@@ -114,7 +114,7 @@ export const SYSLOG_FIELD_LABELS: Record<string, string> = {
 export type SyslogSeverityTone = 'crit' | 'warn' | 'notice' | 'info';
 
 /** Alert types whose message is a raw syslog line. */
-export const SYSLOG_ALERT_TYPES = [
+const SYSLOG_ALERT_TYPES = [
   'SYSLOG_EMERGENCY',
   'SYSLOG_CRITICAL',
   'SYSLOG_ALERT',
@@ -133,7 +133,7 @@ export function syslogTypeTone(type: string | null | undefined): SyslogSeverityT
   return 'warn';
 }
 
-/** CEF-ish severity word → the badge tone the classic console uses. */
+/** CEF-ish severity word → its badge tone. */
 export function syslogSeverityTone(severity: string | null | undefined): SyslogSeverityTone {
   const value = String(severity ?? '').toLowerCase();
   if (['critical', 'high', 'alert', 'emergency'].includes(value)) return 'crit';

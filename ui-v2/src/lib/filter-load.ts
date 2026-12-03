@@ -1,8 +1,8 @@
 /**
  * The words of a filter or chart load that did not land.
  *
- * The classic console ran every filter load of the Alerts, Syslog, Traps,
- * Events and Audit tables (and of their charts) through one routine: the
+ * Every filter load of the Alerts, Syslog, Traps, Events and Audit tables
+ * (and of their charts) runs through one routine: the
  * previous results stay on screen under an overlay with Cancel, and a load
  * that is cancelled or fails says so — "showing the previous results" when
  * there are any — with Retry. The hooks in `use-filter-load.ts` and

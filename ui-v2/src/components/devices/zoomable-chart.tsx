@@ -10,11 +10,10 @@ const MIN_DRAG_PX = 8;
 /**
  * Drag-to-zoom around a time-series chart.
  *
- * V1 let the operator drag a range on any device chart and RE-QUERIED the
- * server for exactly that window, so a spike in a 30-day chart could be
- * opened at five-minute resolution; a chip named the window and a Reset (or
- * a double click) went back to the range preset
- * (cmd/api/static/js/admin-device-detail-charts.js, admin-bw-chart.js).
+ * The operator drags a range on any device chart and the server is
+ * RE-QUERIED for exactly that window, so a spike in a 30-day chart can be
+ * opened at five-minute resolution; a chip names the window and a Reset (or
+ * a double click) goes back to the range preset.
  *
  * The chart component draws no selection of its own, so the band is drawn
  * here, over the plot area the chart exposes (uPlot's `.u-over` element is
@@ -22,7 +21,7 @@ const MIN_DRAG_PX = 8;
  * are turned into a time window from the chart's own first and last bucket,
  * and the owner of the query re-fetches with it.
  *
- * The zoom is a pointer gesture, as it was in V1; the Reset is a button, so
+ * The zoom is a pointer gesture; the Reset is a button, so
  * leaving a zoom never needs a pointer.
  */
 export function ZoomableChart({

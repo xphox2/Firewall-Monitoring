@@ -120,11 +120,11 @@ const COLUMN_SHOWN_FROM = {
  * The hiding class for a column, shared by its header cell and its body
  * cells so the two can never disagree.
  *
- * `hideUntil` names where the column starts (a column the legacy table hid
- * below `lg` must not vanish below `xl`); `hideOnTablet` is the older flag and
+ * `hideUntil` names where the column starts (a column meant to show from
+ * `lg` must not vanish below `xl`); `hideOnTablet` is the older flag and
  * means `xl`.
  */
-export function columnHiddenClass(meta: unknown): string | undefined {
+function columnHiddenClass(meta: unknown): string | undefined {
   const m = meta as { hideOnTablet?: boolean; hideUntil?: keyof typeof COLUMN_SHOWN_FROM } | undefined;
   if (m?.hideUntil) return COLUMN_SHOWN_FROM[m.hideUntil];
   if (m?.hideOnTablet) return COLUMN_SHOWN_FROM.xl;

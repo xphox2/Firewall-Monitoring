@@ -1,6 +1,6 @@
 import { cn } from '@/lib/utils';
 
-export type StatusDotState = 'online' | 'offline' | 'pending' | 'muted';
+type StatusDotState = 'online' | 'offline' | 'pending' | 'muted';
 
 export interface StatusDotProps {
   state: StatusDotState;
@@ -16,11 +16,11 @@ export interface StatusDotProps {
 /**
  * The status dot.
  *
- * Ports V1's `.pulse-dot` (cmd/api/static/css/admin-shared.css:966-991): an
- * 8px circle that pulses while the state is live or pending.
+ * An 8px circle (`.pulse-dot`) that pulses while the state is live or
+ * pending.
  *
- * V1's `@keyframes pulse` hard-coded a GREEN glow, so the amber `.pending`
- * dot glowed green. The glow colour is per-state here.
+ * The glow colour is per-state: a hard-coded green glow made the amber
+ * `.pending` dot glow green.
  *
  * `muted` is for a state that is not live at all — a retired device. It is
  * grey and does not pulse.

@@ -5,8 +5,10 @@ import {
   apiFetch,
   isIdempotentMethod,
   isTransientStatus,
+  setSuppressAuthRedirect,
   transientRetryDelayMs,
   unwrapEnvelope,
+  withAuthRedirectHold,
 } from './api';
 
 describe('unwrapEnvelope', () => {
@@ -174,5 +176,68 @@ describe('retry helpers', () => {
     expect(transientRetryDelayMs(1, () => 0)).toBe(200);
     expect(transientRetryDelayMs(2, () => 0)).toBe(400);
     expect(transientRetryDelayMs(2, () => 0.999)).toBe(549);
+  });
+});
+
+describe('withAuthRedirectHold', () => {
+  // A tab on the Users page. The redirect writes `location.href`, so the
+  // test reads it back to see whether the tab was sent to the sign-in page.
+  const fakeWindow = () => {
+    const location = { pathname: '/admin/v2/configuration/system', search: '', hash: '', href: '' };
+    vi.stubGlobal('window', { top: null, location });
+    return location;
+  };
+  const unauthorized = () =>
+    vi.fn().mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ success: false, error: 'unauthorized' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+
+  afterEach(() => {
+    setSuppressAuthRedirect(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the tab on the page when a poll is refused while your own passkeys are removed', async () => {
+    const location = fakeWindow();
+    vi.stubGlobal('fetch', unauthorized());
+    // The background poll lands between the token bump and the new cookie.
+    await withAuthRedirectHold(async () => {
+      await expect(apiFetch('/admin/api/dashboard/summary')).rejects.toMatchObject({ status: 401 });
+    });
+    expect(location.href).toBe('');
+  });
+
+  it('sends the tab to the sign-in page again once the call has settled', async () => {
+    const location = fakeWindow();
+    vi.stubGlobal('fetch', unauthorized());
+    await withAuthRedirectHold(async () => 'done');
+    await expect(apiFetch('/admin/api/dashboard/summary')).rejects.toBeInstanceOf(ApiError);
+    expect(location.href).toBe('/admin/login?next=%2Fadmin%2Fv2%2Fconfiguration%2Fsystem');
+  });
+
+  it('releases the hold when the call fails', async () => {
+    const location = fakeWindow();
+    vi.stubGlobal('fetch', unauthorized());
+    await expect(
+      withAuthRedirectHold(async () => {
+        throw new ApiError('wrong password', 400);
+      }),
+    ).rejects.toThrow('wrong password');
+    await expect(apiFetch('/admin/api/dashboard/summary')).rejects.toBeInstanceOf(ApiError);
+    expect(location.href).not.toBe('');
+  });
+
+  it('keeps a hold that was already in place', async () => {
+    const location = fakeWindow();
+    vi.stubGlobal('fetch', unauthorized());
+    // The recovery-code screen holds the redirect for as long as it is open.
+    setSuppressAuthRedirect(true);
+    await withAuthRedirectHold(async () => 'done');
+    await expect(apiFetch('/admin/api/dashboard/summary')).rejects.toBeInstanceOf(ApiError);
+    expect(location.href).toBe('');
   });
 });

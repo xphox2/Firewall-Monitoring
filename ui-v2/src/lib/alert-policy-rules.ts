@@ -76,7 +76,7 @@ export interface AlertRuleRow {
  * A type that already carries a stored threshold keeps its cells even when it
  * is not one of these, so an existing value stays visible and editable.
  */
-export const THRESHOLD_ALERT_TYPES = [
+const THRESHOLD_ALERT_TYPES = [
   'CPU_HIGH',
   'MEMORY_HIGH',
   'DISK_HIGH',
@@ -85,7 +85,7 @@ export const THRESHOLD_ALERT_TYPES = [
 ] as const;
 
 /** The one type that carries the cross-source storm digest threshold. */
-export const STORM_SOURCES_ALERT_TYPE = 'SFLOW_SECURITY_DIGEST';
+const STORM_SOURCES_ALERT_TYPE = 'SFLOW_SECURITY_DIGEST';
 
 export function hasThresholdFields(type: string, stored?: StoredAlertRule | null): boolean {
   if ((THRESHOLD_ALERT_TYPES as readonly string[]).includes(type)) return true;
@@ -131,7 +131,7 @@ function intOrNull(raw: string): number | null {
   return Math.trunc(value);
 }
 
-export function emptyAlertRuleRow(type: string): AlertRuleRow {
+function emptyAlertRuleRow(type: string): AlertRuleRow {
   return {
     alert_type: type,
     severity: '',
@@ -148,7 +148,7 @@ export function emptyAlertRuleRow(type: string): AlertRuleRow {
   };
 }
 
-export function alertRuleRowFromStored(
+function alertRuleRowFromStored(
   type: string,
   stored?: StoredAlertRule | null,
 ): AlertRuleRow {
@@ -184,7 +184,7 @@ export function draftRowsFromRules(
  * row: the server's PUT is a full replace, so dropping them would zero a
  * value that is in effect.
  */
-export function alertRulePayload(
+function alertRulePayload(
   row: AlertRuleRow,
   previous?: StoredAlertRule | null,
 ): StoredAlertRule {
@@ -248,7 +248,7 @@ export function buildAlertRulesPayload(
 }
 
 /** True when the row sets nothing: every cell is blank / static / inherit. */
-export function isBlankAlertRuleRow(row: AlertRuleRow): boolean {
+function isBlankAlertRuleRow(row: AlertRuleRow): boolean {
   return (
     row.severity.trim() === '' &&
     numOrZero(row.threshold) === 0 &&

@@ -4,8 +4,8 @@ import { createDeferred } from './flows-fixtures';
 import { dataRows } from './helpers';
 
 /*
- * Behaviour the classic console shared across pages, ported to the V2
- * console once (shared hooks and components) and applied everywhere.
+ * Behaviour shared across pages: written once (shared hooks and components)
+ * and applied everywhere.
  */
 
 const SYSLOG_ROW = {

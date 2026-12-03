@@ -204,7 +204,7 @@ export const ALERT_STATE_LABEL: Record<AlertState, string> = {
  * Alert types the server raises about ITSELF (its disks, its archive, its
  * flow summary). Their rows carry no device.
  */
-export const SERVER_ALERT_TYPES: readonly string[] = [
+const SERVER_ALERT_TYPES: readonly string[] = [
   'SERVER_DISK_HIGH',
   'FLOW_SUMMARY_STALLED',
   'ARCHIVE_LAG',

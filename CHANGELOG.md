@@ -45,6 +45,15 @@ keep redirecting to `/admin/v2` as before.
   serves no WebSocket (its two streams are Server-Sent Events).
 - `docs/V2-PARITY.md`. Its list of deliberate differences from the first
   console is kept below.
+- **Code the removal left with no caller** (found with `deadcode` and
+  `knip`): the unrouted `Handler.DeleteDevice` (its alias route went above;
+  the purge job keeps `Database.DeleteDevice`), `Database.GetAlerts` (only the
+  removed single-device dashboard read it) with its `Store` line, the unused
+  `DeleteDevice` line of the `Store` interface; in the console, the `export`
+  of 165 names nothing imported, and 14 declarations nothing used at all
+  (among them the `Skeleton` and `SkeletonChart` components with their
+  `.dash-skeleton` CSS, `formatBps`, two unused dashboard response types and
+  an e2e `navTo` helper).
 
 ### Fixed
 
@@ -53,6 +62,14 @@ keep redirecting to `/admin/v2` as before.
   operator-level caller. The read-back is now masked like every other probe
   response. The redaction guard used to watch only the removed
   `GET /sites/:id`.
+- **An admin removing their own passkeys from the Users page** could be sent
+  to the sign-in page mid-change: removing your own passkeys re-issues your
+  session, and a background poll caught between the two saw a 401. The
+  Users page now holds the redirect for that call, as the Profile page
+  already did (`withAuthRedirectHold`, shared by both). Your own row hides
+  the button once the session is known; the hold also covers the moment
+  before it loads. The confirmation says your other sessions are signed out
+  and this one stays.
 
 ### Changed
 
@@ -71,6 +88,10 @@ keep redirecting to `/admin/v2` as before.
   `ui-v2/node_modules`).
 - Go comments that cited the first console's files describe current
   behaviour.
+- Every comment, test name and describe string in `ui-v2/` that cited the
+  first console or one of its files (176 files) now says what the code does
+  and why. The legacy-URL alias table and the old `#alert/<id>` notification
+  links keep working and are described as such.
 
 ### Deliberate differences from the first console
 
@@ -119,6 +140,14 @@ Kept from `docs/V2-PARITY.md`; none of them loses data or an ability.
   compare the registered and tested path sets, check the final URL when
   signed in, and keep hostile ids (`%2E%2E`, `%5C`) inside `/admin/v2`.
 - The route-caller guardrail's exception list is empty.
+- New: a vitest suite for `withAuthRedirectHold` (a refused poll during the
+  hold keeps the tab, the hold ends when the call settles or fails, an
+  earlier hold survives) and Playwright checks that removing your own
+  passkey survives a refused poll mid-change (proven to fail without the
+  hold) and that your own Users row sends you to My Profile. The passkey
+  guardrail pins the shared hold and the Users page's use of it; the
+  guardrails that read console source accept a name that is no longer
+  exported.
 
 ## [0.11.482] - 2026-12-03
 

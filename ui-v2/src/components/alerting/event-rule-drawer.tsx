@@ -194,7 +194,7 @@ export function EventRuleDrawer({
           match_json: matchJson,
           vendor_scope: draft.vendor || '',
           // The server clamps the limit to [1, 5000] and reads the last 24 h,
-          // so this is the same window V1 scanned.
+          // so asking for the cap scans the whole day.
           limit: RULE_PREVIEW_LIMIT,
         },
       });
@@ -264,7 +264,7 @@ export function EventRuleDrawer({
     }
     setFormError(null);
     // A suppress rule silences every matching alert — say so before it goes
-    // live, exactly as V1 did.
+    // live.
     if (draft.action === 'suppress') {
       setConfirmSuppress(true);
       return;
