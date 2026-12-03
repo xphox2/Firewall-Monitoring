@@ -28,6 +28,7 @@ import {
   processHistoryQuery,
   securityHistorySeries,
   uptimeHistorySeries,
+  uptimeResetScope,
   type InterfaceErrorRow,
   type InterfaceSample,
   type ProcessInfo,
@@ -135,9 +136,10 @@ function PanelError({ what, error, onRetry }: { what: string; error: unknown; on
 // ---------------------------------------------------------------------------
 
 /**
- * The device's availability over its retained status samples, and the
- * stored availability snapshots. Reset deletes the snapshots (not the status
- * samples the figures are computed from), so it is admin-only and confirmed.
+ * The device's availability over its retained status samples, and the newest
+ * stored availability snapshots. Reset deletes every stored snapshot of the
+ * device (not the status samples the figures are computed from), so it is
+ * admin-only and confirmed with the full count.
  */
 export function AvailabilityPanel({ deviceId, deviceName }: { deviceId: number; deviceName: string }) {
   const { toast } = useToast();
@@ -188,8 +190,8 @@ export function AvailabilityPanel({ deviceId, deviceName }: { deviceId: number; 
         <button
           type="button"
           onClick={() => setConfirmOpen(true)}
-          disabled={!resetGate.allowed || uptime.history.length === 0}
-          title={resetGate.reason ?? (uptime.history.length === 0 ? 'There is no stored history to reset' : 'Delete the stored availability snapshots')}
+          disabled={!resetGate.allowed || uptime.historyTotal === 0}
+          title={resetGate.reason ?? (uptime.historyTotal === 0 ? 'There is no stored history to reset' : 'Delete the stored availability snapshots')}
           className="flex items-center gap-1 rounded-md border border-border bg-bg-panel px-2.5 py-1 text-[11px] font-medium text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
         >
           <RotateCcw className="h-3 w-3" /> Reset history
@@ -231,7 +233,11 @@ export function AvailabilityPanel({ deviceId, deviceName }: { deviceId: number; 
               : 'No readable status sample yet, so there is nothing to compute availability from.'}
           </p>
           <TimeSeriesChart
-            title="Stored availability snapshots"
+            title={
+              uptime.historyTotal > uptime.history.length
+                ? `Newest ${formatNumber(uptime.history.length)} of ${formatNumber(uptime.historyTotal)} stored availability snapshots`
+                : 'Stored availability snapshots'
+            }
             timestamps={chart.timestamps}
             series={chart.series}
             kind="percent"
@@ -248,7 +254,7 @@ export function AvailabilityPanel({ deviceId, deviceName }: { deviceId: number; 
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={`Reset the availability history of ${deviceName}?`}
-        description={`This deletes the ${uptime.history.length} stored availability snapshot${uptime.history.length === 1 ? '' : 's'} of this device. The availability figure itself is recomputed from the status samples and is not affected. This cannot be undone.`}
+        description={`${uptimeResetScope(uptime.historyTotal, uptime.history.length)} The availability figure itself is recomputed from the status samples and is not affected. This cannot be undone.`}
         confirmLabel="Reset history"
         destructive
         pending={resetMutation.isPending}
@@ -371,15 +377,22 @@ export function ProcessSnapshotsPanel({ deviceId }: { deviceId: number }) {
             columns={processColumns}
             isLoading={query.isLoading}
             getRowId={(p, i) => `${p.pid}-${i}`}
+            // An empty OLDER page means the history ran out, not that the
+            // device has none — the SSH hint would send the operator after a
+            // problem that does not exist.
             emptyTitle={
-              snapshots.length === 0
-                ? 'No process snapshots for this device.'
-                : 'This snapshot lists no processes.'
+              snapshots.length > 0
+                ? 'This snapshot lists no processes.'
+                : before
+                  ? 'No older snapshots.'
+                  : 'No process snapshots for this device.'
             }
             emptyDescription={
-              snapshots.length === 0
-                ? 'The collector reads the process table over SSH on FortiGates with SSH polling enabled.'
-                : undefined
+              snapshots.length > 0
+                ? undefined
+                : before
+                  ? 'Every stored snapshot is on a newer page. Back to latest returns to the newest one.'
+                  : 'The collector reads the process table over SSH on FortiGates with SSH polling enabled.'
             }
             renderMobileCard={(p) => (
               <div className="space-y-0.5">

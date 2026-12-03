@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { PlugZap } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
@@ -8,6 +8,7 @@ import {
   probeTestBody,
   probeTestDraft,
   probeTestFailure,
+  probeTestKey,
   probeTestProblem,
   probeTestResult,
   type ProbeTestDraft,
@@ -30,19 +31,38 @@ export function ProbeConnectionTest({
   const gate = useRouteGate('POST', '/admin/api/probes/test');
   const [draft, setDraft] = useState<ProbeTestDraft>(() => probeTestDraft(probe));
   const [outcome, setOutcome] = useState<ProbeTestOutcome | null>(null);
+  // The key of what is on screen now. A test in flight keeps the key it was
+  // sent with, and its answer is dropped when the two no longer match: a slow
+  // answer about the previous collector or address must not be shown as this
+  // one's.
+  const currentKey = useRef(probeTestKey(probe?.id, draft));
+  currentKey.current = probeTestKey(probe?.id, draft);
 
-  // Another collector, another address: the previous answer is not its own.
+  const testMutation = useMutation({
+    mutationFn: async ({ body }: { body: ReturnType<typeof probeTestBody>; key: string }) =>
+      apiFetch<unknown>('/admin/api/probes/test', { method: 'POST', body }),
+    onSuccess: (res, vars) => {
+      if (vars.key === currentKey.current) setOutcome(probeTestResult(res));
+    },
+    onError: (err, vars) => {
+      if (vars.key === currentKey.current) setOutcome(probeTestFailure(err));
+    },
+  });
+  const { reset: resetTest } = testMutation;
+
+  // Another collector, another address: the previous answer is not its own,
+  // and neither is a test still in flight (reset frees the button for it).
   useEffect(() => {
     setDraft(probeTestDraft(probe));
     setOutcome(null);
-  }, [probe?.id, probe?.listen_address, probe?.listen_port]);
+    resetTest();
+  }, [probe?.id, probe?.listen_address, probe?.listen_port, resetTest]);
 
-  const testMutation = useMutation({
-    mutationFn: async (body: ReturnType<typeof probeTestBody>) =>
-      apiFetch<unknown>('/admin/api/probes/test', { method: 'POST', body }),
-    onSuccess: (res) => setOutcome(probeTestResult(res)),
-    onError: (err) => setOutcome(probeTestFailure(err)),
-  });
+  const editDraft = (patch: Partial<ProbeTestDraft>) => {
+    setDraft((d) => ({ ...d, ...patch }));
+    setOutcome(null);
+    resetTest();
+  };
 
   const problem = probeTestProblem(draft);
 
@@ -60,10 +80,7 @@ export function ProbeConnectionTest({
             mono
             type="text"
             value={draft.address}
-            onChange={(e) => {
-              setDraft((d) => ({ ...d, address: e.target.value }));
-              setOutcome(null);
-            }}
+            onChange={(e) => editDraft({ address: e.target.value })}
             placeholder="203.0.113.10"
             maxLength={255}
           />
@@ -74,10 +91,7 @@ export function ProbeConnectionTest({
             type="text"
             inputMode="numeric"
             value={draft.port}
-            onChange={(e) => {
-              setDraft((d) => ({ ...d, port: e.target.value }));
-              setOutcome(null);
-            }}
+            onChange={(e) => editDraft({ port: e.target.value })}
           />
         </Field>
       </div>
@@ -87,7 +101,7 @@ export function ProbeConnectionTest({
           variant="secondary"
           disabled={!gate.allowed || problem !== null || testMutation.isPending}
           title={gate.reason ?? problem ?? 'Open a TCP connection from the server to this address'}
-          onClick={() => testMutation.mutate(probeTestBody(draft))}
+          onClick={() => testMutation.mutate({ body: probeTestBody(draft), key: probeTestKey(probe?.id, draft) })}
         >
           <PlugZap className="h-3.5 w-3.5" />
           {testMutation.isPending ? 'Testing…' : 'Test connection'}

@@ -1360,9 +1360,13 @@ func (h *Handler) GetDeviceSecurityStats(c *gin.Context) {
 	if err != nil {
 		log.Printf("Device %d: failed to get latest security stats: %v", id, err)
 	}
+	// A failed history read must not answer 200 with history:null: the console
+	// renders that as "no security samples", a false statement about the
+	// device. (A missing latest row is the normal no-data case, hence only logged.)
 	history, err := db.GetSecurityStatsHistory(uint(id), hours)
 	if err != nil {
-		log.Printf("Device %d: failed to get security stats history: %v", id, err)
+		httputil.InternalError(c, "Failed to get security stats history", err)
+		return
 	}
 
 	c.JSON(http.StatusOK, response.Success(gin.H{

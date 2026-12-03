@@ -34,6 +34,9 @@ function fixture() {
         sample_count: 2880,
       },
       five_nines: '0.00 seconds of downtime budget remaining for 99.999% over the observed window',
+      // The reset deletes every stored snapshot; the route returns only the
+      // newest page of them.
+      history_total: 2400,
       history: [
         { id: 2, timestamp: iso(60 * MIN), device_id: 1, uptime_percent: 99.95, total_downtime_seconds: 43, downtime_events: 1 },
         { id: 1, timestamp: iso(120 * MIN), device_id: 1, uptime_percent: 100, total_downtime_seconds: 0, downtime_events: 0 },
@@ -112,7 +115,10 @@ test('availability shows the figure and an admin resets the stored history after
 
   await panel.getByRole('button', { name: 'Reset history' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText(/deletes the 2 stored availability snapshots/)).toBeVisible();
+  await expect(panel.getByText('Newest 2 of 2,400 stored availability snapshots')).toBeVisible();
+  await expect(
+    dialog.getByText(/deletes all 2,400 stored availability snapshots of this device \(the newest 2 are charted\)/),
+  ).toBeVisible();
   await dialog.getByRole('button', { name: 'Reset history' }).click();
   await expect.poll(() => seen).toContain('POST /admin/api/uptime/reset?device_id=1');
 });
@@ -146,6 +152,44 @@ test('the process panel shows the latest snapshot, busiest first, and picks an o
   await expect(panel.getByText('oldproc').filter({ visible: true }).first()).toBeVisible();
   // Fewer than a full page: there is nothing older to load.
   await expect(panel.getByRole('button', { name: 'Older snapshots' })).toBeDisabled();
+});
+
+test('an empty older page of processes says the history ran out, not that the device has none', async ({ page }) => {
+  const now = Date.now();
+  // A full newest page, so "Older snapshots" is enabled; the page before it is empty.
+  const newest = Array.from({ length: 100 }, (_, i) => ({
+    id: 1000 - i,
+    timestamp: new Date(now - (i + 1) * 5 * MIN).toISOString(),
+    device_id: 1,
+    processes: [{ name: `proc${i}`, pid: i + 1, cpu: 1, mem: 1, command: '' }],
+  }));
+  const fx = fixture();
+  const seen: string[] = [];
+  await installApiMocks(
+    page,
+    [
+      {
+        match: (url) => url.pathname === '/admin/api/devices/1/process-history',
+        method: 'GET',
+        onRequest: (request) => {
+          const url = new URL(request.url());
+          seen.push(`${request.method()} ${url.pathname}${url.search}`);
+          return { process_stats: url.searchParams.has('to') ? [] : newest };
+        },
+      },
+      ...handlers(fx, []),
+    ],
+    { me: { role: 'admin' } },
+  );
+  await page.goto('/admin/v2/devices/1');
+  await page.getByRole('button', { name: /CPU, Filesystems/ }).click();
+  const panel = page.getByTestId('process-panel');
+  await expect(panel.getByText('proc0').filter({ visible: true }).first()).toBeVisible();
+  await panel.getByRole('button', { name: 'Older snapshots' }).click();
+  await expect.poll(() => seen.some((s) => s.includes('to='))).toBe(true);
+  await expect(panel.getByText('No older snapshots.').filter({ visible: true }).first()).toBeVisible();
+  await expect(panel.getByText('No process snapshots for this device.')).toHaveCount(0);
+  await expect(panel.getByText(/SSH polling enabled/)).toHaveCount(0);
 });
 
 test('the security history charts the window the pills ask for', async ({ page }) => {

@@ -853,6 +853,7 @@ func TestV2RouteCallerMatching(t *testing.T) {
 		{"GET", "/admin/api/dashboard/:id"},
 		{"GET", "/admin/api/archive/settings/folders"},
 		{"PUT", "/admin/api/devices/:id/alert-config"},
+		{"DELETE", "/admin/api/sites/:id"},
 	}
 	cases := []struct {
 		name  string
@@ -881,6 +882,18 @@ func TestV2RouteCallerMatching(t *testing.T) {
 			"lib/a.ts": "export function cfgUrl(id: number) {\n  return `/admin/api/devices/${id}/alert-config`;\n}",
 			"b.tsx":    "apiFetch(cfgUrl(1), { method: 'PUT' });",
 		}, "PUT /admin/api/devices/:id/alert-config", true},
+		// A literal that never reaches apiFetch is a link, an EventSource or a
+		// URL kept for later: it is at most a GET. Whatever method sits next to
+		// it in some other call, it can never count as the caller of a
+		// mutating route — else a dead POST/PUT/DELETE route would pass.
+		{"raw fetch is not a POST caller", map[string]string{"a.ts": "fetch('/admin/api/uptime/reset', { method: 'POST' })"}, "POST /admin/api/uptime/reset", false},
+		{"href is not a POST caller", map[string]string{"a.tsx": "const el = <a href=\"/admin/api/uptime/reset\">reset</a>;"}, "POST /admin/api/uptime/reset", false},
+		{"variable to fetch is not a PUT caller", map[string]string{"a.ts": "const u = `/admin/api/sites/${id}`;\nfetch(u, { method: 'PUT' });"}, "PUT /admin/api/sites/:id", false},
+		{"beacon is not a DELETE caller", map[string]string{"a.ts": "navigator.sendBeacon(`/admin/api/sites/${id}`, { method: 'DELETE' })"}, "DELETE /admin/api/sites/:id", false},
+		{"EventSource is not a POST caller", map[string]string{"a.ts": "new EventSource(`/admin/api/devices/${id}/purge`)"}, "POST /admin/api/devices/:id/purge", false},
+		// Control: the same kind of literal does count as a GET caller, so the
+		// cases above fail for the method, not because the scan missed them.
+		{"raw fetch literal is a GET caller", map[string]string{"a.ts": "fetch('/admin/api/uptime', { method: 'POST' })"}, "GET /admin/api/uptime", true},
 	}
 	for _, tc := range cases {
 		codes := map[string]string{}

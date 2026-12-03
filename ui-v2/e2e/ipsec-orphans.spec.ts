@@ -41,7 +41,7 @@ const REPORT = {
   summary: { orphans: 2, rolling_back: 1, needs_manual_cleanup: 1, discovering: 0 },
 };
 
-function handlers(posts: string[]): ApiHandler[] {
+function handlers(posts: string[], report: unknown = REPORT): ApiHandler[] {
   return [
     { match: (url) => url.pathname === '/admin/api/devices', method: 'GET', body: DEVICES },
     { match: (url) => url.pathname === '/admin/api/ipsec/tunnels', method: 'GET', body: TUNNELS },
@@ -50,7 +50,7 @@ function handlers(posts: string[]): ApiHandler[] {
       method: 'POST',
       onRequest: () => {
         posts.push('rollback-orphaned');
-        return REPORT;
+        return report;
       },
     },
     {
@@ -88,6 +88,34 @@ test('the clean-up lists the orphaned tunnels first, then reports per tunnel', a
   // A tunnel rolling back is followed in the usual progress panel.
   await report.getByRole('button', { name: 'View progress' }).click();
   await expect(page.getByTestId('ipsec-op-panel')).toBeVisible();
+});
+
+test('Run again asks for the same confirmation before re-sending the rollback', async ({ page }) => {
+  const posts: string[] = [];
+  // A tunnel still being looked up on the device: the report offers Run again.
+  const waiting = {
+    tunnels: [{ tunnel_id: 10, name: 'hq-branch', status: 'up', action: 'discovering', skipped_ends: null, commands: null }],
+    summary: { orphans: 1, rolling_back: 0, needs_manual_cleanup: 0, discovering: 1 },
+  };
+  await installApiMocks(page, handlers(posts, waiting));
+  await page.goto('/admin/v2/topology?tab=ipsec');
+  await page.getByTestId('orphan-banner').getByRole('button', { name: 'Roll back orphaned tunnels' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Roll back orphaned tunnels' }).click();
+  await expect.poll(() => posts).toEqual(['rollback-orphaned']);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  await page.getByTestId('orphan-report').getByRole('button', { name: 'Run again' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByTestId('orphan-confirm-list')).toContainText('hq-branch');
+  // Opening the confirmation sends nothing.
+  expect(posts).toEqual(['rollback-orphaned']);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(posts).toEqual(['rollback-orphaned']);
+
+  await page.getByTestId('orphan-report').getByRole('button', { name: 'Run again' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Roll back orphaned tunnels' }).click();
+  await expect.poll(() => posts).toEqual(['rollback-orphaned', 'rollback-orphaned']);
 });
 
 test('an operator is not offered the clean-up', async ({ page }) => {

@@ -35,7 +35,8 @@ export function OrphanList({ orphans }: { orphans: OrphanTunnel[] }) {
 /**
  * What the bulk clean-up did, per tunnel. A tunnel rolling back is followed
  * in the usual progress panel; one waiting on the device needs the clean-up
- * run again once the device has answered.
+ * run again once the device has answered. `onRunAgain` must open the
+ * confirmation, never post directly: a re-run is the same bulk rollback.
  */
 export function OrphanReportPanel({
   report,

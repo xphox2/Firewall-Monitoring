@@ -86,6 +86,54 @@ test('the Capabilities tab lists each device\'s verdict for the feature picked',
   await expect(dataRow(page, 'fw-hq')).toContainText(/none arrived in the last 24 h/);
 });
 
+test('the verdict counts wait for the verdicts instead of showing zeros', async ({ page }) => {
+  const seen: string[] = [];
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await installApiMocks(page, [
+    {
+      match: (url) => url.pathname === '/admin/api/capabilities' && url.searchParams.has('feature'),
+      method: 'GET',
+      onRequest: async () => {
+        await held;
+        return {
+          feature: 'deny_analytics',
+          fields: ['action'],
+          window_hours: 24,
+          devices: [{ device_id: 1, name: 'fw-hq', vendor: 'fortigate', state: 'supported' }],
+        };
+      },
+    },
+    ...handlers(seen),
+  ]);
+  await page.goto('/admin/v2/devices?view=capabilities');
+  const view = page.getByTestId('fleet-capabilities');
+  await expect(view.getByRole('combobox', { name: 'Feature' })).toBeEnabled();
+  await expect(view.getByTestId('verdict-counts')).toHaveCount(0);
+  await expect(view.getByText(/^0 supported$/)).toHaveCount(0);
+  release();
+  await expect(view.getByText('1 supported')).toBeVisible();
+});
+
+test('the diagnostics drawer reports an unavailable server, not an inactive device', async ({ page }) => {
+  await installApiMocks(page, [
+    {
+      match: (url) => url.pathname === '/admin/api/dashboard/diag',
+      method: 'GET',
+      status: 503,
+      body: { error: 'Database not available' },
+    },
+    ...handlers([]),
+  ]);
+  await page.goto('/admin/v2/devices');
+  await dataRow(page, 'fw-branch').getByRole('button', { name: 'No data' }).first().click();
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.getByText(/Could not load the diagnostics/)).toBeVisible({ timeout: 10_000 });
+  await expect(drawer.getByText(/not among them/)).toHaveCount(0);
+});
+
 test('an operator is told the capability view is admin-only and nothing is asked', async ({ page }) => {
   const seen: string[] = [];
   await installApiMocks(page, handlers(seen), { me: { role: 'operator' } });

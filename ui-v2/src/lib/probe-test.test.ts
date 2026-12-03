@@ -5,6 +5,7 @@ import {
   probeTestBody,
   probeTestDraft,
   probeTestFailure,
+  probeTestKey,
   probeTestProblem,
   probeTestResult,
 } from './probe-test';
@@ -51,5 +52,19 @@ describe('probe test answers', () => {
   it('reports any other failure as the test not running', () => {
     expect(probeTestFailure(new ApiError('Requires the operator role', 403)).title).toBe('The test could not run');
     expect(probeTestFailure(new Error('network down')).detail).toBe('network down');
+  });
+});
+
+describe('probe test key', () => {
+  const draft = { address: ' 203.0.113.5 ', port: '9443' };
+  it('is the same for the same collector and the same address sent', () => {
+    expect(probeTestKey(5, draft)).toBe(probeTestKey(5, { address: '203.0.113.5', port: '9443' }));
+  });
+  it('changes with the collector, the address or the port', () => {
+    const key = probeTestKey(5, draft);
+    expect(probeTestKey(6, draft)).not.toBe(key);
+    expect(probeTestKey(5, { ...draft, address: '203.0.113.6' })).not.toBe(key);
+    expect(probeTestKey(5, { ...draft, port: '8089' })).not.toBe(key);
+    expect(probeTestKey(null, draft)).not.toBe(key);
   });
 });

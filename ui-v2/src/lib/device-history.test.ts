@@ -14,6 +14,7 @@ import {
   processHistoryQuery,
   securityHistorySeries,
   uptimeHistorySeries,
+  uptimeResetScope,
 } from './device-history';
 
 describe('normaliseUptime', () => {
@@ -42,6 +43,14 @@ describe('normaliseUptime', () => {
     expect(u.stats.observedSince).toBe('2026-12-01T00:00:00Z');
     expect(u.history.map((h) => h.id)).toEqual([2, 1]);
     expect(u.fiveNines).toContain('budget');
+    // No history_total on the wire: the returned page is the floor.
+    expect(u.historyTotal).toBe(2);
+  });
+
+  it('reads history_total, the count a reset deletes, beyond the charted page', () => {
+    expect(normaliseUptime({ ...wire, history_total: 2400 }).historyTotal).toBe(2400);
+    // A total below the page it came with is not believable.
+    expect(normaliseUptime({ ...wire, history_total: 1 }).historyTotal).toBe(2);
   });
 
   it('treats the zero state as no data, never 0% available', () => {
@@ -65,6 +74,14 @@ describe('normaliseUptime', () => {
     const chart = uptimeHistorySeries(normaliseUptime(wire).history);
     expect(chart.timestamps).toEqual([Date.parse('2026-12-01T01:00:00Z'), Date.parse('2026-12-02T01:00:00Z')]);
     expect(chart.series[0]!.values).toEqual([100, 99.95]);
+  });
+
+  it('states the full count a reset deletes, not only the charted page', () => {
+    expect(uptimeResetScope(2400, 100)).toBe(
+      'This deletes all 2,400 stored availability snapshots of this device (the newest 100 are charted).',
+    );
+    expect(uptimeResetScope(1, 1)).toBe('This deletes the one stored availability snapshot of this device.');
+    expect(uptimeResetScope(40, 40)).toBe('This deletes all 40 stored availability snapshots of this device.');
   });
 
   it('colours the nines', () => {

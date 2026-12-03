@@ -10,6 +10,7 @@
  */
 import { counterDeltas } from './device-charts';
 import type { ChartSeries } from './chart';
+import { formatNumber } from './utils';
 
 type Wire = Record<string, unknown>;
 
@@ -63,8 +64,17 @@ export interface DeviceUptime {
   stats: UptimeStats;
   /** The server's sentence about the 99.999% budget over the observed window. */
   fiveNines: string;
-  /** Stored snapshots, newest first (the server keeps the latest 100). */
+  /**
+   * The newest stored snapshots, newest first. The server returns at most 100
+   * of them (about 25 hours at one snapshot per 15 minutes); it keeps every
+   * snapshot for the status retention window.
+   */
   history: UptimeSnapshot[];
+  /**
+   * Every stored snapshot of the device (`history_total`) — what a reset
+   * deletes. Never less than `history.length`.
+   */
+  historyTotal: number;
   /**
    * Whether the figures describe anything. With no readable sample the
    * server answers a zero state — reading it as "0% available" would be
@@ -105,8 +115,22 @@ export function normaliseUptime(raw: unknown): DeviceUptime {
     },
     fiveNines: str(body.five_nines),
     history,
+    // An older server sends no total; the returned page is then the floor.
+    historyTotal: Math.max(num(body.history_total), history.length),
     hasData: sampleCount > 0 && observedSeconds > 0,
   };
+}
+
+/**
+ * What the reset confirmation says it deletes. The reset removes every stored
+ * snapshot of the device, not only the charted page, so the sentence states
+ * the full count and how much of it the chart shows.
+ */
+export function uptimeResetScope(total: number, charted: number): string {
+  const all =
+    total === 1 ? 'the one stored availability snapshot of this device' : `all ${formatNumber(total)} stored availability snapshots of this device`;
+  if (total > charted) return `This deletes ${all} (the newest ${formatNumber(charted)} are charted).`;
+  return `This deletes ${all}.`;
 }
 
 export type AvailabilityTone = 'ok' | 'warn' | 'crit' | 'muted';

@@ -424,6 +424,9 @@ type TelemetryReadStore interface {
 	GetPingStatsByTarget(deviceID uint, targetIP string) (*models.PingStats, error)
 	GetLatestInterfaceCountersByDevice(deviceID uint) ([]models.FlowInterfaceCounter, error)
 	GetUptimeRecords(deviceID uint, limit int) ([]models.UptimeRecord, error)
+	// CountUptimeRecords is the device's full snapshot count; GetUptimeRecords
+	// is capped, and the reset dialog must state what the reset deletes.
+	CountUptimeRecords(deviceID uint) (int64, error)
 	RecentHAFailover(deviceID uint, window time.Duration) bool
 	GetTelemetryTotals() (*TelemetryTotals, error)
 }

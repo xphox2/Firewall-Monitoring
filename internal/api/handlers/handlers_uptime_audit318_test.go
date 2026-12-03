@@ -134,3 +134,63 @@ func TestSnapshotUptime_PersistsDeviceTaggedRecord(t *testing.T) {
 		t.Fatalf("persisted DeviceID = %d, want %d (DeviceID=0 defect)", recs[0].DeviceID, d.ID)
 	}
 }
+
+// TestGetUptime_HistoryTotalCountsEverySnapshot: history is capped at the
+// newest uptimeHistoryLimit rows for the chart, but ResetUptime deletes every
+// row of the device, so history_total must be the device's full count (and not
+// include another device's rows) for the reset confirmation to be truthful.
+func TestGetUptime_HistoryTotalCountsEverySnapshot(t *testing.T) {
+	h, db := setupTestHandler(t)
+
+	d1 := &models.Device{Name: "fw-a", IPAddress: "192.0.2.10"}
+	d2 := &models.Device{Name: "fw-b", IPAddress: "192.0.2.11"}
+	for _, d := range []*models.Device{d1, d2} {
+		if err := db.Gorm().Create(d).Error; err != nil {
+			t.Fatalf("create device: %v", err)
+		}
+	}
+	const stored = uptimeHistoryLimit + 3
+	base := time.Now().Add(-48 * time.Hour)
+	for i := 0; i < stored; i++ {
+		rec := &models.UptimeRecord{DeviceID: d1.ID, Timestamp: base.Add(time.Duration(i) * 15 * time.Minute), UptimePercent: 100}
+		if err := db.SaveUptimeRecord(rec); err != nil {
+			t.Fatalf("seed uptime record: %v", err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := db.SaveUptimeRecord(&models.UptimeRecord{DeviceID: d2.ID, Timestamp: base.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatalf("seed other device: %v", err)
+		}
+	}
+
+	get := func(id uint) (history int, total int64) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/uptime?device_id="+strconv.Itoa(int(id)), nil)
+		h.GetUptime(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GetUptime status = %d, want 200", w.Code)
+		}
+		var env struct {
+			Data struct {
+				History      []json.RawMessage `json:"history"`
+				HistoryTotal *int64            `json:"history_total"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if env.Data.HistoryTotal == nil {
+			t.Fatalf("history_total missing from %s", w.Body.String())
+		}
+		return len(env.Data.History), *env.Data.HistoryTotal
+	}
+
+	if n, total := get(d1.ID); n != uptimeHistoryLimit || total != stored {
+		t.Errorf("device 1: history=%d history_total=%d, want %d and %d", n, total, uptimeHistoryLimit, stored)
+	}
+	if n, total := get(d2.ID); n != 2 || total != 2 {
+		t.Errorf("device 2: history=%d history_total=%d, want 2 and 2", n, total)
+	}
+}

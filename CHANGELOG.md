@@ -11,10 +11,13 @@ has a screen in the V2 console:
 - **Device page → Diagnostics & Ping → Availability.** The device's
   availability over its retained status samples (`GET /admin/api/uptime`),
   the downtime, the reboots seen, the remaining 99.999% budget and a chart of
-  the stored availability snapshots. **Reset history**
-  (`POST /admin/api/uptime/reset`) deletes those snapshots after a
-  confirmation. It is now **admin-only**: until now an operator could call it,
-  even though it deletes history.
+  the newest 100 stored availability snapshots (about 25 hours; one is stored
+  every 15 minutes for the status retention window). **Reset history**
+  (`POST /admin/api/uptime/reset`) deletes every stored snapshot of the device
+  after a confirmation that states the full count — `GET /admin/api/uptime`
+  now also returns `history_total` — and how many of them the chart shows. It
+  is now **admin-only**: until now an operator could call it, even though it
+  deletes history.
 - **Device page → Diagnostics & Ping → Interface errors.** The FortiGate
   interface error and discard counters (`GET .../interface-errors`), newest
   first, with an interface filter and the rise since the previous sample.
@@ -44,6 +47,8 @@ has a screen in the V2 console:
   (`POST /admin/api/ipsec/rollback-orphaned`). The confirmation lists the
   tunnels and their dead ends first. The report then says what happened to
   each tunnel. A tunnel that is rolling back opens the usual progress panel.
+  **Run again**, offered while a tunnel waits on the device, opens the same
+  confirmation with the current list; it never re-sends the rollback directly.
 
 ### Fixed
 
@@ -53,6 +58,18 @@ has a screen in the V2 console:
   and an empty list instead of `null`.
 - The collector approve, decommission and recommission actions are typed in
   the console code, so the new route check can verify them.
+- Errors are now shown as errors instead of as "no data":
+  `GET /admin/api/devices/:id/security-stats` answers 500 when the history
+  read fails (it answered 200 with no history, shown as "No security
+  samples"), and `GET /admin/api/dashboard/diag` answers 503 without a
+  database (it answered an empty list, so the drawer said the device was not
+  active); the drawer shows the error with Retry.
+- The Processes panel says "No older snapshots" when an older page is empty,
+  instead of "No process snapshots for this device" and an SSH hint.
+- Test connection drops an answer that arrives after the collector or the
+  address was changed, instead of showing it as the new address's result.
+- The Capabilities tab shows the verdict counts only once the verdicts have
+  loaded, instead of "0 supported · 0 degraded…" while they load.
 
 ### Tests
 
@@ -64,7 +81,11 @@ has a screen in the V2 console:
   route with no screen fails the build.
 - Vitest suites for the five new libraries; Playwright specs for every new
   panel at the phone, tablet and desktop widths; a handler test for the
-  interface-history window.
+  interface-history window, with a PostgreSQL integration variant (the table
+  is partitioned there); handler tests for `history_total`, the security
+  history 500 and the diagnostics 503. The route check pins that a literal
+  outside an `apiFetch` call never counts as the caller of a POST, PUT or
+  DELETE route.
 
 ## [0.11.479] - 2026-12-03
 

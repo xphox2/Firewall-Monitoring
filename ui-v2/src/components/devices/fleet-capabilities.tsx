@@ -149,13 +149,17 @@ export function FleetCapabilitiesView({ isAdmin, sessionKnown }: { isAdmin: bool
         </span>
       </FilterBar>
 
-      <div className="flex flex-wrap gap-1.5" aria-label="Verdicts" role="group">
-        {counts.map(({ state, count }) => (
-          <span key={state} className={cn('rounded px-2 py-0.5 text-[10px] font-semibold', TONE_CLASS[verdictTone(state)])}>
-            {count} {stateLabel(state).toLowerCase()}
-          </span>
-        ))}
-      </div>
+      {/* Counted from an answer only: before one arrives (or when none can be
+          shown) "0 supported · 0 degraded…" would read as a fleet verdict. */}
+      {load.data !== undefined && !load.showError ? (
+        <div className="flex flex-wrap gap-1.5" aria-label="Verdicts" role="group" data-testid="verdict-counts">
+          {counts.map(({ state, count }) => (
+            <span key={state} className={cn('rounded px-2 py-0.5 text-[10px] font-semibold', TONE_CLASS[verdictTone(state)])}>
+              {count} {stateLabel(state).toLowerCase()}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       <LoadNotice notice={load.notice} />
       {load.showError ? (

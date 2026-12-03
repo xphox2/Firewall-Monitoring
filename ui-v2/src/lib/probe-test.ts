@@ -37,6 +37,17 @@ export function probeTestBody(draft: ProbeTestDraft): { listen_address: string; 
   return { listen_address: draft.address.trim(), listen_port: Number(draft.port) };
 }
 
+/**
+ * What a test answer is about: the collector and the exact address and port
+ * sent. An answer is shown only while the drawer still holds the same key —
+ * one that arrives after the operator switched collector or edited the
+ * address describes something no longer on screen.
+ */
+export function probeTestKey(probeId: number | null | undefined, draft: ProbeTestDraft): string {
+  const body = probeTestBody(draft);
+  return `${probeId ?? 'new'}|${body.listen_address}|${body.listen_port}`;
+}
+
 export interface ProbeTestOutcome {
   tone: 'ok' | 'crit' | 'warn';
   title: string;

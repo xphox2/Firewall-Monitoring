@@ -81,3 +81,35 @@ test('a viewer cannot run the test', async ({ page }) => {
   await dataRow(page, 'edge-probe').getByRole('button', { name: 'Deploy Info' }).click();
   await expect(page.getByTestId('probe-connection-test').getByRole('button', { name: 'Test connection' })).toBeDisabled();
 });
+
+test('an answer that arrives after the address was edited is not shown as the new address\'s', async ({ page }) => {
+  const tests: unknown[] = [];
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let answered = false;
+  await installApiMocks(
+    page,
+    mocks(tests, async () => {
+      await held;
+      answered = true;
+      return { success: true, message: 'Connected successfully', online: true };
+    }),
+  );
+  await page.goto('/admin/v2/collectors');
+  await dataRow(page, 'edge-probe').getByRole('button', { name: 'Edit collector edge-probe' }).click();
+  const section = page.getByTestId('probe-connection-test');
+  await section.getByRole('button', { name: 'Test connection' }).click();
+  await expect.poll(() => tests.length).toBe(1);
+  await expect(section.getByRole('button', { name: 'Testing…' })).toBeVisible();
+
+  // The operator edits the address while the old test is still in flight.
+  await section.getByPlaceholder('203.0.113.10').fill('198.51.100.7');
+  await expect(section.getByRole('button', { name: 'Test connection' })).toBeEnabled();
+  release();
+  await expect.poll(() => answered).toBe(true);
+  // Give the dropped answer time to (wrongly) render before asserting it did not.
+  await page.waitForTimeout(300);
+  await expect(section.getByTestId('probe-test-outcome')).toHaveCount(0);
+});

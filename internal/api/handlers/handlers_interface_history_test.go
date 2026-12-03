@@ -19,6 +19,14 @@ import (
 // query stopped hours before now.
 func TestGetInterfaceHistory_ReturnsTheNewestSamplesOldestFirst(t *testing.T) {
 	h, _ := setupTestHandler(t)
+	assertInterfaceHistoryNewestOldestFirst(t, h)
+}
+
+// assertInterfaceHistoryNewestOldestFirst is the body of the newest-N test,
+// shared by the SQLite unit test and the PostgreSQL integration variant: the
+// DESC-limit-then-reverse query must hold on both dialects.
+func assertInterfaceHistoryNewestOldestFirst(t *testing.T, h *Handler) {
+	t.Helper()
 	dev := &models.Device{Name: "fw-history", IPAddress: "192.0.2.10"}
 	if err := h.db.Gorm().Create(dev).Error; err != nil {
 		t.Fatalf("create device: %v", err)

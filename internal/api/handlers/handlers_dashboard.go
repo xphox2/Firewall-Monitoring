@@ -1205,8 +1205,9 @@ func noisyDevices(g *gorm.DB, hours, limit int, cs *computeStatus) []noisyRow {
 // Used to diagnose why some devices may show "No data" in the UI.
 func (h *Handler) GetDeviceDataDiag(c *gin.Context) {
 	db := h.reqDB(c)
-	if db == nil {
-		c.JSON(http.StatusOK, response.Success(nil))
+	// 503, not Success(nil): an empty answer reads as "no active devices", and
+	// the console's diagnostics drawer would then say the device is not active.
+	if !httputil.RequireDB(c, db) {
 		return
 	}
 

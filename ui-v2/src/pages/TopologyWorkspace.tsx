@@ -1978,7 +1978,9 @@ function IpsecTunnelsSubTab() {
         <OrphanReportPanel
           report={orphanReport}
           onViewProgress={(tunnel) => openRun(tunnel, 'rollback', false)}
-          onRunAgain={() => orphanMutation.mutate()}
+          // Run again re-sends the same bulk rollback, so it goes through the
+          // same confirmation (with the current list) as the first run.
+          onRunAgain={() => setOrphanConfirmOpen(true)}
           runAgainDisabled={!isAdmin || orphanMutation.isPending}
           onDismiss={() => setOrphanReport(null)}
         />
