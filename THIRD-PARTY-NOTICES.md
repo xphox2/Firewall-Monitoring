@@ -4,7 +4,9 @@ Firewall-Mon includes the following third-party software, fonts and data. Each c
 
 ---
 
-## Browser-side assets (vendored under `cmd/api/static/`)
+## Browser-side assets
+
+### Public wallboard (vendored under `cmd/api/static/`)
 
 ### Chart.js — MIT
 
@@ -28,42 +30,6 @@ Bundled inside Chart.js UMD; included by reference.
 - **Source**: https://github.com/chartjs/chartjs-plugin-zoom
 - **File**: `cmd/api/static/js/chartjs-plugin-zoom.min.js`
 
-### uPlot — MIT
-
-- **Version**: 1.6.31
-- **Copyright**: (c) Leon Sorokin
-- **Source**: https://github.com/leeoniya/uPlot
-- **Files**: `cmd/api/static/js/uPlot.iife.min.js`, `cmd/api/static/css/uPlot.min.css`
-
-### Cytoscape.js — MIT
-
-- **Version**: 3.30.4
-- **Copyright**: (c) 2016-2024 The Cytoscape Consortium
-- **Source**: https://github.com/cytoscape/cytoscape.js
-- **File**: `cmd/api/static/js/cytoscape.min.js`
-
-### cytoscape-fcose — MIT
-
-- **Version**: 2.2.0
-- **Copyright**: i-Vis Research Group, Bilkent University
-- **Source**: https://github.com/iVis-at-Bilkent/cytoscape.js-fcose
-- **File**: `cmd/api/static/js/cytoscape-fcose.js`
-
-### cose-base — MIT
-
-- **Version**: 2.2.0 (paired with cytoscape-fcose 2.2.0)
-- **Copyright**: i-Vis Research Group, Bilkent University
-- **Source**: https://github.com/iVis-at-Bilkent/cose-base
-- **File**: `cmd/api/static/js/cose-base.js`
-
-### layout-base — Apache-2.0
-
-- **Version**: 3.1.0 (paired with cose-base 2.2.0)
-- **Copyright**: i-Vis Research Group, Bilkent University, 2007-present
-- **Source**: https://github.com/iVis-at-Bilkent/layout-base
-- **File**: `cmd/api/static/js/layout-base.js`
-- **Note**: embeds the JAMA SVD routine (also Apache-2.0).
-
 ### Gridstack.js — MIT
 
 - **Version**: 10.3.1
@@ -71,11 +37,54 @@ Bundled inside Chart.js UMD; included by reference.
 - **Source**: https://github.com/gridstack/gridstack.js
 - **Files**: `cmd/api/static/js/gridstack-all.min.js`, `cmd/api/static/css/gridstack.min.css`
 
+### Admin console (npm dependencies of `ui-v2/`, bundled into `cmd/api/static/v2/`)
+
+The console is built by Vite from `ui-v2/`; the libraries below are pinned in
+`ui-v2/package-lock.json` and ship inside the committed bundle under
+`cmd/api/static/v2/` (its file names carry a content hash, so they are not
+listed one by one).
+
+### uPlot — MIT
+
+- **Version**: 1.6.32
+- **Copyright**: (c) 2022 Leon Sorokin
+- **Source**: https://github.com/leeoniya/uPlot
+- **Files**: bundled into `cmd/api/static/v2/` (dependency `uplot` in `ui-v2/package.json`)
+
+### Cytoscape.js — MIT
+
+- **Version**: 3.34.4
+- **Copyright**: (c) 2016-2026 The Cytoscape Consortium
+- **Source**: https://github.com/cytoscape/cytoscape.js
+- **Files**: bundled into `cmd/api/static/v2/` (dependency `cytoscape` in `ui-v2/package.json`)
+
+### cytoscape-fcose — MIT
+
+- **Version**: 2.2.0
+- **Copyright**: (c) 2018-present iVis-at-Bilkent
+- **Source**: https://github.com/iVis-at-Bilkent/cytoscape.js-fcose
+- **Files**: bundled into `cmd/api/static/v2/` (dependency `cytoscape-fcose` in `ui-v2/package.json`)
+
+### cose-base — MIT
+
+- **Version**: 2.2.0 (pulled in by cytoscape-fcose 2.2.0)
+- **Copyright**: (c) 2019-present iVis@Bilkent
+- **Source**: https://github.com/iVis-at-Bilkent/cose-base
+- **Files**: bundled into `cmd/api/static/v2/` (transitive dependency, `ui-v2/package-lock.json`)
+
+### layout-base — MIT
+
+- **Version**: 2.0.1 (pulled in by cose-base 2.2.0)
+- **Copyright**: (c) 2019 iVis@Bilkent
+- **Source**: https://github.com/iVis-at-Bilkent/layout-base
+- **Files**: bundled into `cmd/api/static/v2/` (transitive dependency, `ui-v2/package-lock.json`)
+- **Note**: embeds an SVD routine derived from JAMA; see the package's own LICENSE.
+
 ### Tailwind CSS — MIT
 
-Compiled output included as `cmd/api/static/css/tailwind.css`. Build-time only.
+Its generated utility classes are compiled into `cmd/api/static/v2/v2.css`. Build-time only.
 
-- **Version**: 3.4.x (see `package.json`)
+- **Version**: 4.3.3 (see `ui-v2/package.json`)
 - **Copyright**: (c) Tailwind Labs, Inc.
 - **Source**: https://github.com/tailwindlabs/tailwindcss
 
@@ -183,7 +192,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-Applies to: Chart.js, @kurkle/color, chartjs-plugin-zoom, uPlot, Cytoscape.js, cytoscape-fcose, cose-base, Gridstack.js, Tailwind CSS, gin, glebarez/sqlite, golang-jwt, jackc/pgx/v5, wcharczuk/go-chart, gorm, gofakes3 (test-only).
+Applies to: Chart.js, @kurkle/color, chartjs-plugin-zoom, uPlot, Cytoscape.js, cytoscape-fcose, cose-base, layout-base, Gridstack.js, Tailwind CSS, gin, glebarez/sqlite, golang-jwt, jackc/pgx/v5, wcharczuk/go-chart, gorm, gofakes3 (test-only).
 
 ### BSD-2-Clause
 
@@ -249,7 +258,7 @@ Applies to: thoj/go-ircevent, golang.org/x/crypto, golang.org/x/net, golang.org/
 
 Full text: https://www.apache.org/licenses/LICENSE-2.0.txt
 
-Applies to: layout-base (including the embedded JAMA SVD routine), prometheus/client_golang, the `go.opentelemetry.io/otel*` modules (otel, otel/sdk, otel/trace, and the OTLP HTTP trace exporter), and aws-sdk-go-v2 / smithy-go (their NOTICE text is reproduced in `NOTICE`).
+Applies to: prometheus/client_golang, the `go.opentelemetry.io/otel*` modules (otel, otel/sdk, otel/trace, and the OTLP HTTP trace exporter), and aws-sdk-go-v2 / smithy-go (their NOTICE text is reproduced in `NOTICE`).
 
 ### SIL Open Font License 1.1
 

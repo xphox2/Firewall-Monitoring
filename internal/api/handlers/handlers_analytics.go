@@ -520,8 +520,8 @@ func (h *Handler) GetSyslogMessage(c *gin.Context) {
 }
 
 // flowSamplesLimitMax is the `limit` ceiling of GET /admin/api/flows. The Flows
-// page's CSV export is built client-side from this endpoint (admin-flows.js
-// samplesURL(EXPORT_MAX, 0), EXPORT_MAX = 10000) and must stay equal to it; the
+// page's CSV export is built client-side from this endpoint with limit
+// FLOW_EXPORT_LIMIT (ui-v2/src/lib/flows.ts) and must stay equal to it; the
 // list view asks for 100.
 const flowSamplesLimitMax = 10000
 

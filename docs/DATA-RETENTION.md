@@ -237,7 +237,7 @@ With archiving disabled nothing changes. The device purge is not gated.
 
 - **Erasure (Art. 17):** `DELETE /api/probes/:id` removes the **probe row
   only** — it does **not** cascade to that probe's device/telemetry rows.
-  `DELETE /admin/api/devices/:id` **retires** the device (v0.11.239): the row
+  `POST /admin/api/devices/:id/retire` **retires** the device (v0.11.239): the row
   is kept with a `retired_at` marker, polling and ingest stop, and every
   telemetry/alert/incident/config-history row is preserved so it can be
   restored under the same id. Nothing is erased by a retire. **Per-device

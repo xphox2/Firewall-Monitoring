@@ -43,30 +43,6 @@ func (h *Handler) GetProbes(c *gin.Context) {
 	c.JSON(http.StatusOK, response.Success(probes))
 }
 
-func (h *Handler) GetProbe(c *gin.Context) {
-	db := h.reqDB(c)
-	if db == nil {
-		c.JSON(http.StatusNotFound, response.Error("Probe not found"))
-		return
-	}
-
-	id, ok := httputil.ParseID(c)
-	if !ok {
-		return
-	}
-
-	probe, err := db.GetProbe(id)
-	if err != nil {
-		c.JSON(http.StatusNotFound, response.Error("Probe not found"))
-		return
-	}
-
-	// LC-16: reads after create are always redacted (the list endpoint already
-	// was; this one leaked the at-rest key hash + TLS paths).
-	httputil.RedactProbe(probe)
-	c.JSON(http.StatusOK, response.Success(probe))
-}
-
 func (h *Handler) CreateProbe(c *gin.Context) {
 	db := h.reqDB(c)
 	if !httputil.RequireDB(c, db) {

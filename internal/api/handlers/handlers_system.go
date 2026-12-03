@@ -171,9 +171,3 @@ func (h *Handler) GetServerMetricChart(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, response.Success(rows))
 }
-
-// GetSystemHealth backs the standalone /api/system endpoint (also reused inside
-// the cached dashboard health composite). See buildSystemHealth.
-func (h *Handler) GetSystemHealth(c *gin.Context) {
-	c.JSON(http.StatusOK, response.Success(h.buildSystemHealth(c.Request.Context(), h.reqDB(c))))
-}

@@ -156,14 +156,6 @@ func (p *PfSenseProfile) ParseVPNStatus(pdus []gosnmp.SnmpPDU) []models.VPNStatu
 	return parseBSDVPNFromInterfacePDUs(pdus)
 }
 
-// Hardware sensors: not available via bsnmpd.
-
-func (p *PfSenseProfile) HWSensorBaseOID() string { return "" }
-
-func (p *PfSenseProfile) ParseHardwareSensors(pdus []gosnmp.SnmpPDU) []models.HardwareSensor {
-	return nil
-}
-
 // Processors: HOST-RESOURCES-MIB hrProcessorTable.
 
 func (p *PfSenseProfile) ProcessorBaseOID() string { return pfBaseOIDProcessor }

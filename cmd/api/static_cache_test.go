@@ -41,7 +41,7 @@ func do(r *gin.Engine, method, url, inm string) *httptest.ResponseRecorder {
 func TestStaticAssets_ETagAndRevalidate_Embedded(t *testing.T) {
 	r := staticRouter(t, filepath.Join(t.TempDir(), "absent")) // forces the embedded tree
 
-	w := do(r, http.MethodGet, "/static/js/admin-main.js", "")
+	w := do(r, http.MethodGet, "/static/js/public-dashboard.js", "")
 	etag := w.Header().Get("ETag")
 	if w.Code != http.StatusOK || w.Body.Len() == 0 {
 		t.Fatalf("GET asset = %d (%d bytes)", w.Code, w.Body.Len())
@@ -60,12 +60,12 @@ func TestStaticAssets_ETagAndRevalidate_Embedded(t *testing.T) {
 	}
 
 	for _, m := range []string{http.MethodGet, http.MethodHead} {
-		w := do(r, m, "/static/js/admin-main.js", etag)
+		w := do(r, m, "/static/js/public-dashboard.js", etag)
 		if w.Code != http.StatusNotModified || w.Body.Len() != 0 {
 			t.Fatalf("%s with If-None-Match = %d (%d bytes), want 304 with no body", m, w.Code, w.Body.Len())
 		}
 	}
-	if w := do(r, http.MethodGet, "/static/js/admin-main.js", `"stale"`); w.Code != http.StatusOK {
+	if w := do(r, http.MethodGet, "/static/js/public-dashboard.js", `"stale"`); w.Code != http.StatusOK {
 		t.Fatalf("a non-matching tag = %d, want the full 200", w.Code)
 	}
 

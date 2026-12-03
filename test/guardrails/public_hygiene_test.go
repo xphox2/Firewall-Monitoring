@@ -87,23 +87,15 @@ var (
 var v2VendorChunk = regexp.MustCompile(`^cmd/api/static/v2/chunks/(vendor|query|icons)\.[A-Za-z0-9_-]+\.js$`)
 
 // hygieneSkip lists generated or vendored files by exact path. First-party
-// files next to them (diagram-cytoscape.js, for example) are still scanned.
+// files next to them (public-dashboard.js, for example) are still scanned.
 var hygieneSkip = map[string]bool{
-	"package-lock.json":                            true,
 	"ui-v2/package-lock.json":                      true,
-	"cmd/api/static/css/tailwind.css":              true, // generated
 	"cmd/api/static/v2/v2.css":                     true, // generated
 	"cmd/api/static/v2/v2.js":                      true, // generated
 	"cmd/api/static/css/gridstack.min.css":         true,
-	"cmd/api/static/css/uPlot.min.css":             true,
 	"cmd/api/static/js/chart.umd.min.js":           true,
 	"cmd/api/static/js/chartjs-plugin-zoom.min.js": true,
-	"cmd/api/static/js/cose-base.js":               true,
-	"cmd/api/static/js/cytoscape-fcose.js":         true,
-	"cmd/api/static/js/cytoscape.min.js":           true,
 	"cmd/api/static/js/gridstack-all.min.js":       true,
-	"cmd/api/static/js/layout-base.js":             true,
-	"cmd/api/static/js/uPlot.iife.min.js":          true,
 }
 
 func mustPrefixes(cidrs ...string) []netip.Prefix {

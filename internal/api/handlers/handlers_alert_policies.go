@@ -41,27 +41,6 @@ func (h *Handler) ListAlertPolicies(c *gin.Context) {
 	c.JSON(http.StatusOK, response.Success(policies))
 }
 
-func (h *Handler) GetAlertPolicy(c *gin.Context) {
-	db := h.reqDB(c)
-	if !httputil.RequireDB(c, db) {
-		return
-	}
-	id, ok := httputil.ParseID(c)
-	if !ok {
-		return
-	}
-
-	policy, err := db.GetAlertPolicy(id)
-	if err != nil {
-		c.JSON(http.StatusNotFound, response.Error("Alert policy not found"))
-		return
-	}
-
-	// AUDIT-249: mask the webhook URLs on this read path too.
-	httputil.RedactAlertPolicy(policy)
-	c.JSON(http.StatusOK, response.Success(policy))
-}
-
 func (h *Handler) CreateAlertPolicy(c *gin.Context) {
 	db := h.reqDB(c)
 	if !httputil.RequireDB(c, db) {

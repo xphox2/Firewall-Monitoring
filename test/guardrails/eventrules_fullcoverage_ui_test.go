@@ -7,10 +7,10 @@ import (
 )
 
 // TestEventRulesFullCoverageUI pins the v0.11.119/120 full-coverage surface:
-// the toggle matrix's per-type Rule bridge, the template-endpoint recreate
-// path, the grouped rules table, and the dynamic alert-type select (the
-// hardcoded 16-option list silently blanked alert_type when editing any rule
-// of an uncovered type — a revert reintroduces data loss).
+// the toggle matrix can re-create a deleted shipped default rule from the
+// template endpoint, and the rule editor's alert-type list comes from the
+// server's registry (a hardcoded list silently blanked alert_type when
+// editing a rule of an unlisted type — a revert reintroduces data loss).
 func TestEventRulesFullCoverageUI(t *testing.T) {
 	read := func(path string) string {
 		t.Helper()
@@ -21,42 +21,31 @@ func TestEventRulesFullCoverageUI(t *testing.T) {
 		return string(data)
 	}
 
-	profiles := read("../../cmd/api/static/js/admin-event-profiles.js")
+	page := read("../../ui-v2/src/pages/AlertingWorkspace.tsx")
 	for _, pin := range []string{
-		`data-ep-customize`,                // matrix per-type Rule button + delegate
-		`event-rules/template?alert_type=`, // seed-deleted recreate path
-		`openRuleModal(null, t.data`,       // template prefill BYPASSES openFromPrefill
+		"`/admin/api/event-rules/template?alert_type=${encodeURIComponent(alertType)}`",
+		"openRuleEditor(null, {\n          seed: template,",
+		"apiFetch<AlertTypeInfo[] | null>('/admin/api/alert-types')",
 	} {
-		if !strings.Contains(profiles, pin) {
-			t.Errorf("admin-event-profiles.js lost %q — the matrix→rule bridge regressed", pin)
+		if !strings.Contains(page, pin) {
+			t.Errorf("AlertingWorkspace.tsx lost %q — the matrix→rule bridge or the dynamic type list regressed", pin)
 		}
-	}
-	// The template prefill must never run through openFromPrefill, whose
-	// force-enable/force-suppress would flip the disabled-by-design templates
-	// live on recreate. Scan only openCustomize's BODY (up to the next
-	// top-level function) so a legitimate openFromPrefill call added later
-	// elsewhere in the file can't false-positive this pin.
-	if idx := strings.Index(profiles, "function openCustomize"); idx >= 0 {
-		body := profiles[idx:]
-		if end := strings.Index(body[1:], "\n    function "); end >= 0 {
-			body = body[:end+1]
-		}
-		if strings.Contains(body, "openFromPrefill(") {
-			t.Error("openCustomize must not route template prefills through openFromPrefill (force-enable would activate disabled templates)")
-		}
-	} else {
-		t.Error("openCustomize missing from admin-event-profiles.js")
 	}
 
-	rules := read("../../cmd/api/static/js/admin-event-rules.js")
-	for _, pin := range []string{
-		`data-er-group`,  // grouped collapsible rules table
-		`'/alert-types'`, // dynamic er-alert-type select (blanking fix)
-		`rebuildAlertTypeSelect`,
-	} {
-		if !strings.Contains(rules, pin) {
-			t.Errorf("admin-event-rules.js lost %q — grouped table / dynamic type select regressed", pin)
-		}
+	// A shipped default rule is disabled by design. The template seed goes
+	// straight to draftFromSeed, which keeps the template's own enabled
+	// flag; only the Alerts-page hand-off (seedFromHandoff) force-enables.
+	seed := read("../../ui-v2/src/lib/event-rule-seed.ts")
+	if !strings.Contains(seed, "enabled: seed.enabled ?? true,") {
+		t.Error("event-rule-seed.ts draftFromSeed must keep the seed's own enabled flag (a re-created template stays disabled)")
+	}
+	if strings.Contains(page, "seedFromHandoff(template") {
+		t.Error("AlertingWorkspace.tsx must not route a template through seedFromHandoff (it force-enables the rule)")
+	}
+
+	drawer := read("../../ui-v2/src/components/alerting/event-rule-drawer.tsx")
+	if !strings.Contains(drawer, "for (const info of alertTypes ?? []) {") {
+		t.Error("event-rule-drawer.tsx no longer builds its alert-type options from the server registry")
 	}
 
 	mainGo := read("../../cmd/api/main.go")

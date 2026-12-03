@@ -168,42 +168,6 @@ func (d *Database) GetSecurityStatsHistory(deviceID uint, hours int) ([]models.S
 	return stats, err
 }
 
-// GetLatestSDWANHealth returns the most recent SD-WAN health records for a device.
-func (d *Database) GetLatestSDWANHealth(deviceID uint) ([]models.SDWANHealth, error) {
-	// Get distinct health monitor names, then fetch latest for each
-	var names []string
-	d.db.Model(&models.SDWANHealth{}).Where("device_id = ?", deviceID).
-		Distinct("name").Pluck("name", &names)
-
-	var results []models.SDWANHealth
-	for _, name := range names {
-		var h models.SDWANHealth
-		if err := d.db.Where("device_id = ? AND name = ?", deviceID, name).
-			Order("timestamp DESC").First(&h).Error; err == nil {
-			results = append(results, h)
-		}
-	}
-	return results, nil
-}
-
-// GetLatestHAStatus returns the most recent HA status records for a device.
-func (d *Database) GetLatestHAStatus(deviceID uint) ([]models.HAStatus, error) {
-	// Get distinct member serials, then fetch latest for each
-	var serials []string
-	d.db.Model(&models.HAStatus{}).Where("device_id = ?", deviceID).
-		Distinct("member_serial").Pluck("member_serial", &serials)
-
-	var results []models.HAStatus
-	for _, serial := range serials {
-		var h models.HAStatus
-		if err := d.db.Where("device_id = ? AND member_serial = ?", deviceID, serial).
-			Order("timestamp DESC").First(&h).Error; err == nil {
-			results = append(results, h)
-		}
-	}
-	return results, nil
-}
-
 func (d *Database) SaveLicenseInfo(licenses []models.LicenseInfo) error {
 	if len(licenses) == 0 {
 		return nil

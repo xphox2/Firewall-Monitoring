@@ -40,21 +40,12 @@ import (
 
 const routeCallersMainGo = "../../cmd/api/main.go"
 
-// routeCallerExceptions are admin routes with no V2 caller on purpose. Each
-// one repeats data a screen already shows from another route; they are
-// removed, with their handlers and tests, in a later PR — after which this
-// list is empty. Adding a route here needs the same justification.
-var routeCallerExceptions = map[string]string{
-	"GET /admin/api/devices/:id/sdwan-health":      "the same latest rows are in /devices/:id/detail",
-	"GET /admin/api/devices/:id/ha-status":         "the same latest rows are in /devices/:id/detail",
-	"GET /admin/api/devices/:id/vpn/:tunnel/chart": "replaced by /devices/:id/vpn-group-chart",
-	"GET /admin/api/sites/:id":                     "the console reads the site list",
-	"GET /admin/api/probes/:id":                    "the console reads the probe list",
-	"GET /admin/api/alert-policies/:id":            "the console reads the policy list",
-	"DELETE /admin/api/devices/:id":                "a safety alias for old V1 tabs; the console retires a device",
-	"GET /admin/api/dashboard/:id":                 "the old single-device page on the legacy SNMP client",
-	"GET /admin/api/system":                        "the same data is inside /dashboard/health",
-}
+// routeCallerExceptions are admin routes with no console caller on purpose,
+// each with its reason. It is empty: the routes that only repeated data a
+// screen already shows from another route were removed in v0.11.483. A route
+// added here needs the same justification — a route nothing calls is better
+// deleted.
+var routeCallerExceptions = map[string]string{}
 
 // routeCallerNotCallers are the functions whose string arguments name a
 // route for a role check rather than call it.

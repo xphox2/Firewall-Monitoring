@@ -21,14 +21,9 @@ func TestNoFaintTextColor_AUDIT066(t *testing.T) {
 	textColor := regexp.MustCompile(`(?i)[^-]color: ?#484f58`)
 
 	files := []string{
+		// The public wallboard is the last hand-written CSS/JS; the console's
+		// text tokens are pinned by v2_contrast_test.go.
 		"../../web/public/index.html",
-		"../../cmd/api/static/css/admin-shared.css",
-		"../../cmd/api/static/css/styles.css",
-		"../../cmd/api/static/css/tailwind.css",
-		"../../cmd/api/static/js/admin-connection-detail.js",
-		"../../cmd/api/static/js/admin-device-detail.js",
-		"../../cmd/api/static/js/admin-main.js",
-		"../../cmd/api/static/js/diagram-panels.js",
 		"../../cmd/api/static/js/public-dashboard.js",
 	}
 	sawFix := false

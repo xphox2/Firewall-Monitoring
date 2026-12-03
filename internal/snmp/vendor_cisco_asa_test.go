@@ -143,9 +143,6 @@ func TestCiscoASA_DeliberateOmissions(t *testing.T) {
 	if oid := p.VPNBaseOID(); oid != "" {
 		t.Errorf("VPNBaseOID = %q, want empty (deliberately omitted)", oid)
 	}
-	if oid := p.HWSensorBaseOID(); oid != "" {
-		t.Errorf("HWSensorBaseOID = %q, want empty (deliberately omitted)", oid)
-	}
 	if defs := p.TrapOIDs(); len(defs) != 0 {
 		t.Errorf("TrapOIDs = %v, want none (deliberately omitted)", defs)
 	}

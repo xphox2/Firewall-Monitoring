@@ -361,7 +361,7 @@ func TestPublicHygiene_HostRules(t *testing.T) {
 		{"\"OPNsense.Swanctl.locals.local\": {\"round\"}", 0},
 		{"var d = tms(b.it.at) - tms(a.it.at)", 0},
 		{"state.user.id and row.no and opts.me", 0},
-		{"chart.umd.min.js and tailwind.css and main.go", 0},
+		{"chart.umd.min.js and gridstack.min.css and main.go", 0},
 		{"version 0.11.283 and v1.2.3", 0},
 		{"if r." + "local != d." + "local { return s.info + x.net }", 0},
 		{"entry localhost.localdomain", 0},

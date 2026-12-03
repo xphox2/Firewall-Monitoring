@@ -18,7 +18,7 @@ func TestGeneric_StandardsOnlyOIDs(t *testing.T) {
 
 	var oids []string
 	oids = append(oids, p.SystemOIDs()...)
-	for _, b := range []string{p.VPNBaseOID(), p.HWSensorBaseOID(), p.ProcessorBaseOID(), p.HABaseOID()} {
+	for _, b := range []string{p.VPNBaseOID(), p.ProcessorBaseOID(), p.HABaseOID()} {
 		if b != "" {
 			oids = append(oids, b)
 		}
@@ -108,9 +108,6 @@ func TestGeneric_UnsupportedMetricFamilies(t *testing.T) {
 	if oid := p.VPNBaseOID(); oid != "" {
 		t.Errorf("VPNBaseOID = %q, want empty (unsupported)", oid)
 	}
-	if oid := p.HWSensorBaseOID(); oid != "" {
-		t.Errorf("HWSensorBaseOID = %q, want empty (unsupported)", oid)
-	}
 	if oid := p.HABaseOID(); oid != "" {
 		t.Errorf("HABaseOID = %q, want empty (unsupported)", oid)
 	}
@@ -119,9 +116,6 @@ func TestGeneric_UnsupportedMetricFamilies(t *testing.T) {
 	}
 	if got := p.ParseVPNStatus(nil); len(got) != 0 {
 		t.Errorf("ParseVPNStatus = %v, want empty", got)
-	}
-	if got := p.ParseHardwareSensors(nil); len(got) != 0 {
-		t.Errorf("ParseHardwareSensors = %v, want empty", got)
 	}
 	if got := p.ParseHAStatus(nil); len(got) != 0 {
 		t.Errorf("ParseHAStatus = %v, want empty", got)

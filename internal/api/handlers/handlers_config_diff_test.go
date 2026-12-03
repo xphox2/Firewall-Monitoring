@@ -31,10 +31,10 @@ func doDiffEndpointRequest(t *testing.T, h *Handler, deviceID, fromID, toID uint
 }
 
 // TestGetDeviceConfigDiff_ResponseShape_MatchesJSExpectations is the
-// integration test for the diff endpoint. The JS in admin-device-detail.js
+// integration test for the diff endpoint. The console's config-diff view
 // reads these exact fields from the response, in this exact shape — if any
-// drift, the modal renders blank or throws. Asserting the contract here means
-// any future server-side change that breaks the modal fails CI before it
+// drift, the view renders blank or throws. Asserting the contract here means
+// any future server-side change that breaks the view fails CI before it
 // reaches the user.
 func TestGetDeviceConfigDiff_ResponseShape_MatchesJSExpectations(t *testing.T) {
 	h, _, device := setupFortiGateProbeDevice(t)

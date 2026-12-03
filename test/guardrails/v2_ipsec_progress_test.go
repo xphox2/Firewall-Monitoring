@@ -9,8 +9,8 @@ import (
 
 // The V2 IPSec tab used to answer Preflight / Deploy / Recheck / Rollback with
 // a toast: the preflight result was never read, a deploy was never polled (it
-// sat at "deploying" until somebody opened the legacy console), and the
-// rollback polled silently inside a mutation. The progress panel replaced
+// sat at "deploying" until something else advanced it), and the rollback
+// polled silently inside a mutation. The progress panel replaced
 // that.
 //
 // These pins are INTENT MARKERS: each names the behaviour test that proves the
@@ -107,25 +107,6 @@ func TestV2IPSecProgressPanel(t *testing.T) {
 		if strings.Contains(workspace, gone) {
 			t.Errorf("TopologyWorkspace.tsx still contains %q — operations must run through the progress panel", gone)
 		}
-	}
-}
-
-// The classic console's progress window must not give the "roll back first /
-// do NOT roll back" collision advice while a rollback is running: it shows
-// the collision as the reason the deploy failed instead. V1 has no JS test
-// runner; this guardrail (comments stripped) is its established form.
-func TestV1IPSecCollisionGuidanceDuringRollback(t *testing.T) {
-	js := readRepoCode(t, "cmd/api/static/js/admin-ipsec.js")
-	m := regexp.MustCompile(`(?s)function collisionGuidance\(data\) \{(.*?)\n    \}\n`).FindStringSubmatch(js)
-	if m == nil {
-		t.Fatal("admin-ipsec.js: collisionGuidance not found — the V1 collision card moved; update this guardrail")
-	}
-	body := m[1]
-	if !strings.Contains(body, "if (data.op === 'rollback') {") {
-		t.Error("admin-ipsec.js collisionGuidance must branch on data.op === 'rollback' — during a rollback the advice is wrong")
-	}
-	if !strings.Contains(body, "leaves them in place") {
-		t.Error("admin-ipsec.js collisionGuidance must say the rollback leaves the colliding objects in place")
 	}
 }
 

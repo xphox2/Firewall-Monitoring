@@ -6,7 +6,7 @@ Thanks for considering a contribution. This document covers the dev environment,
 
 - **Go**: 1.26+ (check `go.mod` for the exact module-level Go version).
 - **Postgres**: 14+ (production target). Tests use the in-memory SQLite shim — `:memory:` from `modernc.org/sqlite` — so you can `go test ./...` without a live database.
-- **Node**: 20+ only if you need to rebuild `cmd/api/static/css/tailwind.css` via `npm run tailwind`. Most contributors will not touch CSS.
+- **Node**: 20+ (pinned in `ui-v2/.nvmrc`), only for work on the admin console in `ui-v2/` — `make ui-v2` tests it and rebuilds the committed bundle in `cmd/api/static/v2/`. The Go server needs no Node.
 - **OS**: Linux / macOS / WSL2. Native Windows builds work but a few helper scripts (`deploy.sh`, `entrypoint.sh`) assume bash + `su-exec`.
 
 Clone and bootstrap:
@@ -42,7 +42,7 @@ If unsure, open a [discussion](https://github.com/xphox2/Firewall-Monitoring/dis
 2. **Make focused changes**. One PR = one logical change. If an unrelated cleanup tempts you, do it in a separate PR.
 3. **Run QA locally** *before* pushing. `make ci-local` runs the entire CI gate
    on your machine — `make qa` (gofmt, vet, staticcheck, gosec, govulncheck,
-   build, tests, `-race`, Tailwind freshness) plus the Postgres integration lane
+   build, tests, `-race`, console bundle freshness) plus the Postgres integration lane
    that CI adds on top:
    ```bash
    make ci-local      # everything; needs a local Postgres 16 (see TEST_PG_DSN)
@@ -56,7 +56,7 @@ If unsure, open a [discussion](https://github.com/xphox2/Firewall-Monitoring/dis
 5. **Bump `ServerVersion`** in `cmd/api/main.go:39` to the version your CHANGELOG entry uses. (The Dockerfile uses `ARG VERSION=dev` and needs no edit — the build stamps the version in.)
 6. **If your change resolves a limitation** listed in `KNOWN-ISSUES.md`, remove that entry in the same PR.
 7. **Open the PR**. Title format: `vX.Y.Z: AUDIT-NNN - short description` or `vX.Y.Z: <area> - short description` for non-audit work.
-8. **CI** runs `go build`, `go test -race`, `gofmt -l`, `go vet`, `staticcheck`, `gosec`, `govulncheck`, the Tailwind-freshness check, gitleaks and the Postgres integration suite on every PR — must be green before merge. `make ci-local` runs the same set locally, so you can catch a failure before the CI round trip.
+8. **CI** runs `go build`, `go test -race`, `gofmt -l`, `go vet`, `staticcheck`, `gosec`, `govulncheck`, the console's unit, browser and bundle-freshness checks, gitleaks and the Postgres integration suite on every PR — must be green before merge. `make ci-local` runs the same set locally, so you can catch a failure before the CI round trip.
 9. **Squash-merge** is the default; the merge commit message becomes the canonical changelog entry on `master`.
 
 ## Commit message style

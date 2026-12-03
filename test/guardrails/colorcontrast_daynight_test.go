@@ -13,25 +13,16 @@ import (
 // TestNoThemeBlindInlineTextColor pins the v0.11.70 Day/Night contrast sweep.
 //
 // Root cause of the recurring "light grey text on a white background" reports:
-// JS-built HTML baked GitHub-dark palette hexes as inline `color:#hex` styles.
-// Those resolve identically in both themes, so anything readable in night mode
-// (e.g. #8b949e faint grey) washes out on the day surfaces — the Connections
-// Discovery column and the Alert Policies cards were the reported instances.
+// markup baked GitHub-dark palette hexes as inline text colours. Those resolve
+// identically in both themes, so anything readable in night mode (e.g. #8b949e
+// faint grey) washes out on the day surfaces. Text colour has to come from a
+// theme token (var(--fwmon-*) / the Tailwind text-* utilities built on them).
 //
-// The sweep replaced every theme-blind inline text color with a `var(--fwmon-*)`
-// token (identical values in dark, day-ink values in light). This test makes
-// the bug class un-reintroducible: none of the swept palette hexes may appear
-// as an unquoted inline `color:#hex` in HTML-template strings or markup.
-//
-// Scope: web/**/*.html + cmd/api/static/js (hand-written admin JS). Exempt:
-//   - vendored bundles (chart.umd*, uplot*, cytoscape*) — third-party
-//   - public-dashboard.js + web/public — the public page is un-themed
-//   - CSS files — token definitions legitimately hold these hexes
-//     (admin-design-system.css) and admin-tw-bridge.css re-points them
-//
-// Quoted object-literal colors (`color: '#hex'`, canvas fillStyle) are allowed
-// only when they flow through AdminCommon.cssVar(); the unquoted inline-style
-// form this test bans has no such indirection and is always theme-blind.
+// Scope: the console's source (ui-v2/src, tests excluded) and the HTML shells
+// under web/. Exempt: web/public — the public wallboard is un-themed — and the
+// stylesheets, where the token definitions legitimately hold these hexes.
+// Both the inline-style form (`color: '#hex'` in a style object, `color:#hex`
+// in markup) and an arbitrary Tailwind utility (`text-[#hex]`) are banned.
 func TestNoThemeBlindInlineTextColor(t *testing.T) {
 	// The GitHub-dark / slate palette that the v0.11.70 sweep retargeted to
 	// tokens. Any of these as an inline text color is a day-mode regression.
@@ -43,30 +34,24 @@ func TestNoThemeBlindInlineTextColor(t *testing.T) {
 	}
 	// Unquoted `color:#hex` inside a style string; [^-\w] guard excludes
 	// background-color/border-color and identifiers.
-	inlineText := regexp.MustCompile(`(?i)(^|[^-\w])color: ?#(` + strings.Join(sweptHexes, "|") + `)\b`)
+	inlineText := regexp.MustCompile(`(?i)(^|[^-\w])color: ?['"]?#(` + strings.Join(sweptHexes, "|") + `)\b`)
+	twText := regexp.MustCompile(`(?i)text-\[#(` + strings.Join(sweptHexes, "|") + `)\]`)
 
 	exempt := func(path string) bool {
-		base := filepath.Base(path)
-		switch {
-		case strings.Contains(base, "chart.umd"),
-			strings.Contains(base, "uplot"),
-			strings.Contains(base, "cytoscape"),
-			base == "public-dashboard.js":
-			return true
-		case strings.Contains(filepath.ToSlash(path), "/web/public/"):
-			return true
-		}
-		return false
+		p := filepath.ToSlash(path)
+		return strings.Contains(p, "/web/public/") ||
+			strings.Contains(p, ".test.") || strings.Contains(p, "/test/")
 	}
 
-	roots := []string{"../../web", "../../cmd/api/static/js"}
+	roots := []string{"../../web", "../../ui-v2/src"}
+	scanned := 0
 	for _, root := range roots {
 		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err
 			}
 			switch filepath.Ext(path) {
-			case ".html", ".js":
+			case ".html", ".ts", ".tsx":
 			default:
 				return nil
 			}
@@ -77,14 +62,13 @@ func TestNoThemeBlindInlineTextColor(t *testing.T) {
 			if rerr != nil {
 				return rerr
 			}
+			scanned++
 			for _, line := range strings.Split(string(data), "\n") {
-				// DevTools console %c styling can't resolve CSS vars —
-				// literal hex is correct there.
-				if strings.Contains(line, "%c") {
-					continue
-				}
 				for _, m := range inlineText.FindAllString(line, -1) {
-					t.Errorf("%s: theme-blind inline text color %q — use color:var(--fwmon-*) so day mode resolves its own ink", path, strings.TrimSpace(m))
+					t.Errorf("%s: theme-blind inline text color %q — use a var(--fwmon-*) token so day mode resolves its own ink", path, strings.TrimSpace(m))
+				}
+				for _, m := range twText.FindAllString(line, -1) {
+					t.Errorf("%s: theme-blind text utility %q — use a token-backed text-* class", path, m)
 				}
 			}
 			return nil
@@ -93,16 +77,21 @@ func TestNoThemeBlindInlineTextColor(t *testing.T) {
 			t.Fatalf("walk %s: %v", root, err)
 		}
 	}
+	// A moved source tree must not turn this into a scan of nothing.
+	if scanned < 100 {
+		t.Fatalf("scanned only %d files — the console source moved?", scanned)
+	}
 }
 
 // TestTextTokensClearAA pins the token values themselves: every --fwmon-text*
 // tier must clear WCAG AA (>= 4.5:1) against the theme's bg, card and panel
 // surfaces. v0.11.70 nudged --fwmon-text-mute in both themes (#768390 was
-// 3.9:1 on the dark panel; #6b7a85 was 4.0:1 on the day bg).
+// 3.9:1 on the dark panel; #6b7a85 was 4.0:1 on the day bg). The tokens live
+// in the console's globals.css, dark first (:root), then the light block.
 func TestTextTokensClearAA(t *testing.T) {
-	ds, err := os.ReadFile("../../cmd/api/static/css/admin-design-system.css")
+	ds, err := os.ReadFile("../../ui-v2/src/styles/globals.css")
 	if err != nil {
-		t.Fatalf("read admin-design-system.css: %v", err)
+		t.Fatalf("read globals.css: %v", err)
 	}
 	css := string(ds)
 

@@ -50,7 +50,7 @@
          url("/static/fonts/archivo-latin.woff2") format("woff2");
 }
 
-/* Twemoji Country Flags — flag glyphs for AC.flagEmoji (span.fwmon-flag).
+/* Twemoji Country Flags — flag glyphs for the console's <Flag> (span.fwmon-flag).
  * Windows ships no flag glyphs, so Chrome and Edge there draw a regional-
  * indicator pair as two letters ("US") beside the ISO code the row already
  * shows. This face covers only the flag code points (unicode-range), so the

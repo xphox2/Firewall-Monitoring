@@ -10,7 +10,7 @@
 > is a sibling repo, [Firewall-Collector](https://github.com/xphox2/Firewall-Collector).
 
 [![CI](https://github.com/xphox2/Firewall-Monitoring/actions/workflows/ci.yml/badge.svg)](https://github.com/xphox2/Firewall-Monitoring/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.11.482-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.11.483-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.26.11+-00ADD8)](go.mod)
 [![Status](https://img.shields.io/badge/status-alpha-orange)](#project-status)
@@ -158,7 +158,8 @@ public AUDIT-NNN row exists.
 
 - **[Server] Public GridStack dashboard** (drag-and-drop wallboard, no
   auth — safe to expose).
-- **[Server] Admin dashboard** (auth-gated).
+- **[Server] Admin console** (auth-gated): a React/TypeScript single-page
+  app under `/admin/v2`, built from `ui-v2/` and embedded in the binary.
 - **[Server] Site / connection / device topology diagram** (Cytoscape.js).
 - **[Server] Per-device + per-connection detail pages** (status,
   interfaces, VPN, HA, SD-WAN, security, process top, config history
@@ -275,9 +276,10 @@ firewall-mon/
 │       └── middleware/ # Security middleware
 ├── test/
 │   └── guardrails/    # Static-source guard tests (cross-cutting invariants)
+├── ui-v2/             # Admin console source (React/TypeScript, Vite) → cmd/api/static/v2
 ├── web/
 │   ├── public/        # Public dashboard
-│   └── admin/         # Admin panel
+│   └── admin/         # Admin console HTML shell (admin-v2.html)
 ├── docs/              # Operator runbooks, compatibility matrix
 └── deploy.sh          # Deployment script
 ```
@@ -357,7 +359,7 @@ make test-race             # under the race detector (needs CGO)
 make test-integration      # against a real Postgres (TEST_PG_DSN)
 ```
 
-The V2 console has its own suite:
+The admin console (`ui-v2/`) has its own suite:
 
 ```bash
 cd ui-v2
@@ -366,7 +368,7 @@ npx playwright install chromium
 npm run test:e2e           # Playwright: built shell + mocked admin API
 ```
 
-`test:e2e` serves the committed V2 bundle under `/admin/v2` with a small static
+`test:e2e` serves the committed console bundle under `/admin/v2` with a small static
 server and mocks the API in the browser; CI runs it after the bundle build.
 
 ### Install natively (without Docker)
@@ -522,7 +524,7 @@ The grouped overview below covers every category.
 - `POST /admin/api/logout` — clear the session
 - `GET /admin/api/csrf-token` — fetch the CSRF token for mutating requests
 
-### Admin UI pages (HTML, auth-gated)
+### Admin console pages (HTML, auth-gated)
 
 The console is `GET /admin/v2` and `GET /admin/v2/*` (one HTML shell; the page is picked in the browser). `GET /admin/login` is the sign-in page.
 
@@ -530,19 +532,19 @@ The earlier page URLs `GET /admin` and `/admin/{dashboard,devices,devices/:id,co
 
 ### Admin API (JSON, auth + CSRF) — base `/admin/api`
 
-- **Devices:** `GET/POST /devices` (`POST` with `"reuse_name": true` creates a new device under a retired device's name instead of the advisory `409` that offers to restore it — names are unique among *active* devices only; every device carries a read-only `uuid`, minted on create and immutable — it survives retire/restore, is never reused by a same-name replacement, and is ignored in `POST`/`PUT` bodies), `GET/PUT/DELETE /devices/:id` (`DELETE` **retires** the device — history preserved, polling stops; see `POST /devices/:id/{retire,restore}`), the admin-only **permanent purge** of a retired device's data as a background job — `POST /devices/:id/purge` (`{confirm_name, password, totp_code}`, re-authenticated, `202` + job), `POST /devices/:id/purge/cancel`, `GET /devices/:id/purge` (latest job), `GET /devices/:id/purge/estimate` (capped per-table counts + affected IPSec tunnels), `GET /purge-jobs` — `POST /devices/test`, and per-device detail/history/charts under `/devices/:id/{detail,interfaces/:ifIndex/{history,chart},status-history,process-history,config-history[/:revId[/view]],config-history/diff,ha-status,sdwan-health,security-stats,interface-errors,vpn/:tunnel/chart,alert-config}`
-- **Sites:** `GET/POST /sites`, `GET/PUT/DELETE /sites/:id`, `GET/PUT/DELETE /sites/:id/alert-config`
-- **Probes:** `GET/POST /probes`, `GET/PUT/DELETE /probes/:id`, `GET /probes/pending`, `GET /probes/stats` (per-probe totals; large tables estimated), `GET /probes/stats/global`, `POST /probes/:id/{approve,reject,regenerate-key}`, `POST /probes/test`
+- **Devices:** `GET/POST /devices` (`POST` with `"reuse_name": true` creates a new device under a retired device's name instead of the advisory `409` that offers to restore it — names are unique among *active* devices only; every device carries a read-only `uuid`, minted on create and immutable — it survives retire/restore, is never reused by a same-name replacement, and is ignored in `POST`/`PUT` bodies), `PUT /devices/:id`, `POST /devices/:id/{retire,restore}` (retire = soft delete: history preserved, polling stops), the admin-only **permanent purge** of a retired device's data as a background job — `POST /devices/:id/purge` (`{confirm_name, password, totp_code}`, re-authenticated, `202` + job), `POST /devices/:id/purge/cancel`, `GET /devices/:id/purge` (latest job), `GET /devices/:id/purge/estimate` (capped per-table counts + affected IPSec tunnels), `GET /purge-jobs` — `POST /devices/test`, and per-device detail/history/charts under `/devices/:id/{detail,capabilities,interfaces/:ifIndex/{history,chart,sflow-chart},status-history,process-history,config-history[/:revId[/view]],config-history/diff,security-stats,interface-errors,vpn-group-chart,alert-config}`
+- **Sites:** `GET/POST /sites`, `PUT/DELETE /sites/:id`, `GET/PUT/DELETE /sites/:id/alert-config`
+- **Probes:** `GET/POST /probes`, `PUT/DELETE /probes/:id`, `GET /probes/stats` (per-probe totals; large tables estimated), `GET /probes/stats/global`, `POST /probes/:id/{approve,reject,regenerate-key,decommission,recommission}`, `POST /probes/test`
 - **Connections:** `GET/POST /connections`, `GET/PUT/DELETE /connections/:id`, `GET /connections/:id/{detail,events,flows,traffic}`, `GET /connections/{status-summary,vpn-map}`
 - **Alerts:** `GET /alerts`, `/alerts/:id`, `/alerts/stats`; `POST /alerts/:id/{acknowledge,snooze,unsnooze,notes}`; bulk `POST /alerts/bulk-{acknowledge,snooze}[-filter]`
-- **Alert policies:** `GET/POST /alert-policies`, `GET/PUT/DELETE /alert-policies/:id`, `POST /alert-policies/:id/clone`, `PUT /alert-policies/:id/rules`
+- **Alert policies:** `GET/POST /alert-policies`, `PUT/DELETE /alert-policies/:id`, `POST /alert-policies/:id/clone`, `PUT /alert-policies/:id/rules`
 - **Maintenance windows:** `GET/POST /maintenance-windows`, `GET/PUT/DELETE /maintenance-windows/:id`, `GET /maintenance-windows/active`
 - **Telemetry queries:** `GET /syslog`, `/syslog/:id`, `/syslog/stats`, `/flows`, `/flows/stats`, `/traps`, `/traps/stats`, `/interfaces`
 - **IRC:** `GET/POST /irc/{servers,channels,commands}`, `PUT/DELETE /irc/{servers,channels,commands}/:id`, `POST /irc/servers/:id/{connect,disconnect}`, `POST /irc/{send,servers/test}`
 - **Reports:** `GET /reports/preview`, `POST /reports/send`
 - **Settings:** `GET/POST /settings`, `POST /settings/{password,test-email,test-webhook}` (`/settings/password` also removes all your passkeys unless `"remove_passkeys": false`), `GET /display-settings`
 - **Passkeys** (browser sessions only, every role, own passkeys): `GET /passkeys`, `POST /passkeys/register/{begin,finish}`, `PUT/DELETE /passkeys/:id`, `POST /passkeys/notices/ack`; admin-only `DELETE /users/:id/passkeys`
-- **Dashboard / uptime:** `GET /dashboard[/:id|/diag]`, `GET /dashboard/{health,summary}`, `GET /uptime`, `POST /uptime/reset`
+- **Dashboard / uptime:** `GET /dashboard`, `GET /dashboard/{diag,health,summary}`, `GET /system/metrics/chart`, `GET /uptime`, `POST /uptime/reset`
 
 ### Probe ingestion (probe → server, per-probe key auth) — base `/api/probes`
 

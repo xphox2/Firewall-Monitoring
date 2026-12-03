@@ -34,8 +34,8 @@ func TestUniFiMeraki_AreGenericClones(t *testing.T) {
 				t.Errorf("%s: OID %s is not under mib-2 — enterprise OIDs need hardware verification first", name, oid)
 			}
 		}
-		if p.VPNBaseOID() != "" || p.HWSensorBaseOID() != "" || p.HABaseOID() != "" {
-			t.Errorf("%s: VPN/HW/HA base OIDs = %q/%q/%q, want all empty", name, p.VPNBaseOID(), p.HWSensorBaseOID(), p.HABaseOID())
+		if p.VPNBaseOID() != "" || p.HABaseOID() != "" {
+			t.Errorf("%s: VPN/HA base OIDs = %q/%q, want both empty", name, p.VPNBaseOID(), p.HABaseOID())
 		}
 		if p.ProcessorBaseOID() != generic.ProcessorBaseOID() {
 			t.Errorf("%s: ProcessorBaseOID = %q, want %q", name, p.ProcessorBaseOID(), generic.ProcessorBaseOID())

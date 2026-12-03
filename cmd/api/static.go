@@ -25,15 +25,14 @@
 // directory layout should follow the second consumer, not the
 // first.
 //
-// AUDIT-139: the `//go:embed static` directive ships JS as-is.
-// Pre-minification, `admin-main.js` is 213 KB. The audit's
-// recommendation is an `esbuild` step that minifies into
-// `cmd/api/static/js/dist/` and has the embed point there.
-// That fix is a build-pipeline project (esbuild as a Makefile
-// dev-dep, CI step, dist directory layout, source-map
-// shipping), deferred. The current `//go:embed static` is
-// correct as long as the source-of-truth layout is
-// `cmd/api/static/`.
+// AUDIT-139: the `//go:embed static` directive ships files as-is.
+// The audit flagged the unminified hand-written admin JS; the
+// console is now built and minified by Vite (ui-v2/ ->
+// cmd/api/static/v2/, committed), and the only hand-written
+// script left is the public wallboard's public-dashboard.js,
+// small enough to ship unminified. The current
+// `//go:embed static` is correct as long as the source-of-truth
+// layout is `cmd/api/static/`.
 package main
 
 import "embed"

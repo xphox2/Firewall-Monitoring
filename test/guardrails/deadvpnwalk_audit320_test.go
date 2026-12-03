@@ -34,8 +34,8 @@ func TestNoServerSideVPNWalk_AUDIT320(t *testing.T) {
 	// internal/api/handlers is scanned too, and it is the root that matters:
 	// it holds the server's only long-lived *snmp.SNMPClient (the snmpClient
 	// field on Handler, constructed in cmd/api/main.go and injected via
-	// SetSNMPClient) and already calls GetSystemStatus/GetInterfaceStats/
-	// GetHardwareSensors on it. Restoring tunnel data on that legacy
+	// SetSNMPClient) and already calls GetSystemStatus/GetInterfaceStats on
+	// it. Restoring tunnel data on that legacy
 	// single-device path is the realistic way a walk comes back, and it would
 	// sit outside internal/snmp entirely. cmd/poller is included as the other
 	// historical direct-SNMP site, though it holds no client today.

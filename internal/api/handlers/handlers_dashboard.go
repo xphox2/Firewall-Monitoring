@@ -52,12 +52,6 @@ func (h *Handler) computeUptimeStats(db database.Store, deviceID uint) uptime.Up
 	return uptime.ComputeStats(rows, rows[0].Timestamp)
 }
 
-// computeUptimeRecord wraps computeUptimeStats as a device-tagged UptimeRecord
-// for the admin dashboard payload (DeviceID SET).
-func (h *Handler) computeUptimeRecord(db database.Store, deviceID uint) *models.UptimeRecord {
-	return uptime.NewRecord(deviceID, h.computeUptimeStats(db, deviceID))
-}
-
 // SnapshotUptime walks every device and persists a per-device availability
 // snapshot into uptime_records (AUDIT-318). It completes the write side of the
 // uptime wire so the history is not permanently empty, and it always sets
@@ -208,7 +202,7 @@ func (h *Handler) GetPublicDashboard(c *gin.Context) {
 	}
 
 	// AUDIT-252: NO global fallback. The endpoint is anonymous, and the old
-	// `else if db != nil` branch served db.GetLatestSystemStatus() — the
+	// `else if db != nil` branch served the newest system_status row — the
 	// newest-reporting device regardless of public_visible — whenever no
 	// device passed the public gate. That handed an anonymous caller a
 	// NON-public device's hostname/version/CPU/memory/sessions. With zero
@@ -267,8 +261,8 @@ func (h *Handler) GetPublicInterfaces(c *gin.Context) {
 	}
 
 	// AUDIT-252: NO global fallback — the deleted `else if db != nil` branch
-	// served db.GetLatestInterfaceStats() UNFILTERED (every device, public or
-	// not) to anonymous callers whenever no device passed the public gate.
+	// served the newest interface_stats rows UNFILTERED (every device, public
+	// or not) to anonymous callers whenever no device passed the public gate.
 	// public-dashboard.js already .catch()es this fetch, so the 503 is the
 	// contract.
 	c.JSON(http.StatusServiceUnavailable, response.Error("No interface data available"))
@@ -774,72 +768,6 @@ func (h *Handler) GetPublicStatusHistory(c *gin.Context) {
 		})
 	}
 	c.JSON(http.StatusOK, response.Success(result))
-}
-
-func (h *Handler) GetAdminDashboard(c *gin.Context) {
-	db := h.reqDB(c)
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	var status *models.SystemStatus
-	var interfaces []models.InterfaceStats
-	var sensors []models.HardwareSensor
-
-	// Try SNMP first
-	if h.snmpClient != nil {
-		s, err := h.snmpClient.GetSystemStatus(legacySNMPVendor)
-		if err == nil {
-			status = s
-		}
-		ifaces, err := h.snmpClient.GetInterfaceStats()
-		if err == nil {
-			interfaces = ifaces
-		}
-		hw, err := h.snmpClient.GetHardwareSensors()
-		if err == nil {
-			sensors = hw
-		}
-	}
-
-	// Fall back to DB if SNMP unavailable
-	if status == nil && db != nil {
-		s, err := db.GetLatestSystemStatus()
-		if err == nil && s != nil {
-			status = s
-		}
-	}
-	if len(interfaces) == 0 && db != nil {
-		ifaces, err := db.GetLatestInterfaceStats()
-		if err == nil {
-			interfaces = ifaces
-		}
-	}
-
-	if status == nil {
-		c.JSON(http.StatusServiceUnavailable, response.Error("No monitoring data available"))
-		return
-	}
-
-	var recentAlerts []models.Alert
-	if db != nil {
-		alerts, err := db.GetAlerts(10, nil)
-		if err != nil {
-			log.Printf("Failed to get recent alerts: %v", err)
-		}
-		recentAlerts = alerts
-	}
-
-	dashboard := models.DashboardData{
-		SystemStatus:    *status,
-		Interfaces:      interfaces,
-		HardwareSensors: sensors,
-		RecentAlerts:    recentAlerts,
-		// AUDIT-318: per-device availability for the device this dashboard row
-		// resolved to, computed at read time (DeviceID set on the record).
-		UptimeData: h.computeUptimeRecord(db, status.DeviceID),
-	}
-
-	c.JSON(http.StatusOK, response.Success(dashboard))
 }
 
 func (h *Handler) GetDashboardAll(c *gin.Context) {

@@ -74,7 +74,7 @@ func adversarialTypes() []gosnmp.Asn1BER {
 func oidsForProfile(p VendorProfile) []string {
 	bases := []string{}
 	bases = append(bases, p.SystemOIDs()...)
-	for _, b := range []string{p.VPNBaseOID(), p.HWSensorBaseOID(), p.ProcessorBaseOID(), p.HABaseOID()} {
+	for _, b := range []string{p.VPNBaseOID(), p.ProcessorBaseOID(), p.HABaseOID()} {
 		if b != "" {
 			bases = append(bases, b)
 		}
@@ -141,11 +141,10 @@ func TestVendorParsers_NoPanicOnHostileInput(t *testing.T) {
 			// Each parse method is called inside its own recover so a panic is
 			// reported as a test failure rather than aborting the whole run.
 			calls := map[string]func(){
-				"ParseSystemStatus":    func() { _ = p.ParseSystemStatus(pdus) },
-				"ParseVPNStatus":       func() { _ = p.ParseVPNStatus(pdus) },
-				"ParseHardwareSensors": func() { _ = p.ParseHardwareSensors(pdus) },
-				"ParseProcessors":      func() { _ = p.ParseProcessors(pdus) },
-				"ParseHAStatus":        func() { _ = p.ParseHAStatus(pdus) },
+				"ParseSystemStatus": func() { _ = p.ParseSystemStatus(pdus) },
+				"ParseVPNStatus":    func() { _ = p.ParseVPNStatus(pdus) },
+				"ParseProcessors":   func() { _ = p.ParseProcessors(pdus) },
+				"ParseHAStatus":     func() { _ = p.ParseHAStatus(pdus) },
 			}
 			for method, call := range calls {
 				func() {

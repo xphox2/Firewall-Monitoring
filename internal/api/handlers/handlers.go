@@ -46,7 +46,7 @@ type Handler struct {
 	rearmMarked atomic.Bool
 	nocHub      *nocHub
 	version     string
-	// startTime is the process boot time, used by GetSystemHealth to report
+	// startTime is the process boot time, used by buildSystemHealth to report
 	// server uptime on the dashboard's Server Platform card.
 	startTime time.Time
 	// dashHub computes the system-health composite in the BACKGROUND so

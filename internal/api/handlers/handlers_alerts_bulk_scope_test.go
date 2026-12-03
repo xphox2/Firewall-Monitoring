@@ -148,9 +148,9 @@ func TestBulkSnoozeByFilter_ExcludesSnoozedByDefault(t *testing.T) {
 
 // The by-filter bulk endpoints scope by SITE exactly as the list does.
 //
-// site_id was missing from the bulk filter, so the classic console's "Select
-// all N matching" under a site filter - which sends site_id and
-// acknowledged=false - acknowledged every unacknowledged alert in EVERY site.
+// site_id was missing from the bulk filter, so "Select all N matching" under
+// a site filter - which sends site_id and acknowledged=false - acknowledged
+// every unacknowledged alert in EVERY site.
 func TestBulkByFilter_ScopesToTheSite(t *testing.T) {
 	h, db := setupTestHandler(t)
 	siteA := &models.Site{Name: "site-a"}

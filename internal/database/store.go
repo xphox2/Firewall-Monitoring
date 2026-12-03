@@ -386,7 +386,6 @@ type MaintenanceWindowStore interface {
 // TelemetryReadStore covers the latest/history telemetry reads used by the
 // dashboard, device detail, and analytics pages.
 type TelemetryReadStore interface {
-	GetLatestHAStatus(deviceID uint) ([]models.HAStatus, error)
 	GetLatestInterfaceAddresses() ([]models.InterfaceAddress, error)
 	LoadInternalNetworks() ([]InternalNetwork, error)
 	FlowReclassTargetRev() uint16
@@ -396,11 +395,8 @@ type TelemetryReadStore interface {
 	BumpFlowReclassTargetRev() (uint16, error)
 	GetFlowSummaryRecomputeStatus() FlowSummaryRecomputeStatus
 	GetFlowSummaryHealth(ctx context.Context) (FlowSummaryHealth, error)
-	GetLatestInterfaceStats() ([]models.InterfaceStats, error)
 	GetLatestProcessorStats(deviceID uint) ([]models.ProcessorStats, error)
-	GetLatestSDWANHealth(deviceID uint) ([]models.SDWANHealth, error)
 	GetLatestSecurityStats(deviceID uint) (*models.SecurityStats, error)
-	GetLatestSystemStatus() (*models.SystemStatus, error)
 	GetLatestVPNStatuses(deviceID uint) ([]models.VPNStatus, error)
 	GetAllLatestVPNStatuses() ([]models.VPNStatus, error)
 	// GetAllLatestVPNStatusesWithDrops also returns the tunnels proven gone

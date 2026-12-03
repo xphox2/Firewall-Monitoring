@@ -261,9 +261,8 @@ func TestListNetEvents_CountCapped(t *testing.T) {
 	}
 }
 
-// sec class ids from internal/normalize/enums.go (mirrored in
-// cmd/api/static/js/enums.js). Literal here so the test does not import the
-// normalize package.
+// sec class ids from internal/normalize/enums.go. Literal here so the test
+// does not import the normalize package.
 const (
 	secClassFinding      = int16(2004)
 	secClassAuth         = int16(3002)

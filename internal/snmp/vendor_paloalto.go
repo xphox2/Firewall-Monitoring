@@ -1,8 +1,6 @@
 package snmp
 
 import (
-	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -38,14 +36,6 @@ var (
 	paBaseOIDProcessor  = ".1.3.6.1.2.1.25.3.3.1"
 	paOIDProcessorLoad  = ".1.3.6.1.2.1.25.3.3.1.2"
 	paOIDProcessorLoad1 = ".1.3.6.1.2.1.25.3.3.1.2.1" // Management plane CPU
-
-	// --- ENTITY-SENSOR-MIB ---
-	paBaseOIDSensor      = ".1.3.6.1.2.1.99.1.1.1"
-	paOIDSensorType      = ".1.3.6.1.2.1.99.1.1.1.1"
-	paOIDSensorScale     = ".1.3.6.1.2.1.99.1.1.1.2"
-	paOIDSensorPrecision = ".1.3.6.1.2.1.99.1.1.1.3"
-	paOIDSensorValue     = ".1.3.6.1.2.1.99.1.1.1.4"
-	paOIDSensorStatus    = ".1.3.6.1.2.1.99.1.1.1.5"
 )
 
 // PaloAltoProfile implements VendorProfile for Palo Alto Networks firewalls.
@@ -214,168 +204,6 @@ func getOrCreatePAIf(m map[int]*paIfData, idx int) *paIfData {
 		return v
 	}
 	v := &paIfData{}
-	m[idx] = v
-	return v
-}
-
-// Hardware sensors: ENTITY-SENSOR-MIB for temperature, fan, voltage, power.
-
-func (p *PaloAltoProfile) HWSensorBaseOID() string { return paBaseOIDSensor }
-
-// paSensorData holds per-sensor data from the ENTITY-SENSOR-MIB.
-type paSensorData struct {
-	sensorType int
-	scale      int
-	precision  int
-	value      int64
-	status     int
-}
-
-func (p *PaloAltoProfile) ParseHardwareSensors(pdus []gosnmp.SnmpPDU) []models.HardwareSensor {
-	sensors := make(map[int]*paSensorData)
-
-	for _, pdu := range pdus {
-		if !isValidPDU(pdu) {
-			continue
-		}
-		name := pdu.Name
-
-		if strings.HasPrefix(name, paOIDSensorType+".") {
-			idx := getIndexFromOID(name, paOIDSensorType)
-			if idx < 0 {
-				continue
-			}
-			sd := getOrCreatePASensor(sensors, idx)
-			sd.sensorType = int(gosnmp.ToBigInt(pdu.Value).Int64())
-		} else if strings.HasPrefix(name, paOIDSensorScale+".") {
-			idx := getIndexFromOID(name, paOIDSensorScale)
-			if idx < 0 {
-				continue
-			}
-			sd := getOrCreatePASensor(sensors, idx)
-			sd.scale = int(gosnmp.ToBigInt(pdu.Value).Int64())
-		} else if strings.HasPrefix(name, paOIDSensorPrecision+".") {
-			idx := getIndexFromOID(name, paOIDSensorPrecision)
-			if idx < 0 {
-				continue
-			}
-			sd := getOrCreatePASensor(sensors, idx)
-			sd.precision = int(gosnmp.ToBigInt(pdu.Value).Int64())
-		} else if strings.HasPrefix(name, paOIDSensorValue+".") {
-			idx := getIndexFromOID(name, paOIDSensorValue)
-			if idx < 0 {
-				continue
-			}
-			sd := getOrCreatePASensor(sensors, idx)
-			sd.value = gosnmp.ToBigInt(pdu.Value).Int64()
-		} else if strings.HasPrefix(name, paOIDSensorStatus+".") {
-			idx := getIndexFromOID(name, paOIDSensorStatus)
-			if idx < 0 {
-				continue
-			}
-			sd := getOrCreatePASensor(sensors, idx)
-			sd.status = int(gosnmp.ToBigInt(pdu.Value).Int64())
-		}
-	}
-
-	now := time.Now()
-	var result []models.HardwareSensor
-
-	for idx, sd := range sensors {
-		// EntPhySensorOperStatus: 1=ok, 2=unavailable, 3=nonoperational. Drop
-		// only truly-unavailable (2) sensors; nonoperational (3) must reach the
-		// alarm branch below so a failed sensor surfaces as "alarm" instead of
-		// being silently dropped as healthy/absent (AUDIT-302).
-		if sd.status == 2 {
-			continue
-		}
-
-		sensorName, sensorTypeName, unit := paSensorMeta(sd.sensorType, idx)
-		if sensorTypeName == "" {
-			continue
-		}
-
-		actualValue := float64(sd.value)
-		if sd.precision > 0 {
-			actualValue = actualValue / math.Pow(10, float64(sd.precision))
-		}
-		actualValue = actualValue * paSensorScaleFactor(sd.scale)
-
-		alarmStatus := "normal"
-		if sd.status == 3 {
-			alarmStatus = "alarm"
-		}
-
-		result = append(result, models.HardwareSensor{
-			Timestamp: now,
-			Name:      sensorName,
-			Type:      sensorTypeName,
-			Value:     actualValue,
-			Status:    alarmStatus,
-			Unit:      unit,
-		})
-	}
-
-	return result
-}
-
-func paSensorMeta(sensorType, idx int) (string, string, string) {
-	switch sensorType {
-	case 8:
-		return fmt.Sprintf("Temperature Sensor %d", idx), "temperature", "°C"
-	case 10:
-		return fmt.Sprintf("Fan %d", idx), "fan", "RPM"
-	case 4:
-		return fmt.Sprintf("Voltage Sensor %d", idx), "voltage", "V"
-	case 3:
-		return fmt.Sprintf("AC Voltage %d", idx), "voltage", "V"
-	case 5:
-		return fmt.Sprintf("Current Sensor %d", idx), "current", "A"
-	case 6:
-		return fmt.Sprintf("Power Sensor %d", idx), "power", "W"
-	default:
-		return "", "", ""
-	}
-}
-
-func paSensorScaleFactor(scale int) float64 {
-	switch scale {
-	case 1:
-		return 1e-24
-	case 2:
-		return 1e-21
-	case 3:
-		return 1e-18
-	case 4:
-		return 1e-15
-	case 5:
-		return 1e-12
-	case 6:
-		return 1e-9
-	case 7:
-		return 1e-6
-	case 8:
-		return 1e-3
-	case 9:
-		return 1
-	case 10:
-		return 1e3
-	case 11:
-		return 1e6
-	case 12:
-		return 1e9
-	case 13:
-		return 1e12
-	default:
-		return 1
-	}
-}
-
-func getOrCreatePASensor(m map[int]*paSensorData, idx int) *paSensorData {
-	if v, ok := m[idx]; ok {
-		return v
-	}
-	v := &paSensorData{scale: 9}
 	m[idx] = v
 	return v
 }

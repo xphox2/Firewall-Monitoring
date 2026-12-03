@@ -1270,9 +1270,9 @@ func (d *Database) GetConnectionFlowStats(connID uint, hours int) (*ConnectionFl
 	result.BucketSeconds = 3600 // bytes_over_time is bucketed hourly above
 
 	// Trim the partial buckets at BOTH ends, the same way GetFlowStats does.
-	// This chart is rendered as a rate against a fixed 3600s bucket
-	// (admin-connection-detail.js), so a bucket holding part of an hour is drawn
-	// at full width and under-reads. The trailing one is the false cliff
+	// The console draws this chart as a rate, each bucket divided by
+	// BucketSeconds, so a bucket holding part of an hour is drawn at full
+	// width and under-reads. The trailing one is the false cliff
 	// v0.11.247 fixed on the Flows page and never here; the leading one is the
 	// cutoff's own bucket, holding only its post-cutoff slice.
 	if n := len(timeSeries); n > 0 {

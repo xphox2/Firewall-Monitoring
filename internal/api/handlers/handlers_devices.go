@@ -1375,46 +1375,6 @@ func (h *Handler) GetDeviceSecurityStats(c *gin.Context) {
 	}))
 }
 
-func (h *Handler) GetDeviceSDWANHealth(c *gin.Context) {
-	db := h.reqDB(c)
-	if db == nil {
-		c.JSON(http.StatusServiceUnavailable, response.Error("Database not available"))
-		return
-	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, response.Error("Invalid device ID"))
-		return
-	}
-
-	health, err := db.GetLatestSDWANHealth(uint(id))
-	if err != nil {
-		httputil.InternalError(c, "Failed to get SD-WAN health", err)
-		return
-	}
-	c.JSON(http.StatusOK, response.Success(gin.H{"health": health}))
-}
-
-func (h *Handler) GetDeviceHAStatus(c *gin.Context) {
-	db := h.reqDB(c)
-	if db == nil {
-		c.JSON(http.StatusServiceUnavailable, response.Error("Database not available"))
-		return
-	}
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, response.Error("Invalid device ID"))
-		return
-	}
-
-	ha, err := db.GetLatestHAStatus(uint(id))
-	if err != nil {
-		httputil.InternalError(c, "Failed to get HA status", err)
-		return
-	}
-	c.JSON(http.StatusOK, response.Success(gin.H{"ha_status": ha}))
-}
-
 func (h *Handler) GetDeviceConfigHistory(c *gin.Context) {
 	db := h.reqDB(c)
 	if db == nil {

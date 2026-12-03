@@ -8,8 +8,7 @@ import (
 // The enums below are the smallint vocabularies the normalized tables (S-3)
 // store and the rule engine's `event.*` view spells out by name. Class ids
 // follow OCSF 1.x numbering so an export is free later; nothing OCSF-shaped is
-// stored. cmd/api/static/js/enums.js mirrors every map here — TestEnumsJSMirror
-// fails when the two drift.
+// stored.
 
 // Class is the canonical event class (roadmap §1.1).
 type Class int16
@@ -160,28 +159,4 @@ func enumName[K ~int16](names map[K]string, v int64) string {
 		return n
 	}
 	return "unknown"
-}
-
-// EnumTables lists every enum map by the name the JS mirror uses, for the
-// drift guard and for the capability API later.
-func EnumTables() map[string]map[string]int64 {
-	out := map[string]map[string]int64{
-		"CLASS": {}, "ACTIVITY": {}, "ACTION": {}, "ROLE": {}, "DIRECTION": {},
-	}
-	for k, v := range classNames {
-		out["CLASS"][v] = int64(k)
-	}
-	for k, v := range activityNames {
-		out["ACTIVITY"][v] = int64(k)
-	}
-	for k, v := range actionNames {
-		out["ACTION"][v] = int64(k)
-	}
-	for k, v := range roleNames {
-		out["ROLE"][v] = int64(k)
-	}
-	for k, v := range directionNames {
-		out["DIRECTION"][v] = int64(k)
-	}
-	return out
 }

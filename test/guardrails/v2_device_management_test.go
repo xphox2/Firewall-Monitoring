@@ -352,7 +352,7 @@ func TestV2TheEventProfileRidesInTheAlertConfigBody(t *testing.T) {
 // so the write is a read-modify-write of the whole thing. Writing only this
 // device's entry — or writing a map built before the setting finished
 // loading — would erase every OTHER device's public-dashboard selection.
-// That is the AUDIT-185 trap the legacy console already fell into once.
+// That is the AUDIT-185 trap, which has shipped once already.
 func TestV2PublicInterfaceWriteIsComplete(t *testing.T) {
 	toggle := readV2(t, "components/devices/public-interface-toggle.tsx")
 	if !strings.Contains(toggle, "/admin/api/settings") {

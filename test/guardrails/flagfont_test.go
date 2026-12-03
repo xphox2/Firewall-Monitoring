@@ -5,20 +5,19 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
 
-// v0.11.273: country flags render on every browser. AC.flagEmoji draws a
-// regional-indicator pair; Windows has no flag glyphs, so Chrome and Edge there
+// v0.11.273: country flags render on every browser. The console's <Flag>
+// draws a regional-indicator pair; Windows has no flag glyphs, so Chrome and Edge there
 // showed two letters ("US") beside the ISO code. A self-hosted flag-only face
 // (Twemoji Country Flags) supplies the glyphs. Its CC BY 4.0 attribution is
 // pinned here.
 //
 // DB-IP's attribution moved out of the UI (v0.11.357): the CC BY 4.0 credit is
 // carried by NOTICE / THIRD-PARTY-NOTICES, which ship with the application, and
-// the admin pages must NOT reintroduce an in-app credit link.
+// the console must NOT reintroduce an in-app credit link.
 
 // The attribution chain, stated identically in the served CSS, NOTICE and
 // THIRD-PARTY-NOTICES.md.
@@ -47,41 +46,28 @@ func TestFlagFont_AssetAndFace(t *testing.T) {
 		mustContain(t, "admin-fonts.css", css, want, "the flag face, its scope, and the span that uses it")
 	}
 
-	js := readJS(t, "admin-common.js")
-	body := funcBody(t, js, `function flagEmoji\(cc\)`)
-	mustContain(t, "admin-common.js", body, `<span class="fwmon-flag"`, "the CSS hook for the flag face")
-	if !regexp.MustCompile(`">'\s*\+\s*String\.fromCodePoint\(0x1F1E6`).MatchString(body) {
-		t.Error("the fwmon-flag span must hold only the regional-indicator pair (the ISO code goes in its own span)")
-	}
-}
-
-// adminPagesUsingCommon returns every admin page that loads admin-common.js —
-// the pages that can render flags and DB-IP results.
-func adminPagesUsingCommon(t *testing.T) map[string]string {
-	t.Helper()
-	paths, err := filepath.Glob("../../web/admin/*.html")
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("no admin pages found: %v", err)
-	}
-	out := map[string]string{}
-	for _, p := range paths {
-		src := readFile(t, p)
-		if strings.Contains(src, "/static/js/admin-common.js") {
-			out[filepath.Base(p)] = src
-		}
-	}
-	if len(out) < 3 {
-		t.Fatalf("found %d pages loading admin-common.js, want at least admin, device-detail, connection-detail", len(out))
-	}
-	return out
+	flag := readFile(t, "../../ui-v2/src/components/ui/flag.tsx")
+	mustContain(t, "flag.tsx", flag, `<span className={cn('fwmon-flag', className)}`, "the CSS hook for the flag face")
+	mustContain(t, "flag.tsx", flag, "{glyph}\n    </span>",
+		"the fwmon-flag span must hold only the regional-indicator pair (the ISO code goes in its own element)")
 }
 
 func TestFlagFont_EveryFlagPageLoadsFaceAndNotices(t *testing.T) {
-	for name, src := range adminPagesUsingCommon(t) {
-		mustContain(t, name, src, `href="/static/css/admin-fonts.css"`, "the flag face must be loaded wherever flags render")
-		if strings.Contains(src, "fwmon-geo-credit") {
-			t.Errorf("%s: the in-app DB-IP credit was removed; attribution belongs in NOTICE / THIRD-PARTY-NOTICES", name)
+	// Every console page is served by the one shell, so the shell loading
+	// the face covers every page that can render a flag.
+	shell := readFile(t, "../../web/admin/admin-v2.html")
+	mustContain(t, "admin-v2.html", shell, `href="/static/css/admin-fonts.css"`, "the flag face must be loaded wherever flags render")
+	err := filepath.WalkDir("../../ui-v2/src", func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
 		}
+		if strings.Contains(readFile(t, path), "fwmon-geo-credit") {
+			t.Errorf("%s: the in-app DB-IP credit was removed; attribution belongs in NOTICE / THIRD-PARTY-NOTICES", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	// The attribution must stay in the shipped notices even though it is no
