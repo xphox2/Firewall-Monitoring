@@ -6,6 +6,7 @@ import {
   Routes,
   useLocation,
   useParams,
+  useRouteError,
 } from 'react-router';
 import { useSyncExternalStore } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -173,9 +174,24 @@ function ConsoleRoutes() {
   );
 }
 
-const router = createBrowserRouter([{ path: '*', element: <ConsoleRoutes /> }], {
-  basename: BASENAME,
-});
+/*
+ * A data router wraps its first route in an error boundary of its own, and
+ * without an errorElement that boundary shows react-router's bare
+ * "Unexpected Application Error!" page. It would stop every crash in the
+ * shell or a page before the console's ErrorBoundary (main.tsx), losing the
+ * `POST /api/client-error` report, the reload-once recovery for a stale
+ * chunk after a deploy, and the console's own error screen. Rethrowing from
+ * the errorElement makes the router's boundary fail while rendering its
+ * fallback, and React hands the error to the next boundary up: the console's.
+ */
+function RethrowToConsoleBoundary(): never {
+  throw useRouteError();
+}
+
+const router = createBrowserRouter(
+  [{ path: '*', element: <ConsoleRoutes />, errorElement: <RethrowToConsoleBoundary /> }],
+  { basename: BASENAME },
+);
 
 export function App() {
   return (

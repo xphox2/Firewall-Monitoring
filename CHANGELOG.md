@@ -18,6 +18,12 @@ All notable changes to this project are documented in this file.
 - The console now runs on react-router's data router (`createBrowserRouter`),
   which the Back guard needs. The route table and every legacy URL alias are
   unchanged.
+- A page that crashes while rendering still shows the console's own "This
+  workspace failed to render" screen with its Reload button, reports the
+  error to the server log (`POST /api/client-error`) and reloads once when
+  the cause is a stale chunk left by a deploy. The data router has an error
+  page of its own ("Unexpected Application Error!") that would otherwise
+  have caught the crash first and skipped all three.
 
 ### Removed — dead code
 
@@ -30,9 +36,13 @@ checking every method of `database.Store` against its callers.
   router has used `BodySizeLimitPerPath` all along), `export.Decoder.Table`,
   `s3.WithPartSize`, `AuthManager.UpdatePassword` (the password change goes
   through `ResetAdminCredentials`, which also ends sessions and removes
-  passkeys), `configdiff.HasConfigAttribution` / `SeverityAtLeast` /
+  passkeys by default; a change with `remove_passkeys=false` keeps them),
+  `configdiff.HasConfigAttribution` / `SeverityAtLeast` /
   `RegisteredVendors`, the IRC `SendAlert` / `SendAlertToChannel` pair,
-  `family.HasFilterlog`, `snmp.IsFortiGateVxlanInterface`.
+  `family.HasFilterlog`, `snmp.IsFortiGateVxlanInterface`,
+  `ipRateLimiter.Stop` (nothing stopped the request limiters; they live as
+  long as the process), and `flowSummaryVerdict` (the flow-summary health
+  check calls `flowSummaryJudge`, which also names the cause of a stall).
 - **Functions only tests called**, removed with the tests that existed only for
   them: `alerts.IsSyslogRuleAlertType`, `export.ObjectKey`, `GeoResolver.ASN`,
   `configdiff.HasObjectParser`, `deny.Project` (the FortiGate wrapper),
@@ -42,7 +52,10 @@ checking every method of `database.Store` against its callers.
   `secrets.Source.String`, `tracing.WrapTransport` (its caller left with the
   bundled probe; the server still continues an inbound W3C trace), and the
   eight unused `Site*` models (`site_devices` and the rest were never
-  migrated). Helpers the tests still need moved into `_test.go` files.
+  migrated). `AlertManager.RefreshEventRules` left production too (the poller
+  reloads the rules through `RefreshPolicyCache`, which installs the rules and
+  the policy cache in one swap) and is now a test helper. Helpers the tests
+  still need moved into `_test.go` files.
 - **`*database.Database` methods with no production caller:** 29 with no
   caller left anywhere (the old per-row telemetry writers and readers, site/probe/
   connection/admin updaters, the IRC decrypt helpers, and others), plus

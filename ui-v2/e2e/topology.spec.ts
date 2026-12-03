@@ -139,6 +139,7 @@ test('an unknown connection id says the connection was not found', async ({ page
   await expect(page.getByRole('dialog').getByText('Connection not found').first()).toBeVisible();
   await expect(page.getByText(/There is no connection #999/)).toBeVisible();
   await expect(page.getByText('This workspace failed to render')).toHaveCount(0);
+  await expect(page.getByText('Unexpected Application Error')).toHaveCount(0);
 });
 
 test('the connections list says how each link was discovered and protects auto-managed ones', async ({

@@ -39,6 +39,7 @@ test.describe('V2 shell smoke', () => {
       // there and the check would SKIP rather than test anything.
       await expect(page.locator('#main-content')).toBeVisible();
       await expect(page.getByText('This workspace failed to render')).toHaveCount(0);
+      await expect(page.getByText('Unexpected Application Error')).toHaveCount(0);
 
       expect(
         pageErrors.filter((message) =>
