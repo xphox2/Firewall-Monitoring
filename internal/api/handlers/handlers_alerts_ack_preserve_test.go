@@ -102,7 +102,7 @@ func TestAcknowledgeAlert_EmptyNotesKeepExistingNotes(t *testing.T) {
 	setNotes(t, h, ids[1], "operator note")
 
 	path := "/api/alerts/:id/acknowledge"
-	// No body at all (the classic console's row Ack with an empty note).
+	// No body at all (an Ack with no note).
 	if w := doAdminParamRequest(t, h.AcknowledgeAlert, "POST", path, fmt.Sprint(ids[0]), nil); w.Code != http.StatusOK {
 		t.Fatalf("status = %d (body=%s)", w.Code, w.Body.String())
 	}

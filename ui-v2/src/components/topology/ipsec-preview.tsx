@@ -2,7 +2,7 @@ import { Copy, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/components/ui/toast';
 
-export interface IpsecPreviewEnd {
+interface IpsecPreviewEnd {
   end?: number;
   vendor?: string;
   preview?: string;
@@ -10,7 +10,7 @@ export interface IpsecPreviewEnd {
   steps?: number;
 }
 
-export interface IpsecFinding {
+interface IpsecFinding {
   severity?: string;
   code?: string;
   message?: string;

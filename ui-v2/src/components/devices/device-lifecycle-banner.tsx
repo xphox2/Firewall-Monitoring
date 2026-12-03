@@ -10,9 +10,7 @@ import type { PurgeJob } from '@/components/devices/purge-device-dialog';
  * whatever it was when it was retired, so the banner — not the status badge
  * — is what says the device is out of service, and the banner carries the
  * two things an operator can do about it (restore it, or purge it for good)
- * plus the escape hatch from a purge that is already running (V1's retired
- * banner: cmd/api/static/js/admin-device-detail.js:296-320 and
- * cmd/api/static/js/admin-main.js:540-545).
+ * plus the escape hatch from a purge that is already running.
  */
 export function DeviceLifecycleBanner({
   retiredAt,
@@ -72,7 +70,8 @@ export function DeviceLifecycleBanner({
               {purgeJob.current_table ? ` (on ${purgeJob.current_table})` : ''}.
             </p>
           ) : purgeJob && (purgeJob.status === 'failed' || purgeJob.status === 'cancelled') ? (
-            // What a stopped purge leaves behind (V1's banner said the same).
+            // What a stopped purge leaves behind, so the operator knows the
+            // device is only partly purged.
             <p className="mt-1 text-[11px] text-sig-warn-text">
               The last purge {purgeJob.status === 'failed' ? 'failed' : 'was cancelled'} after{' '}
               {purgeJob.rows_deleted.toLocaleString()} row(s)

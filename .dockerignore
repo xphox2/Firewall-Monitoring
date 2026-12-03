@@ -60,7 +60,7 @@ README.md
 cookies.txt
 interfaces.json
 IRC-FORMAT.txt
-node_modules/
+**/node_modules/
 tasks/
 .claude/
 lessons.md

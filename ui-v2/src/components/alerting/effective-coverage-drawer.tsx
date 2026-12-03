@@ -46,7 +46,7 @@ function layerLabel(layer: string): string {
 }
 
 /**
- * The classic console's "Effective coverage" view: pick a device or site and
+ * The "Effective coverage" view: pick a device or site and
  * see the resolved profile chain, every alert type's On/Off state with the
  * layer that decided it, and the rules in evaluation order. Computed server-
  * side by the same locked resolver the firing path uses, so this cannot

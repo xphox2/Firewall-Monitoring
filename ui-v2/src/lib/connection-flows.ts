@@ -25,7 +25,7 @@ export interface FlowKeyCount {
   count: number;
 }
 
-export interface FlowConversationRow {
+interface FlowConversationRow {
   src_addr: string;
   dst_addr: string;
   src_port: number;
@@ -35,7 +35,7 @@ export interface FlowConversationRow {
   packets: number;
 }
 
-export interface FlowBucket {
+interface FlowBucket {
   bucket: string;
   count: number;
 }

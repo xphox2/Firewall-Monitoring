@@ -234,9 +234,8 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
   const [probeLocation, setProbeLocation] = useState('');
   const [probeSiteId, setProbeSiteId] = useState('0');
   const [probeTftpIp, setProbeTftpIp] = useState('');
-  // The collector's deploy information. The legacy console had a "Deploy
-  // Info" modal; the console could rotate a key but never show the
-  // environment block.
+  // The collector's deploy information: the environment block a collector
+  // is started with, so an operator can rebuild one without rotating its key.
   //
   // A one-time key (after a create or a rotation) lives ONLY in this state,
   // inside the drawer: the drawer refuses to close until Done, and Done
@@ -252,8 +251,7 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
   const [rotateTarget, setRotateTarget] = useState<ProbeRecord | null>(null);
   // The probe to delete (a pending or rejected one that never collected).
   const [deleteTarget, setDeleteTarget] = useState<ProbeRecord | null>(null);
-  // The probe to retire — it asks first, as the V1 console did
-  // (admin-probes.js:417): one click on an icon must not take an in-service
+  // The probe to retire — it asks first: one click on an icon must not take an in-service
   // collector out of the fleet.
   const [decommissionTarget, setDecommissionTarget] = useState<ProbeRecord | null>(null);
   // The probe whose command queue is open.
@@ -275,8 +273,8 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
         method: 'POST',
         // models.Probe has no `location` column; description is the free-text
         // field the register form is actually filling in. The site and the
-        // TFTP server IP are the two fields the V1 form had and this one did
-        // not — with no way to set them later.
+        // TFTP server IP are asked for here too: without them a new probe
+        // had no way to get them later.
         body: {
           name: probeName.trim(),
           description: probeLocation.trim(),
@@ -329,8 +327,8 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
    * Rotate a probe's registration key.
    *
    * The old key stops working IMMEDIATELY, so the rotation asks first and
-   * then SHOWS the new key: the old console threw it away with a toast that
-   * said "copy it now", which locked the collector out and lost the key.
+   * then SHOWS the new key: a toast that said "copy it now" and then threw
+   * the key away locked the collector out and lost the key.
    *
    * The key is shown in the Deploy drawer, which stays open until Done and
    * rebuilds the environment block with it. A banner on the page could be
@@ -567,8 +565,7 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
           /*
            * A DECOMMISSIONED collector offers only Restore.
            *
-           * The V1 console did the same (admin-probes.js:161-179): a retired
-           * collector has no command channel, no deploy block to show and
+           * A retired collector has no command channel, no deploy block to show and
            * nothing to edit — the collector is gone from the fleet and only
            * its data is left. Offering Noop, Deploy Info, Edit or Rotate on
            * it invites an operator to poke a collector that cannot answer.
@@ -1107,7 +1104,7 @@ function SitesSubTab() {
   const canOperate = hasMinRole(me?.role, 'operator');
   const operatorTitle = meLoading ? 'Checking your role…' : 'Operator role required';
 
-  // By name, as the classic console listed them.
+  // By name, so a site is found where the operator looks for it.
   const sites = useMemo(
     () => [...(sitesList ?? [])].sort((a, b) => (a.name || '').localeCompare(b.name || '')),
     [sitesList],
@@ -1513,8 +1510,8 @@ function SiteChoiceSelect({
 }
 
 /**
- * What a collector has stored: logs, traps, flows and pings (V1's Data
- * cell). An approximate figure (from table statistics) carries a "~". A
+ * What a collector has stored: logs, traps, flows and pings. An approximate
+ * figure (from table statistics) carries a "~". A
  * failed stats request is said as such, never shown as "no data".
  */
 function ProbeDataCounts({

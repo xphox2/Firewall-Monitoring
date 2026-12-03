@@ -5,10 +5,10 @@
  * An override form shows what the operator TYPED; it does not show what will
  * actually fire. A blank threshold inherits from the site, the notification
  * profile or the global settings, an event rule can set or suppress the
- * metric altogether, and a maintenance window silences it for now. V1 wrote
- * that under every threshold from `GET /admin/api/alert-config/effective`
- * (cmd/api/static/js/admin-common.js — renderAlertInheritanceHints), and V2
- * showed a bare "Inherit" placeholder.
+ * metric altogether, and a maintenance window silences it for now. So the
+ * form writes that under every threshold, from
+ * `GET /admin/api/alert-config/effective`, instead of a bare "Inherit"
+ * placeholder.
  *
  * The response shape is the server's
  * (internal/api/handlers/handlers_alert_policies.go —
@@ -70,8 +70,8 @@ export function effectiveConfigQuery(
  * The hint for one threshold.
  *
  * `thisLayer` is the layer the form edits ('device' or 'site'), so a value
- * that comes from that layer reads "Overridden here". The order of the
- * checks is V1's: a disabled scope, a maintenance window and a suppressing
+ * that comes from that layer reads "Overridden here". The checks come first
+ * in this order: a disabled scope, a maintenance window and a suppressing
  * rule each mean NOTHING fires, whatever the threshold says.
  */
 export function inheritanceHint(

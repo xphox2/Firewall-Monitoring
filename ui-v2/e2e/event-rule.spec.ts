@@ -104,7 +104,7 @@ test('opens the editor on a rule handed over from the Alerts page', async ({ pag
     { match: (url) => url.pathname === '/admin/api/sites', body: [] },
   ]);
 
-  // The stash the Alerts page leaves, in the legacy console's shape.
+  // The stash the Alerts page leaves (lib/rule-prefill).
   await page.addInitScript(() => {
     if (window.sessionStorage.getItem('e2e_prefill_done')) return;
     window.sessionStorage.setItem('e2e_prefill_done', '1');

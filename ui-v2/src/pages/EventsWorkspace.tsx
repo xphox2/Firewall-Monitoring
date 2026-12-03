@@ -1407,7 +1407,7 @@ const SEC_SEVERITIES = [
 ];
 
 function severityTone(value: number | null | undefined): string {
-  // CEF thresholds: >=7 critical, >=4 warning (matches the classic console).
+  // CEF thresholds: >=7 critical, >=4 warning.
   const v = value ?? 0;
   if (v >= 7) return 'bg-sig-crit/15 text-sig-crit-text';
   if (v >= 4) return 'bg-sig-warn/15 text-sig-warn-text';
@@ -1538,7 +1538,7 @@ function SecEventInspector({ event }: { event: SecEventRow }) {
  *
  * `GET /admin/api/security-events/analytics` is implemented on the server and
  * was never called by the console: the Security tab was a list and nothing
- * else. It carries the findings trend, the admin-login and config-change
+ * else. It carries the findings trend, the admin login and config-change
  * trends, the VPN-session trend, the top-N rankings and the WAN health.
  */
 function SecurityAnalyticsSubTab({ hours, urlFilters, updateFilters }: SubTabProps) {

@@ -1,19 +1,17 @@
 /**
  * The one-shot hand-off from the Alerts page to the Event Rules editor.
  *
- * The legacy console built a rule from an alert in two steps: the Alerts page
- * asked the server for a suggestion and then STASHED it in `sessionStorage`
- * under `fwmon_rule_prefill`, and the Event Rules page picked it up on open
- * and opened the editor pre-filled (cmd/api/static/js/admin-main.js:2251-2275
- * writes it, cmd/api/static/js/admin-event-rules.js:94-130 reads it).
+ * A rule is built from an alert in two steps: the Alerts page asks the
+ * server for a suggestion and STASHES it in `sessionStorage` under
+ * `fwmon_rule_prefill`, and the Event Rules page picks it up on open and
+ * opens the editor pre-filled.
  *
  * The editor is the REVIEW step: the operator sees the rule - its matcher,
- * its scope, the layer it lands in - and decides whether to save it. The V2
- * console posted the suggestion straight to `POST /admin/api/event-rules`,
- * so a rule was created from a button, with no review and no explanation of
- * what it would silence.
+ * its scope, the layer it lands in - and decides whether to save it. Posting
+ * the suggestion straight to `POST /admin/api/event-rules` created a rule
+ * from a button, with no review and no explanation of what it would silence.
  *
- * The stash shape is the legacy one, so the consumer knows what to expect:
+ * The stash shape, so the consumer knows what to expect:
  *
  *   {
  *     action: 'suppress' | 'alert',
@@ -24,14 +22,14 @@
  *
  * `ack_alert_id` rides on the rule: a suppress rule drops the source only
  * from the next cycle, so the alert is acknowledged when the rule is saved
- * (F3). The legacy console did the same.
+ * (F3).
  */
 
-/** The sessionStorage key the legacy console used. */
+/** The sessionStorage key of the stash. */
 export const RULE_PREFILL_KEY = 'fwmon_rule_prefill';
 
 /** What the editor should do with the stashed rule. */
-export type RulePrefillAction = 'suppress' | 'alert';
+type RulePrefillAction = 'suppress' | 'alert';
 
 /**
  * A rule the editor can open with.
@@ -40,7 +38,7 @@ export type RulePrefillAction = 'suppress' | 'alert';
  * extra ones (`suggested_name`, `expires_hours`, `ack_alert_id`) are the
  * hand-off's own.
  */
-export interface RulePrefillRule {
+interface RulePrefillRule {
   source?: string;
   action?: string;
   alert_type?: string;

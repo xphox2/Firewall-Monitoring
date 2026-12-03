@@ -4,9 +4,8 @@ import type { LinkNodeModel } from '@/lib/ipsec-wizard';
  * The wizard's link diagram: the two devices as cards - vendor, name, the
  * address each is reached on, the interface it leaves by, and whether it sits
  * behind NAT and dials out - joined by the link, labelled with the IKE
- * version and the mode. It is the classic wizard's schematic
- * (cmd/api/static/js/admin-ipsec.js `renderSchematic` / `nodeHtml`), drawn
- * from the same form state the intent is built from, so it shows the design
+ * version and the mode. It is drawn from the same form state the intent is
+ * built from, so it shows the design
  * as it will be saved.
  */
 export function IpsecLinkDiagram({

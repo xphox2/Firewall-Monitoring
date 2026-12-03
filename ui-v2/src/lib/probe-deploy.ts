@@ -1,8 +1,8 @@
 /**
  * The collector's deploy information.
  *
- * The legacy console had a "Deploy Info" modal that showed the environment
- * block an operator pastes into the collector's environment. The block is
+ * The environment block an operator pastes into the collector's
+ * environment. The block is
  * COMPOSED ON THE CLIENT — the server has no "deploy env" endpoint — so it
  * is built here, where it can be tested.
  */
@@ -59,8 +59,8 @@ export interface ProbeDeployInfo {
 /**
  * The environment block for the collector.
  *
- * The four variables the collector reads, one per line, in the legacy
- * console's order.
+ * The four variables the collector reads, one per line, in a fixed order
+ * (a block pasted before reads the same).
  */
 export function buildProbeEnv(probe: ProbeDeployInfo, serverUrl: string): string {
   const key = isRealRegistrationKey(probe.registration_key)

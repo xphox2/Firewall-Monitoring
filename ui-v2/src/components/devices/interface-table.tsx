@@ -18,14 +18,13 @@ import {
 /**
  * The interface table of the device page.
  *
- * V1's table (cmd/api/static/js/admin-device-detail.js:770-830) carried the
- * ALIAS, the SPEED, the ADMIN state next to the operational one and the
- * error counts — none of which V2 had — and a row expanded to the full
- * detail (index, type id, VLAN id, high speed, description, bytes, packets,
- * errors, discards).
+ * It carries the ALIAS, the SPEED, the ADMIN state next to the operational
+ * one and the error counts, and a row expands to the full detail (index,
+ * type id, VLAN id, high speed, description, bytes, packets, errors,
+ * discards).
  *
- * The pills and the search box are V1's too: All / Up / Down and
- * one per interface type, plus a free-text box over the name and the alias.
+ * The pills and the search box narrow it: All / Up / Down and one per
+ * interface type, plus a free-text box over the name and the alias.
  */
 export function InterfaceTable({
   deviceId,
@@ -192,8 +191,7 @@ export function InterfaceTable({
 /**
  * The expanded detail of one interface row.
  *
- * The V1 detail grid (cmd/api/static/js/admin-device-detail.js:801-817),
- * rendered under the table instead of inside it so the table stays a table.
+ * Rendered under the table instead of inside it so the table stays a table.
  */
 function ExpandedInterfaceDetail({
   interfaces,
@@ -258,9 +256,8 @@ function StateBadge({ state, label }: { state: 'up' | 'down' | 'unknown'; label?
 /**
  * The interface type, as a badge.
  *
- * V1 gave the overlay and aggregate types their own colour so a VXLAN or a
- * LAG stood out in a long list of Ethernet ports
- * (cmd/api/static/js/admin-device-detail.js — getTypeBadge). A type with no
+ * The overlay and aggregate types get their own colour so a VXLAN or a
+ * LAG stands out in a long list of Ethernet ports. A type with no
  * name is shown by its raw id, unbadged.
  */
 function InterfaceTypeBadge({ iface }: { iface: DeviceInterface }) {

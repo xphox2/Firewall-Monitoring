@@ -1,7 +1,6 @@
 package database
 
 import (
-	"errors"
 	"log"
 	"time"
 
@@ -332,34 +331,6 @@ func (d *Database) GetAllLatestSystemStatuses(since time.Time) ([]models.SystemS
 		WHERE s.timestamp > ?
 	`, since, since).Scan(&statuses).Error
 	return statuses, err
-}
-
-func (d *Database) GetLatestSystemStatus() (*models.SystemStatus, error) {
-	var status models.SystemStatus
-	err := d.db.Order("timestamp DESC").First(&status).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &status, nil
-}
-
-func (d *Database) GetLatestInterfaceStats() ([]models.InterfaceStats, error) {
-	// Get the most recent timestamp
-	var latest models.InterfaceStats
-	if err := d.db.Order("timestamp DESC").First(&latest).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	// Get all interfaces from that timestamp
-	var stats []models.InterfaceStats
-	err := d.db.Where("timestamp = ?", latest.Timestamp).Find(&stats).Error
-	return stats, err
 }
 
 func (d *Database) SaveVPNStatuses(statuses []models.VPNStatus) error {

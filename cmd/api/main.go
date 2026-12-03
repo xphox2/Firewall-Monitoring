@@ -39,7 +39,7 @@ import (
 // on every page load — that lets operators instantly verify whether
 // their redeploy actually shipped (a browser refresh alone won't update
 // embedded JS/HTML, since they're compiled into this binary).
-const ServerVersion = "0.11.482"
+const ServerVersion = "0.11.483"
 
 // runMigrateCmd implements `fwmon-api migrate` (AUDIT-044): connect, apply any
 // pending migrations, print status, exit non-zero on failure.
@@ -927,13 +927,6 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 			// availability snapshots — admin-only, like the other deletes of
 			// history.
 			"/admin/api/uptime/reset": true,
-			// M-13: the standalone system-health page exposes DB internals —
-			// pool stats, database size, the on-disk data_directory — so it
-			// is admin-only. The shared dashboard composite serves the same
-			// data but redacts those fields per role (redactPlatformForRole);
-			// the metrics chart stays viewer-visible (server CPU/mem trend,
-			// no DB internals).
-			"/admin/api/system": true,
 			// Revealing a stored device credential in plaintext is admin-only,
 			// even though day-to-day device edits are operator-level.
 			"/admin/api/devices/:id/reveal-secret": true,
@@ -1067,7 +1060,6 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 
 		admin.GET("/api/csrf-token", handler.GetCSRFToken)
 		admin.GET("/api/dashboard", handler.GetDashboardAll)
-		admin.GET("/api/dashboard/:id", handler.GetAdminDashboard)
 		admin.GET("/api/alerts", handler.GetAlerts)
 		// Incidents (F12): grouped alert storms, read-only.
 		admin.GET("/api/incidents", handler.ListIncidents)
@@ -1082,10 +1074,8 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 		admin.POST("/api/devices", handler.CreateDevice)
 		admin.POST("/api/devices/test", handler.TestDeviceConnection)
 		admin.PUT("/api/devices/:id", handler.UpdateDevice)
-		// DELETE retires (soft-delete, history preserved) since v0.11.239 so a
-		// stale client gets the safe behavior; explicit retire/restore routes are
-		// operator-level like the rest of the device CRUD.
-		admin.DELETE("/api/devices/:id", handler.RetireDevice)
+		// Retire is a soft delete (history preserved, v0.11.239); retire and
+		// restore are operator-level like the rest of the device CRUD.
 		admin.POST("/api/devices/:id/retire", handler.RetireDevice)
 		admin.POST("/api/devices/:id/restore", handler.RestoreDevice)
 		// Reveal one decrypted device credential — admin-only (in adminOnlyRoutes),
@@ -1147,13 +1137,11 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 		admin.POST("/api/sites", handler.CreateSite)
 		admin.PUT("/api/sites/:id", handler.UpdateSite)
 		admin.DELETE("/api/sites/:id", handler.DeleteSite)
-		admin.GET("/api/sites/:id", handler.GetSite)
 
 		admin.GET("/api/probes", handler.GetProbes)
 		admin.POST("/api/probes", handler.CreateProbe)
 		admin.PUT("/api/probes/:id", handler.UpdateProbe)
 		admin.DELETE("/api/probes/:id", handler.DeleteProbe)
-		admin.GET("/api/probes/:id", handler.GetProbe)
 		admin.POST("/api/probes/test", handler.TestProbeConnection)
 		admin.GET("/api/probes/stats", handler.GetProbesStatsBatch)       // AUDIT-064: batch stats (static path, sibling of /:id)
 		admin.GET("/api/probes/stats/global", handler.GetTelemetryTotals) // orphan-safe running totals (probe-independent)
@@ -1279,7 +1267,6 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 		admin.GET("/api/dashboard/diag", handler.GetDeviceDataDiag)
 		admin.GET("/api/dashboard/summary", handler.GetDashboardSummary)
 		admin.GET("/api/dashboard/health", handler.GetDashboardHealth)
-		admin.GET("/api/system", handler.GetSystemHealth)
 		admin.GET("/api/system/metrics/chart", handler.GetServerMetricChart)
 		admin.GET("/api/settings/syslog-retention", handler.GetSyslogRetention)
 		admin.GET("/api/settings/retention", handler.GetRetentionSettings)
@@ -1294,13 +1281,10 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 		admin.GET("/api/connections/:id/traffic", handler.GetConnectionTraffic)
 		admin.GET("/api/connections/:id/flows", handler.GetConnectionFlows)
 		admin.GET("/api/connections/:id/events", handler.GetConnectionEvents)
-		admin.GET("/api/devices/:id/vpn/:tunnel/chart", handler.GetVPNTunnelChart)
 		// Group chart: the tunnel group is a QUERY param, not a path segment —
 		// child names embed selectors and gin routes on the decoded path.
 		admin.GET("/api/devices/:id/vpn-group-chart", handler.GetVPNGroupChart)
 		admin.GET("/api/devices/:id/security-stats", handler.GetDeviceSecurityStats)
-		admin.GET("/api/devices/:id/sdwan-health", handler.GetDeviceSDWANHealth)
-		admin.GET("/api/devices/:id/ha-status", handler.GetDeviceHAStatus)
 		admin.GET("/api/devices/:id/config-history", handler.GetDeviceConfigHistory)
 		admin.GET("/api/devices/:id/config-history/diff", handler.GetDeviceConfigDiff)
 		admin.GET("/api/devices/:id/config-history/:revId", handler.GetDeviceConfigRevisionDownload)
@@ -1312,7 +1296,6 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 		// Alert policies
 		admin.GET("/api/alert-policies", handler.ListAlertPolicies)
 		admin.POST("/api/alert-policies", handler.CreateAlertPolicy)
-		admin.GET("/api/alert-policies/:id", handler.GetAlertPolicy)
 		admin.PUT("/api/alert-policies/:id", handler.UpdateAlertPolicy)
 		admin.DELETE("/api/alert-policies/:id", handler.DeleteAlertPolicy)
 		admin.POST("/api/alert-policies/:id/clone", handler.CloneAlertPolicy)

@@ -1,6 +1,154 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.483] - 2026-12-03
+
+### Removed — the first admin console and everything only it used
+
+The console is the React app in `ui-v2/` (served at `/admin/v2`); the first
+console's files had no route since 0.11.482 and are now deleted. Old page URLs
+keep redirecting to `/admin/v2` as before.
+
+- **Pages and assets.** `web/admin/admin.html`, `device-detail.html` and
+  `connection-detail.html`; every `admin-*.js`, `diagram-cytoscape.js`,
+  `diagram-panels.js`, `enums.js` and `fwmon-passkey.js`; the vendored uPlot,
+  Cytoscape, cytoscape-fcose, cose-base and layout-base files; and the CSS
+  `admin-{config-diff,design-system,device-detail,flows,ipsec,profile,settings,shared,tw-bridge}.css`
+  and `uPlot.min.css`. `cmd/api/static/` now holds only the public
+  wallboard's script and libraries (Chart.js, chartjs-plugin-zoom, GridStack),
+  `admin-fonts.css`, the fonts and the console bundle.
+- **The old Tailwind build.** `cmd/api/static/css/styles.css` and
+  `tailwind.css`, the root `package.json` / `package-lock.json`, the Makefile
+  `node_modules`, `tailwind` and `tailwind-check` targets (and the `build`,
+  `docker` and `qa` dependencies on them), the CI `tailwind-freshness` job and
+  the npm step in `deploy.sh`. Node is now needed only for `ui-v2/`;
+  `.nvmrc` moved to `ui-v2/.nvmrc`. The console keeps its own Tailwind.
+- **Nine admin API routes that only repeated data a screen already shows:**
+  `GET /admin/api/devices/:id/sdwan-health` and `/ha-status` (the latest rows
+  are in `/devices/:id/detail`), `GET /devices/:id/vpn/:tunnel/chart`
+  (replaced by `/devices/:id/vpn-group-chart`), `GET /sites/:id`,
+  `GET /probes/:id` and `GET /alert-policies/:id` (the console reads the
+  lists), `DELETE /devices/:id` (a retire alias for old console tabs; use
+  `POST /devices/:id/retire`), `GET /dashboard/:id` (the old single-device
+  page on the server's own SNMP client) and `GET /system` (the same data is
+  in `/dashboard/health`). Their handlers went with them, and so did the code
+  left with no caller: the store methods `GetLatestSDWANHealth`,
+  `GetLatestHAStatus`, `GetLatestSystemStatus` and `GetLatestInterfaceStats`;
+  the server SNMP client's hardware-sensor walk (`GetHardwareSensors` and
+  every vendor profile's sensor OIDs and parser — collectors poll sensors);
+  `computeUptimeRecord`; the always-empty `system_status`, `interfaces`,
+  `vpn_status`, `ha_status`, `hardware_sensors` and `uptime_data` keys of
+  `GET /admin/api/dashboard`'s `dashboard` object; and
+  `normalize.EnumTables`.
+- **Dead proxy config.** The "WebSocket" location for `/admin/connections`
+  and `/admin/irc` and its `map $http_upgrade` in `docs/nginx.conf`: the app
+  serves no WebSocket (its two streams are Server-Sent Events).
+- `docs/V2-PARITY.md`. Its list of deliberate differences from the first
+  console is kept below.
+- **Code the removal left with no caller** (found with `deadcode` and
+  `knip`): the unrouted `Handler.DeleteDevice` (its alias route went above;
+  the purge job keeps `Database.DeleteDevice`), `Database.GetAlerts` (only the
+  removed single-device dashboard read it) with its `Store` line, the unused
+  `DeleteDevice` line of the `Store` interface; in the console, the `export`
+  of 165 names nothing imported, and 14 declarations nothing used at all
+  (among them the `Skeleton` and `SkeletonChart` components with their
+  `.dash-skeleton` CSS, `formatBps`, two unused dashboard response types and
+  an e2e `navTo` helper).
+
+### Fixed
+
+- **`PUT /admin/api/sites/:id` returned the site's probes unredacted** — the
+  registration-key hash and the TLS certificate and key paths — to the
+  operator-level caller. The read-back is now masked like every other probe
+  response. The redaction guard used to watch only the removed
+  `GET /sites/:id`.
+- **An admin removing their own passkeys from the Users page** could be sent
+  to the sign-in page mid-change: removing your own passkeys re-issues your
+  session, and a background poll caught between the two saw a 401. The
+  Users page now holds the redirect for that call, as the Profile page
+  already did (`withAuthRedirectHold`, shared by both). Your own row hides
+  the button once the session is known; the hold also covers the moment
+  before it loads. The confirmation says your other sessions are signed out
+  and this one stays.
+
+### Changed
+
+- `docs/nginx.conf`, `docker-compose.proxy.yml`, README (console, pages,
+  repository tree, API list — which also listed a `GET /devices/:id` and a
+  `GET /probes/pending` that do not exist), CONTRIBUTING, `web/admin/README.md`,
+  `cmd/api/static/js/README.md` and `VENDOR.md` describe what is left.
+  `docs/OPERATIONS.md` and `docs/DATA-RETENTION.md` retire a device with
+  `POST /devices/:id/retire`. `docs/ipsec-retired-peer-rollback.md` is marked
+  as a historical record.
+- THIRD-PARTY-NOTICES keeps uPlot, Cytoscape.js, cytoscape-fcose, cose-base,
+  layout-base and Tailwind CSS — the console bundles them from npm — with the
+  versions the console ships (uPlot 1.6.32, Cytoscape.js 3.34.4, layout-base
+  2.0.1, now MIT, Tailwind CSS 4.3.3) and their files pointing at the bundle.
+- `.dockerignore` excludes `node_modules/` at any depth (the console's
+  `ui-v2/node_modules`).
+- Go comments that cited the first console's files describe current
+  behaviour.
+- Every comment, test name and describe string in `ui-v2/` that cited the
+  first console or one of its files (176 files) now says what the code does
+  and why. The legacy-URL alias table and the old `#alert/<id>` notification
+  links keep working and are described as such.
+
+### Deliberate differences from the first console
+
+Kept from `docs/V2-PARITY.md`; none of them loses data or an ability.
+
+- Map: edges are coloured by status, not by connection type; tunnel labels do
+  not carry phase-2 counts or a dial-up tag; overlay links are not drawn
+  inside their carrier; no flash on a status change. Single-member pairs are
+  drawn directly instead of as a one-item bundle.
+- Alerts and events: no "acknowledged = all" view; analytics cards are not
+  hidden by device capability.
+- Event rules: no one-time migration banner; no deep links to a profile's
+  drawers; rules are sortable by source rather than grouped.
+- Shell: timestamps are always 24-hour; no debug-logging switch.
+- Threat intel: indicators carry no flag or ASN chip.
+- Connection detail: there is no separate full-page view; the drawer is the
+  full detail and has its own link (`/admin/v2/connections/<id>`).
+- A one-time secret on screen (a collector key, 2FA recovery codes) is
+  protected against reload, the command palette and the console's own links,
+  but not against the browser's Back button.
+- Flows: the Detections card is hidden until a new range answers (the first
+  console kept the previous range's rows dimmed); Flow Samples load when
+  their tab is shown; Load more is disabled after a failed or cancelled
+  new-filter load until Retry or Refresh succeeds; Top ASNs fill the
+  organisation name best-effort from GeoIP lookups and loaded samples; the
+  CSV export appends `app_category`, `direction` and `tcp_flags` after the
+  22 original columns; Refresh is disabled while a refreshed report runs.
+
+### Tests
+
+- 54 guardrail files that read only the deleted files are deleted; the
+  mixed ones keep their server and console halves. Guarantees the deleted
+  pins held are now pinned on the console instead: the passkey UI (no raw
+  HTML for names, the CSRF header and its refresh, the 401 hold while a
+  passkey is removed, `create()` inside the click, the ticked "remove my
+  passkeys" box), the client-error beacon, the event-rule template path,
+  the flow reclassification and summary-status wiring, the IPSec finding
+  map, the vendor lists, the flag font, the WCAG text tokens and theme-blind
+  text colours, the Alerting page's globals contract, and the console's
+  event label maps against `enums.go`.
+- New: `v1_console_removed_test.go` — the deleted files, the root npm project
+  and the old Tailwind steps cannot come back, and nothing outside `ui-v2/`,
+  the bundle and this changelog names them; `TestUpdateSite_RedactsProbes`;
+  a guard that the console routes are registered after the last
+  `router.Use`; the old-page redirect tests cover `/admin/` (301 then 302),
+  compare the registered and tested path sets, check the final URL when
+  signed in, and keep hostile ids (`%2E%2E`, `%5C`) inside `/admin/v2`.
+- The route-caller guardrail's exception list is empty.
+- New: a vitest suite for `withAuthRedirectHold` (a refused poll during the
+  hold keeps the tab, the hold ends when the call settles or fails, an
+  earlier hold survives) and Playwright checks that removing your own
+  passkey survives a refused poll mid-change (proven to fail without the
+  hold) and that your own Users row sends you to My Profile. The passkey
+  guardrail pins the shared hold and the Users page's use of it; the
+  guardrails that read console source accept a name that is no longer
+  exported.
+
 ## [0.11.482] - 2026-12-03
 
 ### Changed — the V2 console is the only console

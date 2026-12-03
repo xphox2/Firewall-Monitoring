@@ -111,21 +111,21 @@ func TestVendorDefaultGuard(t *testing.T) {
 	}
 }
 
-// TestVendorDefaultGuard_DeviceFormFirstOptionIsGeneric: the device form's
-// <select id="device-vendor"> lists Generic first (form.reset() and a browser
-// with no `selected` both land on the first option).
+// TestVendorDefaultGuard_DeviceFormFirstOptionIsGeneric: the device editor's
+// vendor select lists Generic first and a new device starts on it, so a
+// device whose vendor nobody picked is polled with the vendor-neutral
+// RFC1213 profile rather than one vendor's MIBs.
 func TestVendorDefaultGuard_DeviceFormFirstOptionIsGeneric(t *testing.T) {
-	data, err := os.ReadFile("../../web/admin/admin.html")
-	if err != nil {
-		t.Fatalf("read admin.html: %v", err)
+	src := readV2(t, "lib/device-vendors.ts")
+	first := regexp.MustCompile(`(?s)export const DEVICE_VENDORS[^=]*=\s*\[\s*\{\s*value:\s*'([a-z_]+)'`).FindStringSubmatch(src)
+	if first == nil {
+		t.Fatal("ui-v2/src/lib/device-vendors.ts: DEVICE_VENDORS with an entry not found")
 	}
-	sel := regexp.MustCompile(`(?s)<select id="device-vendor">\s*<option value="([a-z_]+)"`)
-	m := sel.FindSubmatch(data)
-	if m == nil {
-		t.Fatal(`admin.html: <select id="device-vendor"> with an <option> not found`)
+	if first[1] != "generic" {
+		t.Errorf("device-vendors.ts: the first DEVICE_VENDORS entry is %q, want generic", first[1])
 	}
-	if string(m[1]) != "generic" {
-		t.Errorf("admin.html: first #device-vendor option is %q, want generic", m[1])
+	if !strings.Contains(src, "export const DEFAULT_VENDOR = 'generic';") {
+		t.Error("device-vendors.ts: DEFAULT_VENDOR must be generic")
 	}
 }
 

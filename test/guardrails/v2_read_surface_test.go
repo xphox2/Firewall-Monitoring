@@ -151,8 +151,8 @@ func TestV2TheFlowFiltersAreComplete(t *testing.T) {
 			t.Errorf("lib/flows.ts has no %q filter — the server accepts it and the console did not offer it", field)
 		}
 	}
-	// The export cap: the server's ceiling is 10,000 and the legacy console
-	// exported the whole thing. The console exported half.
+	// The export cap: the server's ceiling is 10,000, and the export must
+	// use all of it (it once exported half).
 	ui := readV2FlowsUI(t)
 	if !strings.Contains(ui, "FLOW_EXPORT_LIMIT") {
 		t.Error("Flows UI does not use the shared export limit")
@@ -164,8 +164,8 @@ func TestV2TheFlowFiltersAreComplete(t *testing.T) {
 
 // TestV2TheReportExportIsClientSide pins the report export.
 //
-// There is NO server-side PDF endpoint: the legacy console PRINTED the
-// preview iframe, and the HTML was a client-side Blob download. Building a
+// There is NO server-side PDF endpoint: the PDF is the browser PRINTING the
+// preview iframe, and the HTML is a client-side Blob download. Building a
 // backend PDF export would target an endpoint that does not exist.
 func TestV2TheReportExportIsClientSide(t *testing.T) {
 	system := readV2(t, "pages/SystemWorkspace.tsx")

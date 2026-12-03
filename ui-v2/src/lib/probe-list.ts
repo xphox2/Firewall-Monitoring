@@ -142,13 +142,6 @@ export function statsProbeIds(probes: ProbeRecord[]): number[] {
     .map((p) => p.id);
 }
 
-/** The stats by probe id. */
-export function probeStatsMap(rows: ProbeStats[] | undefined | null): Map<number, ProbeStats> {
-  const map = new Map<number, ProbeStats>();
-  for (const row of rows ?? []) map.set(row.probe_id, row);
-  return map;
-}
-
 /** Whether a figure came from planner statistics (so it is approximate). */
 export function isApprox(stats: ProbeStats | undefined, key: string): boolean {
   return Boolean(stats?.approx && stats.approx.includes(key));

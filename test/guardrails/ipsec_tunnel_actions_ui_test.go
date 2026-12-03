@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// The V2 console must offer the operator the FULL set of tunnel actions. The
-// legacy console (cmd/api/static/js/admin-ipsec.js) has Delete; the V2 IPSec tab
-// did not, so a tunnel could be rolled back but never removed from the list.
+// The console must offer the operator the FULL set of tunnel actions. The IPSec
+// tab once lacked Delete, so a tunnel could be rolled back but never removed
+// from the list.
 //
 // The delete is gated by the SERVER'S rule, which the list response states per
 // row (`deletable` = the tunnel carries no deployment). The button is shown
@@ -43,13 +43,12 @@ func TestIPSecTunnelActionsUI(t *testing.T) {
 		"/rollback`",
 	} {
 		if !strings.Contains(body, needle) {
-			t.Errorf("TopologyWorkspace.tsx missing %q — the V2 console must offer the same tunnel actions as the legacy one", needle)
+			t.Errorf("TopologyWorkspace.tsx missing %q — the console must offer the full set of tunnel actions", needle)
 		}
 	}
 	// The delete must be gated by the SERVER's rule. A gate that consults only
-	// the status set is the approximation the legacy console makes, and it
-	// enables a delete the server refuses with a 409 for a partially-deployed
-	// `error` tunnel.
+	// the status set is an approximation, and it enables a delete the server
+	// refuses with a 409 for a partially-deployed `error` tunnel.
 	if !strings.Contains(body, "deletable?: boolean;") {
 		t.Errorf("TopologyWorkspace.tsx missing the `deletable` field — the delete must be gated by the server's rule (no deploy record), not by the status")
 	}

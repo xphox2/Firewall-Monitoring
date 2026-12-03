@@ -40,10 +40,9 @@ var (
 // using only standard MIB-II and HOST-RESOURCES-MIB objects.
 //
 // Vendor-specific metrics that firewall siblings populate — session counts,
-// VPN tunnels, HA state, hardware sensors, enterprise traps — have no
-// standards-based equivalent and are signaled as unsupported the way the
-// contract allows (empty base OID / nil results), matching how e.g. pfSense
-// reports "no hardware sensors".
+// VPN tunnels, HA state, enterprise traps — have no standards-based
+// equivalent and are signaled as unsupported the way the contract allows
+// (empty base OID / nil results).
 type GenericProfile struct{}
 
 func init() {
@@ -102,16 +101,6 @@ func extractGenericVersion(sysDescr string) string {
 func (g *GenericProfile) VPNBaseOID() string { return "" }
 
 func (g *GenericProfile) ParseVPNStatus(_ []gosnmp.SnmpPDU) []models.VPNStatus {
-	return nil
-}
-
-// Hardware sensors: ENTITY-SENSOR-MIB support is too inconsistent across
-// devices to be part of a standards-only profile; lmSensors lives under the
-// Net-SNMP enterprise subtree. Not supported.
-
-func (g *GenericProfile) HWSensorBaseOID() string { return "" }
-
-func (g *GenericProfile) ParseHardwareSensors(_ []gosnmp.SnmpPDU) []models.HardwareSensor {
 	return nil
 }
 

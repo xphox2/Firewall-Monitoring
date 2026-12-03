@@ -76,7 +76,7 @@ describe('syslog field presentation', () => {
     }
   });
 
-  it('shows the same 37 labelled fields as the classic console, in its order', () => {
+  it('shows 37 labelled fields, in a fixed order', () => {
     expect(SYSLOG_KEY_FIELDS).toEqual([
       'srcip', 'srcport', 'dstip', 'dstport', 'proto', 'action', 'sentbyte', 'rcvdbyte',
       'duration', 'iface', 'policyid', 'vd', 'sessionid', 'srcintf', 'dstintf', 'hostname',

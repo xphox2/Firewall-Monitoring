@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// TestJSStandardDocumented_AUDIT131 pins that the admin JS directory documents
-// a single language standard. The audit flagged the inconsistency of ES6
-// admin-irc.js amid otherwise ES5-style code with no stated convention; the
-// resolution is to declare ES2020 the target (justified by the AUDIT-168
+// TestJSStandardDocumented_AUDIT131 pins that the hand-written JS directory
+// documents a single language standard. The audit flagged ES6 code amid
+// otherwise ES5-style code with no stated convention; the resolution is to
+// declare ES2020 the target (justified by the AUDIT-168
 // evergreen browser baseline) so the ES6 code is correct and new ES5
 // workarounds are discouraged.
 func TestJSStandardDocumented_AUDIT131(t *testing.T) {

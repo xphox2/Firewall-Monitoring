@@ -130,7 +130,7 @@ export function privProtocolOptions(stored: string | null | undefined): SnmpOpti
 }
 
 /** The SNMPv3 security level a set of credentials results in. */
-export type SnmpV3Level = 'noAuthNoPriv' | 'authNoPriv' | 'authPriv';
+type SnmpV3Level = 'noAuthNoPriv' | 'authNoPriv' | 'authPriv';
 
 /** What the collector will really use for a device's SNMPv3 settings. */
 export interface EffectiveSnmpV3 {

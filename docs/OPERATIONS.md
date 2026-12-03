@@ -420,9 +420,8 @@ that account.
 ## Retiring, restoring and recovering devices
 
 Since v0.11.239 a device is never hard-deleted from the console. **Retire**
-(the trash action on the Devices page, `DELETE /admin/api/devices/:id` or
-`POST /admin/api/devices/:id/retire`, operator-level) is a soft delete that
-mirrors probe decommissioning:
+(the Retire action on the Devices page, `POST /admin/api/devices/:id/retire`,
+operator-level) is a soft delete that mirrors probe decommissioning:
 
 - the row is kept with `retired_at` set and `enabled=false`; status is left
   as it was (no separate "retired" status bucket);
@@ -515,10 +514,10 @@ Now:
   NOT removed (a retired device may still be powered). A live end that
   genuinely cannot be cleaned (no collector) fails on its own while the other
   end is still cleaned.
-- **The V2 console can run the rollback.** The IPSec Tunnels tab has a
+- **The console can run the rollback.** The IPSec Tunnels tab has a
   **Rollback** button for the rollback-able statuses, behind a confirm dialog
   that states what it removes; it polls the deploy endpoint to the saga's
-  terminal. The legacy console has one too.
+  terminal.
 - **`POST /admin/api/ipsec/rollback-orphaned`** (admin-only, audit-logged)
   batches the cleanup: every tunnel whose far end is retired or purged gets
   its live end rolled back, the dead end is skipped with its reason, and a

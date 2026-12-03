@@ -318,42 +318,6 @@ jobs:
         # maintainer notices before the operator does.
         run: govulncheck ./...
 
-  tailwind-freshness:
-    name: Tailwind CSS freshness
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      # Audit 2026-07-01 M22: the embedded tailwind.css is a GENERATED artifact
-      # (`npm run tailwind` from styles.css). The Dockerfile just COPYs the
-      # committed file, and no CI gate existed, so a commit that edited styles.css
-      # without regenerating tailwind.css shipped stale/broken theming to prod
-      # (the v0.10.500->526 regression). This job regenerates it and fails if the
-      # committed artifact is out of date, so a stale css can never merge.
-      - name: Check out
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
-        with:
-          fetch-depth: 1
-
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install deps
-        run: npm ci
-
-      - name: Regenerate Tailwind CSS
-        run: npm run tailwind
-
-      - name: Fail if committed tailwind.css is stale
-        run: |
-          if ! git diff --quiet -- cmd/api/static/css/tailwind.css; then
-            echo "::error::cmd/api/static/css/tailwind.css is out of date — run 'npm run tailwind' and commit the result."
-            git --no-pager diff -- cmd/api/static/css/tailwind.css
-            exit 1
-          fi
-
   ui-v2-unit:
     name: Admin UI V2 unit tests
     runs-on: ubuntu-latest
@@ -448,8 +412,7 @@ jobs:
       # The V2 console is compiled from ui-v2/ into cmd/api/static/v2/ and
       # embedded with //go:embed. `go build` happily embeds whatever is
       # committed, so without this gate a source change that never ran
-      # `make ui-v2` ships an old bundle — the same regression class the
-      # tailwind-freshness job exists to prevent.
+      # `make ui-v2` ships an old bundle.
       - name: Check out
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:

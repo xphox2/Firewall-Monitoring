@@ -30,24 +30,22 @@ func TestFlowInternalNetworksRouteAdminOnly(t *testing.T) {
 	}
 }
 
-// TestFlowClassificationSettingsAreSavedAndTracked: saveSettings and the dirty
-// tracker historically collected only input/select, so a textarea would be
-// neither saved nor marked unsaved. Both must include the network list.
+// TestFlowClassificationSettingsAreSavedAndTracked: the internal-networks list
+// is one of the System page's saved display keys (so an edit is both saved and
+// marks the page dirty), and the page shows the effective list the server
+// derives from it.
 func TestFlowClassificationSettingsAreSavedAndTracked(t *testing.T) {
-	main := readJS(t, "admin-main.js")
-	for _, sub := range []string{
-		"document.querySelectorAll('#settings-flow-classification input, #settings-flow-classification textarea')",
-		`name="flow_internal_networks"`,
-		"apiFetch(API_BASE + '/flows/internal-networks')",
-	} {
-		if !strings.Contains(main, sub) {
-			t.Errorf("admin-main.js is missing %q", sub)
-		}
+	page := readFile(t, "../../ui-v2/src/pages/SystemWorkspace.tsx")
+	keys := section(t, "SystemWorkspace.tsx DISPLAY_KEYS", page, "const DISPLAY_KEYS = [", "] as const;")
+	if !strings.Contains(keys, "'flow_internal_networks',") {
+		t.Error("SystemWorkspace.tsx DISPLAY_KEYS lost flow_internal_networks — the list would be neither saved nor marked unsaved")
 	}
-	tracker := readJS(t, "admin-settings.js")
-	for _, sub := range []string{"'#settings-flow-classification',", "c + ' textarea'", "el.matches('input, select, textarea')"} {
-		if !strings.Contains(tracker, sub) {
-			t.Errorf("admin-settings.js is missing %q — the list would not mark the page unsaved", sub)
+	for _, sub := range []string{
+		"apiFetch<FlowInternalNetworksPayload>('/admin/api/flows/internal-networks')",
+		"setDraft((p) => ({ ...p, flow_internal_networks: e.target.value }))",
+	} {
+		if !strings.Contains(page, sub) {
+			t.Errorf("SystemWorkspace.tsx is missing %q", sub)
 		}
 	}
 }
@@ -84,32 +82,30 @@ func TestFlowReclassifyRoutes(t *testing.T) {
 // The reclassification progress reaches both pages, and Reapply is wired
 // through the confirm dialog to the admin-only POST.
 func TestFlowReclassUIWired(t *testing.T) {
-	flows := readJS(t, "admin-flows.js")
-	if !strings.Contains(flows, "AC.apiFetch('/admin/api/flows/reclassify/status')") || !strings.Contains(flows, "loadReclassStatus();") {
+	status := readFile(t, "../../ui-v2/src/components/flows/flow-status.tsx")
+	if !strings.Contains(status, "apiFetch<unknown>('/admin/api/flows/reclassify/status')") {
 		t.Error("the Flows page does not load the reclassification status")
 	}
-	main := readJS(t, "admin-main.js")
+	page := readFile(t, "../../ui-v2/src/pages/SystemWorkspace.tsx")
 	for _, sub := range []string{
-		"'flow-reapply': function() { reapplyFlowClassification(); },",
-		"apiFetch(API_BASE + '/flows/reclassify', { method: 'POST' })",
-		"AC.confirm('Re-classify all stored flow history",
+		"apiFetch<FlowReclassStatus | null>('/admin/api/flows/reclassify/status')",
+		"mutationFn: async () => apiFetch('/admin/api/flows/reclassify', { method: 'POST' }),",
+		"open={reclassifyConfirmOpen}",
+		"onConfirm={() => reclassifyMutation.mutate()}",
 	} {
-		if !strings.Contains(main, sub) {
-			t.Errorf("admin-main.js is missing %q", sub)
+		if !strings.Contains(page, sub) {
+			t.Errorf("SystemWorkspace.tsx is missing %q", sub)
 		}
-	}
-	common := readJS(t, "admin-common.js")
-	if !strings.Contains(common, "flowReclassText: flowReclassText,") {
-		t.Error("AdminCommon.flowReclassText is not exported")
 	}
 }
 
 // The summary rebuild phase has its own status text on both pages.
 func TestFlowReclassRebuildingText(t *testing.T) {
-	common := readJS(t, "admin-common.js")
-	for _, sub := range []string{"case 'rebuilding': {", "' flow summaries — '", "summary bucket"} {
-		if !strings.Contains(common, sub) {
-			t.Errorf("admin-common.js flowReclassText is missing %q", sub)
+	view := readFile(t, "../../ui-v2/src/lib/flow-view.ts")
+	body := funcBody(t, view, `export function flowReclassText\(`)
+	for _, sub := range []string{"case 'rebuilding': {", "summary bucket"} {
+		if !strings.Contains(body, sub) {
+			t.Errorf("flow-view.ts flowReclassText is missing %q", sub)
 		}
 	}
 }
@@ -131,39 +127,12 @@ func TestFlowSummaryStatusWired(t *testing.T) {
 		t.Error("the flow summary status must stay viewer-visible (the Flows page shows it)")
 	}
 
-	b, err := os.ReadFile("../../web/admin/admin.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	html := string(b)
-	line, grid := strings.Index(html, `id="flows-summary-status"`), strings.Index(html, `id="flows-stats-grid"`)
-	if line < 0 || grid < 0 || line > grid {
-		t.Fatalf("the summary status line must sit above the stat tiles (line at %d, tiles at %d)", line, grid)
-	}
-	if strings.Count(html, `id="flows-summary-status"`) != 1 {
-		t.Fatal("exactly one summary status line")
-	}
-
-	flows := readJS(t, "admin-flows.js")
-	if !strings.Contains(flows, "AC.apiFetch('/admin/api/flows/summary/status')") || strings.Count(flows, "loadSummaryStatus();") < 2 {
-		t.Error("the Flows page does not load the summary status on both entry paths")
-	}
-	// The classic Flows page never reloads its statistics on a timer, so the
-	// status line needs one of its own.
-	if !strings.Contains(flows, "pollWhenVisible(refreshSummaryStatus, 300000)") {
+	// The Flows page never reloads its statistics on a timer, so the status
+	// line needs one of its own: a tab left open must learn of a stall.
+	status := readFile(t, "../../ui-v2/src/components/flows/flow-status.tsx")
+	summary := section(t, "flow-status.tsx summary query", status, "queryKey: ['flow-summary-status'],", "});")
+	if !strings.Contains(summary, "refetchInterval: 300_000,") {
 		t.Error("the summary status has no timer: a tab left open would never learn of a stall")
-	}
-	common := readJS(t, "admin-common.js")
-	if !strings.Contains(common, "flowSummaryStatusText: flowSummaryStatusText") {
-		t.Error("AdminCommon does not export flowSummaryStatusText")
-	}
-	// The alert threshold is rendered AND saved: a field that is only in
-	// GLOBAL_FIELDS shows a value and silently never stores an edit.
-	alerting := readJS(t, "admin-alerting.js")
-	if !strings.Contains(alerting, "flow_summary_stall_alert_minutes: 'alerting-g-flow-summary-stall'") ||
-		!strings.Contains(alerting, "pushNum('flow_summary_stall_alert_minutes', 'alerts');") ||
-		!strings.Contains(html, `id="alerting-g-flow-summary-stall"`) {
-		t.Error("the flow summary stall threshold is not both shown and saved on the Alerting page")
 	}
 	v2Flows := readV2FlowsSurface(t)
 	if !strings.Contains(v2Flows, "/admin/api/flows/summary/status") {

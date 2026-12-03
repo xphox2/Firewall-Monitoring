@@ -14,9 +14,7 @@ export interface ProgressBarProps {
 /**
  * The progress bar itself.
  *
- * Ports V1's `.fwmon-flows-progress` / `.fwmon-flows-progress-bar`
- * (cmd/api/static/css/admin-flows.css:957-969): a 6px track with an accent
- * fill that eases to its new width.
+ * A 6px track with an accent fill that eases to its new width.
  */
 export function ProgressBar({
   value,
@@ -55,7 +53,7 @@ export function ProgressBar({
   );
 }
 
-/** V1's elapsed format lives in lib/motion so it can be tested. */
+/** The elapsed format lives in lib/motion so it can be tested. */
 export interface LongOpStatusProps {
   /** What the operation is doing, e.g. "Loading flows · last 24 hours". */
   title: string;
@@ -77,11 +75,8 @@ export interface LongOpStatusProps {
 /**
  * The long-running-operation row.
  *
- * Ports V1's `showLoading()` / `updateLoading()` (cmd/api/static/js/admin-flows.js:
- * 720-758) and the block it drove (admin-flows.css:919-1010).
- *
- * V1's version was a title, a step, an elapsed counter, a bar and a note that
- * appeared after a minute. The bar alone loses the point: the operator needs
+ * A title, a step, an elapsed counter, a bar and a note that appears after a
+ * minute. The bar alone loses the point: the operator needs
  * to know WHAT is taking time, not just that something is.
  *
  * The note after a minute matters because the report has no time limit - a
@@ -150,9 +145,8 @@ export function LongOpStatus({
       </div>
 
       {/*
-        The bar is always rendered. V1's showLoading() set the bar to 0% and
-        left it there until the first progress event, so the row showed its
-        shape from the start rather than appearing when the first tick
+        The bar is always rendered, at 0% until the first progress event, so
+        the row shows its shape from the start rather than appearing when the first tick
         arrived.
         */}
       <ProgressBar value={progress ?? 0} ariaHidden />

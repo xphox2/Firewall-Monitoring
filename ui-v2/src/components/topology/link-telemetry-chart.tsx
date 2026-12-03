@@ -52,7 +52,7 @@ function chartUrl(source: LinkTelemetrySource, range: Range): string {
  * the device page's bandwidth chart, a Cancel for a slow load, Retry on
  * failure, and the previous chart kept on screen while the next one loads.
  * The range and the view are this chart's own state, so the 30 s refresh
- * keeps both (V1's per-tunnel chart remembered its mode the same way).
+ * keeps both.
  */
 export function LinkTelemetryChart({
   source,

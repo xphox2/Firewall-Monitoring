@@ -4,9 +4,8 @@
  * whatever the environment (`DETECT_*`) or the built-in default says - the
  * poller's applyEnabledFlag treats anything but "0"/"1" as "not set", and the
  * settings save accepts exactly "0", "1" or "". A checkbox only has two
- * states, so once toggled it could never go back to "not set"; the classic
- * console used a free 1/0 text box that could be cleared. The V2 control is a
- * three-way choice instead.
+ * states, so once toggled it could never go back to "not set". The control
+ * is a three-way choice instead.
  */
 
 export type DetectorToggleState = 'default' | 'on' | 'off';

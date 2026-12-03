@@ -7,8 +7,8 @@ import {
 } from './events-url';
 
 describe('parseEventsUrlFilters', () => {
-  it('reads the network filters the legacy console used', () => {
-    // The key names are the legacy console's (admin-events.js:35-36).
+  it('reads the network filters from the query string', () => {
+    // The key names are the ones links already in circulation carry.
     const filters = parseEventsUrlFilters(
       '?hours=168&site_id=3&device_id=7&probe_id=2&activity=1&action=2&src_ip=10.0.0.1&dst_ip=10.0.0.2&rule_key=rule-1',
     );
@@ -26,7 +26,7 @@ describe('parseEventsUrlFilters', () => {
     });
   });
 
-  it('reads the security filters the legacy console used', () => {
+  it('reads the security filters from the query string', () => {
     const filters = parseEventsUrlFilters(
       '?sec_class=2004&sec_device=7&sec_severity=8&sec_admin_user=root&sec_sig_name=Sig&sec_tunnel_name=Tun&sec_wan_name=wan1',
     );

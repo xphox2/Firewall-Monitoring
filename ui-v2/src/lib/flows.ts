@@ -219,7 +219,7 @@ export const APP_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(
 
 /**
  * IP protocol number -> name, mirroring `protoNames` in `internal/database/flows.go`
- * and `PROTOCOLS` in `admin-flows.js` so every protocol ranking row can reverse-map
+ * so every protocol ranking row can reverse-map
  * back to its numeric filter id without falsely matching the empty filter.
  */
 export const FLOW_PROTOCOLS: Record<string, string> = {
@@ -247,7 +247,7 @@ export const FLOW_PROTOCOLS: Record<string, string> = {
   '137': 'MPLS-in-IP',
 };
 
-/** Filter-row protocol pill presets (matching v1 `#flows-protocol-pills`). */
+/** Filter-row protocol pill presets: the protocols an operator filters by most. */
 export const PROTOCOL_PILL_OPTIONS = [
   { value: '', label: 'All' },
   { value: '6', label: 'TCP' },
@@ -256,11 +256,6 @@ export const PROTOCOL_PILL_OPTIONS = [
   { value: '47', label: 'GRE' },
   { value: '50', label: 'ESP' },
 ] as const;
-
-export const PROTOCOL_OPTIONS = Object.entries(FLOW_PROTOCOLS).map(([value, label]) => ({
-  value,
-  label,
-}));
 
 /** The `limit` ceiling of `GET /admin/api/flows` (`flowSamplesLimitMax`). */
 export const FLOW_EXPORT_LIMIT = 10000;
@@ -274,8 +269,6 @@ export const FLOW_RANGES = [
   { value: '30d', hours: 720 },
   { value: '90d', hours: 2160 },
 ] as const;
-
-export type FlowRange = (typeof FLOW_RANGES)[number]['value'];
 
 export const FLOW_SOURCE_OPTIONS = [
   { value: '0', label: 'sFlow' },
@@ -306,7 +299,7 @@ export const FIREWALL_EVENT_LABELS: Record<string, string> = Object.fromEntries(
   FIREWALL_EVENT_OPTIONS.map((e) => [e.value, e.label]),
 );
 
-/** Human name for an IP protocol number/label, matching v1 `protocolName`. */
+/** Human name for an IP protocol number/label. */
 export function flowProtocolName(p: number | string | null | undefined): string {
   if (p == null || p === '') return '';
   const s = String(p);
@@ -427,7 +420,7 @@ export function buildFlowQuery(
   return params.toString();
 }
 
-export interface BytesPoint {
+interface BytesPoint {
   ts: number;
   bps: number;
 }
@@ -453,8 +446,9 @@ export function bytesToBpsPoints(
 }
 
 /**
- * CSV columns: v1's 22 columns in v1's exact order, followed by v2's existing
- * extras (`app_category`, `direction`, `tcp_flags`).
+ * CSV columns: the 22 core columns in a fixed order (a spreadsheet built on
+ * an older export keeps working), followed by the extras (`app_category`,
+ * `direction`, `tcp_flags`).
  */
 export const FLOW_CSV_HEADERS = [
   'timestamp',
@@ -552,7 +546,7 @@ export function exportFlowsCsv(rows: FlowSample[]): string {
 }
 
 /** GET /admin/api/flows/summary/status — the poller's last judgement of the flow summary. */
-export interface FlowSummaryTierHealth {
+interface FlowSummaryTierHealth {
   verdict: 'ok' | 'failing' | 'catching_up' | 'stalled' | 'unknown';
   stall_class?: 'failing' | 'no_cycle' | 'no_progress';
   progress_at?: string;
@@ -623,7 +617,7 @@ function summaryWhen(ts?: string): string {
  * to say (every tier healthy, or not judged yet). The worst tier speaks:
  * stalled, then failing, then rebuilding. Whether long ranges are read live is
  * a property of the whole summary (long_windows_live), not of the tier that
- * speaks. Mirrors AC.flowSummaryStatusText in the classic console.
+ * speaks.
  */
 export function flowSummaryStatusText(v?: FlowSummaryHealth | null): string {
   if (!v || Array.isArray(v) || !v.tiers) return '';

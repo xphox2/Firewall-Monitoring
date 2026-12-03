@@ -35,8 +35,8 @@ export function toBitsPerSecond(
 /**
  * Interface charts carry CUMULATIVE octet counters averaged per bucket, not
  * per-bucket deltas. Throughput is the consecutive-bucket delta (clamped at 0
- * across counter resets/wraps) over the actual interval — the same rule the
- * classic console uses. Using the raw value plots a rising staircase.
+ * across counter resets/wraps) over the actual interval. Using the raw value
+ * plots a rising staircase.
  */
 export function counterDeltasToBps(
   values: Array<number | null>,
@@ -118,7 +118,7 @@ export function zeroAnchoredRange(dataMax: number | null | undefined): [number, 
 const PERCENT_TOPS = [5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100];
 
 /**
- * The y range of a percent chart, as the classic console drew it.
+ * The y range of a percent chart.
  *
  * The floor is always 0: a percentage floating on a non-zero baseline reads
  * as "0% here" where the value is 85%. The top fits the visible data with 15%
@@ -139,7 +139,7 @@ export function percentRange(dataMax: number | null | undefined): [number, numbe
 /**
  * Which series are shown after a click on one of them in the legend.
  *
- * The classic console's legend isolated: a click shows only that series, and
+ * The legend isolates: a click shows only that series, and
  * a click while it is already the only one shown brings every series back.
  * Ctrl/Cmd-click toggles just that one. At least one series always stays
  * shown, so the chart can never go blank from the legend.

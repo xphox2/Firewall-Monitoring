@@ -14,7 +14,7 @@
  */
 
 /** The sentinel the server sends before the first snapshot exists. */
-export const SUMMARY_COMPUTING = 'computing';
+const SUMMARY_COMPUTING = 'computing';
 
 /** The snapshot as the server publishes it. Every field is optional: the
  *  computing sentinel carries none of them. */

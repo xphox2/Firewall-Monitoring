@@ -39,12 +39,6 @@ var (
 	swOIDSAEncryptBytes = ".1.3.6.1.4.1.8741.1.3.2.1.1.1.9"
 	swOIDSADecryptBytes = ".1.3.6.1.4.1.8741.1.3.2.1.1.1.11"
 	swOIDSAUserName     = ".1.3.6.1.4.1.8741.1.3.2.1.1.1.14"
-
-	// --- Hardware Sensors Table ---
-	swBaseOIDSensors  = ".1.3.6.1.4.1.8741.1.3.3.3.1.1"
-	swOIDSensorDevice = ".1.3.6.1.4.1.8741.1.3.3.3.1.1.3"
-	swOIDSensorValue  = ".1.3.6.1.4.1.8741.1.3.3.3.1.1.4"
-	swOIDSensorUnit   = ".1.3.6.1.4.1.8741.1.3.3.3.1.1.5"
 )
 
 // SonicWallProfile implements VendorProfile for SonicWall firewalls.
@@ -251,98 +245,6 @@ func swFormatSubnetRange(begin, end string) string {
 		return begin + "/32"
 	}
 	return begin + "-" + end
-}
-
-// swSensor holds per-sensor data from the sonicwallSensorsTable.
-type swSensor struct {
-	name  string
-	value float64
-	unit  string
-}
-
-// Hardware sensors: sonicwallSensorsTable (temperature, fan, voltage).
-
-func (sw *SonicWallProfile) HWSensorBaseOID() string { return swBaseOIDSensors }
-
-func (sw *SonicWallProfile) ParseHardwareSensors(pdus []gosnmp.SnmpPDU) []models.HardwareSensor {
-	sensorMap := make(map[int]*swSensor)
-
-	for _, pdu := range pdus {
-		if !isValidPDU(pdu) {
-			continue
-		}
-		name := pdu.Name
-
-		if strings.HasPrefix(name, swOIDSensorDevice+".") {
-			idx := getIndexFromOID(name, swOIDSensorDevice)
-			if idx < 0 {
-				continue
-			}
-			sd := getOrCreateSWSensor(sensorMap, idx)
-			sd.name = safeString(pdu.Value)
-		} else if strings.HasPrefix(name, swOIDSensorValue+".") {
-			idx := getIndexFromOID(name, swOIDSensorValue)
-			if idx < 0 {
-				continue
-			}
-			sd := getOrCreateSWSensor(sensorMap, idx)
-			sd.value = float64(gosnmp.ToBigInt(pdu.Value).Int64())
-		} else if strings.HasPrefix(name, swOIDSensorUnit+".") {
-			idx := getIndexFromOID(name, swOIDSensorUnit)
-			if idx < 0 {
-				continue
-			}
-			sd := getOrCreateSWSensor(sensorMap, idx)
-			sd.unit = safeString(pdu.Value)
-		}
-	}
-
-	now := time.Now()
-	var result []models.HardwareSensor
-
-	for _, sd := range sensorMap {
-		if sd.name == "" {
-			continue
-		}
-
-		sensorType := swClassifySensorType(sd.name, sd.unit)
-
-		result = append(result, models.HardwareSensor{
-			Timestamp: now,
-			Name:      sd.name,
-			Type:      sensorType,
-			Value:     sd.value,
-			Status:    "normal",
-			Unit:      sd.unit,
-		})
-	}
-
-	return result
-}
-
-func getOrCreateSWSensor(m map[int]*swSensor, idx int) *swSensor {
-	if v, ok := m[idx]; ok {
-		return v
-	}
-	v := &swSensor{}
-	m[idx] = v
-	return v
-}
-
-func swClassifySensorType(name, unit string) string {
-	lower := strings.ToLower(name + " " + unit)
-	switch {
-	case strings.Contains(lower, "temp") || strings.Contains(lower, "celsius"):
-		return "temperature"
-	case strings.Contains(lower, "fan") || strings.Contains(lower, "rpm"):
-		return "fan"
-	case strings.Contains(lower, "volt") || strings.Contains(lower, "vcc") || strings.Contains(lower, "vdd"):
-		return "voltage"
-	case strings.Contains(lower, "power") || strings.Contains(lower, "watt"):
-		return "power"
-	default:
-		return "other"
-	}
 }
 
 // Processors: SonicWall has no per-core SNMP table.

@@ -4,7 +4,7 @@ import { formatDay } from './utils';
  * A device's name for pickers and chips: the plain name while it is active,
  * `name (retired YYYY-MM-DD)` once it is retired — so a rule, a filter or a
  * tunnel still bound to a retired device is labelled honestly, and two
- * retirements can be told apart. (V1's `deviceOptionLabel`.)
+ * retirements can be told apart.
  */
 export function deviceOptionLabel(
   device: { name?: string | null; retired_at?: string | null } | null | undefined,
@@ -22,8 +22,8 @@ export function retiredSuffix(retiredAt: string | null | undefined): string {
 }
 
 /**
- * The two letters of a device's avatar on its page (V1: the first two
- * characters of the name, upper-cased). Code points, not UTF-16 units, so a
+ * The two letters of a device's avatar on its page: the first two
+ * characters of the name, upper-cased. Code points, not UTF-16 units, so a
  * name that starts with an emoji or an accented letter is not cut in half.
  */
 export function deviceInitials(name: string | null | undefined): string {

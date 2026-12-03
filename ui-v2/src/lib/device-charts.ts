@@ -1,13 +1,12 @@
 /**
  * Pure helpers for the device page's charts.
  *
- * Two things V1 had on every device chart and V2 did not:
+ * Two things every device chart has:
  *
  *   - the drag-to-zoom RE-QUERY: a range dragged on the chart is sent back to
  *     the server as `?from=&to=` (epoch milliseconds), so the sub-window is
  *     served at a finer bucket size instead of being stretched from the
- *     buckets already on screen (cmd/api/static/js/admin-device-detail-charts.js
- *     and admin-bw-chart.js). Every chart endpoint of the device page accepts
+ *     buckets already on screen. Every chart endpoint of the device page accepts
  *     the pair: status-history (internal/api/handlers/handlers_devices.go —
  *     GetDeviceStatusHistory), the interface chart and its sFlow sibling
  *     (GetInterfaceChart / GetInterfaceSFlowChart, through
@@ -69,7 +68,7 @@ export function zoomFromSelection(
   return { from, to };
 }
 
-/** The three views of a bandwidth chart (V1: admin-bw-chart.js — MODES). */
+/** The three views of a bandwidth chart. */
 export type BandwidthView = 'rate' | 'total' | 'mix';
 
 export const BANDWIDTH_VIEWS: ReadonlyArray<{ value: BandwidthView; label: string; hint: string }> = [

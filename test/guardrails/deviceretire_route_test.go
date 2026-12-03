@@ -7,12 +7,12 @@ import (
 )
 
 // TestDeviceRetireRoutes pins the v0.11.239 device lifecycle wiring in
-// cmd/api/main.go: DELETE /api/devices/:id must run the RETIRE handler (a
-// stale client gets the safe, history-preserving behavior), the explicit
-// retire/restore routes must be registered, and — unlike reveal-secret and
-// the purge that follows in a later release — they stay OPERATOR-level, so
-// they must NOT appear in adminOnlyRoutes (same wiring-guard pattern as
-// TestRevealSecretRouteAdminOnly).
+// cmd/api/main.go: the explicit retire/restore routes must be registered,
+// and there is no DELETE /api/devices/:id at all — it was a retire alias for
+// old console tabs (removed in v0.11.483), and a bare DELETE must never come
+// back as a hard delete. Unlike reveal-secret and the purge, retire/restore
+// stay OPERATOR-level, so they must NOT appear in adminOnlyRoutes (same
+// wiring-guard pattern as TestRevealSecretRouteAdminOnly).
 func TestDeviceRetireRoutes(t *testing.T) {
 	const path = "../../cmd/api/main.go"
 	data, err := os.ReadFile(path)
@@ -22,7 +22,6 @@ func TestDeviceRetireRoutes(t *testing.T) {
 	body := string(data)
 
 	for _, want := range []string{
-		`admin.DELETE("/api/devices/:id", handler.RetireDevice)`,
 		`admin.POST("/api/devices/:id/retire", handler.RetireDevice)`,
 		`admin.POST("/api/devices/:id/restore", handler.RestoreDevice)`,
 	} {
@@ -31,7 +30,10 @@ func TestDeviceRetireRoutes(t *testing.T) {
 		}
 	}
 	if strings.Contains(body, "handler.DeleteDevice)") {
-		t.Error("main.go still routes handler.DeleteDevice — DELETE /api/devices/:id must retire, not hard-delete")
+		t.Error("main.go routes handler.DeleteDevice — a device is retired (history kept) or purged as a job, never hard-deleted by a route")
+	}
+	if strings.Contains(body, `admin.DELETE("/api/devices/:id",`) {
+		t.Error("main.go registers DELETE /api/devices/:id again — devices are retired with POST /api/devices/:id/retire")
 	}
 
 	start := strings.Index(body, "adminOnlyRoutes — role=admin")

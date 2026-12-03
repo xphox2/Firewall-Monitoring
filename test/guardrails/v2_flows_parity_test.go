@@ -223,28 +223,26 @@ func TestV2FlowsLabelMapsMatchServer(t *testing.T) {
 	}
 }
 
-// TestV2FlowUrlCoversEveryV1UrlKey ensures lib/flow-url.ts handles every URL key
-// that v1's admin-flows.js URL_KEYS supports.
-func TestV2FlowUrlCoversEveryV1UrlKey(t *testing.T) {
-	v1 := stripComments(readJS(t, "admin-flows.js"))
-	v1Block := regexp.MustCompile(`var URL_KEYS = \[(.*?)\];`).FindStringSubmatch(v1)
-	if v1Block == nil {
-		t.Fatal("admin-flows.js: URL_KEYS not found")
-	}
-	v1Keys := regexp.MustCompile(`'([^']+)'`).FindAllStringSubmatch(v1Block[1], -1)
-	if len(v1Keys) == 0 {
-		t.Fatal("parsed zero keys from admin-flows.js URL_KEYS")
-	}
+// legacyFlowURLKeys are the query keys old Flows links carry (the deleted
+// first console's URL_KEYS, frozen here when it was removed in v0.11.483).
+// Bookmarks and shared links carry them, so the Flows page must still read
+// every one.
+var legacyFlowURLKeys = []string{
+	"hours", "site_id", "device_id", "probe_id", "protocol", "src", "dst", "dport",
+	"svc", "category", "direction", "country", "asn", "source", "event", "tab",
+}
 
+// TestV2FlowUrlCoversEveryLegacyUrlKey ensures lib/flow-url.ts handles every
+// URL key an old Flows link can carry.
+func TestV2FlowUrlCoversEveryLegacyUrlKey(t *testing.T) {
 	v2 := stripComments(readV2(t, "lib/flow-url.ts"))
 	v2Block := regexp.MustCompile(`(?s)FLOW_URL_KEYS\s*=\s*\[(.*?)\]\s*as const`).FindStringSubmatch(v2)
 	if v2Block == nil {
 		t.Fatal("lib/flow-url.ts: FLOW_URL_KEYS not found")
 	}
-	for _, m := range v1Keys {
-		key := m[1]
+	for _, key := range legacyFlowURLKeys {
 		if !strings.Contains(v2Block[1], `'`+key+`'`) {
-			t.Errorf("lib/flow-url.ts FLOW_URL_KEYS is missing v1 URL key %q", key)
+			t.Errorf("lib/flow-url.ts FLOW_URL_KEYS is missing the URL key %q that old Flows links carry", key)
 		}
 	}
 }

@@ -77,7 +77,7 @@ const GROUP_STYLE: Record<string, string> = {
 /**
  * A line, or one side of a modified line, with its changed words marked. The
  * mark is a tint AND an underline, so it survives colour blindness and a
- * low-contrast screen (V1's cfgdiff-tok).
+ * low-contrast screen.
  */
 function Words({ tokens, side }: { tokens: WordToken[]; side: 'old' | 'new' }) {
   return (
@@ -211,8 +211,8 @@ export function ConfigDiffDrawer({
   to,
 }: ConfigDiffDrawerProps) {
   // null = not chosen yet: the drawer opens on the object list when there
-  // are object changes and on the line diff when there are none, as V1 did
-  // (an empty "Objects" tab in front of a real raw difference hides it).
+  // are object changes and on the line diff when there are none (an empty
+  // "Objects" tab in front of a real raw difference hides it).
   const [chosenTab, setTab] = useState<'objects' | 'lines' | null>(null);
   // Which changes are expanded. `mode` is the bulk choice (the density rule,
   // or Expand all / Collapse all); `overrides` are the rows the operator
@@ -224,7 +224,7 @@ export function ConfigDiffDrawer({
   const [query, setQuery] = useState('');
   const [severities, setSeverities] = useState<Set<DiffSeverity> | null>(null);
   const [hideEqual, setHideEqual] = useState(true);
-  // The object list's grouping (V1 grouped by kind first).
+  // The object list's grouping (by kind first).
   const [grouping, setGrouping] = useState<ChangeGrouping>('kind');
   // The unchanged-line folds and volatile chips the operator opened.
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
@@ -248,7 +248,7 @@ export function ConfigDiffDrawer({
   const changes = useMemo(() => sortObjectChanges(data?.object_changes), [data]);
   const rows = data?.line_diff?.rows ?? [];
   // With no object change the Objects tab has nothing to show: it is
-  // disabled (V1's "Changes" tab was) and the line diff is shown.
+  // disabled and the line diff is shown.
   const noObjects = Boolean(data) && changes.length === 0;
   const tab: 'objects' | 'lines' = noObjects ? 'lines' : (chosenTab ?? 'objects');
   const counts = useMemo(() => severityCounts(changes), [changes]);

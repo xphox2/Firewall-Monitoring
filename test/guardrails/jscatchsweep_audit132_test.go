@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// TestNoES5BracketWorkaround_AUDIT132 pins that the hand-written admin JS no
-// longer uses the ES5/IE11 reserved-word bracket member-access workaround
+// TestNoES5BracketWorkaround_AUDIT132 pins that the hand-written JS under
+// cmd/api/static/js no longer uses the ES5/IE11 reserved-word bracket member-access workaround
 // (`promise['catch'](…)`, `promise['finally'](…)`, `searchParams['delete'](…)`).
 // The project's browser baseline is ES2020 (Chrome/Edge 105+, Safari 15.4+,
 // Firefox 121+ — AUDIT-168/131), where `.catch`/`.finally`/`.delete` member
@@ -18,17 +18,10 @@ import (
 //
 // Scope is *.js only. The conventions doc (cmd/api/static/js/README.md)
 // intentionally quotes the literal `['catch']` syntax as the thing not to
-// reintroduce, and vendored bundles (layout-base.js et al.) are excluded — they
-// are third-party generated code we don't hand-edit.
+// reintroduce. The vendored libraries are minified third-party code we don't
+// hand-edit; none of them uses the bracket form today, so no file is exempt.
 func TestNoES5BracketWorkaround_AUDIT132(t *testing.T) {
 	const dir = "../../cmd/api/static/js"
-
-	// Vendored / generated bundles we do not hand-author — leave them as shipped.
-	vendored := map[string]bool{
-		"layout-base.js": true,
-		"cose-base.js":   true,
-		"fcose.js":       true,
-	}
 
 	banned := []string{"['catch']", "['finally']", "['delete']"}
 
@@ -40,7 +33,7 @@ func TestNoES5BracketWorkaround_AUDIT132(t *testing.T) {
 	var scanned int
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".js") || vendored[name] {
+		if e.IsDir() || !strings.HasSuffix(name, ".js") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(dir, name))

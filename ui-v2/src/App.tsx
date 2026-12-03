@@ -26,8 +26,8 @@ import { aliasTarget, connectionsAliasTarget, settingsHashTarget } from '@/lib/l
 /**
  * The `/connections/<id>` alias.
  *
- * The classic console linked straight to one connection (`/admin/connections/
- * <id>`), and the link is still in the wild: a bookmark, a chat message, a
+ * Legacy URLs link straight to one connection (`/admin/connections/<id>`),
+ * and such links are still in the wild: a bookmark, a chat message, a
  * ticket. The alias used to drop the id on the floor and land on the
  * connections TAB, so the operator had to hunt for the connection they were
  * looking at.
@@ -40,14 +40,14 @@ function ConnectionsAlias() {
   const params = useParams();
   const location = useLocation();
   // The splat is the id (or empty for the bare `/connections` path, whose
-  // query - a map focus from the classic NOC - is carried over).
+  // query - a map focus from a legacy NOC link - is carried over).
   return (
     <Navigate to={connectionsAliasTarget(params['*'], location.search, location.hash)} replace />
   );
 }
 
 /**
- * A classic-console alias that keeps the query string and the hash.
+ * A legacy-URL alias that keeps the query string and the hash.
  *
  * A bare `<Navigate to="…">` replaces the whole location, so
  * `/audit?hours=6&actor=jdoe` or `/noc?…` opened unfiltered.
@@ -60,7 +60,7 @@ function Alias({ to }: { to: string }) {
 /**
  * The `/settings#<section>` alias.
  *
- * The classic Settings page was one page with section anchors (`#access`,
+ * The legacy Settings URL was one page with section anchors (`#access`,
  * `#notifications`, `#reports`, `#display`, `#detection`, `#retention`;
  * `#account` moved to the profile). Those sections are separate workspaces
  * here, so the anchor picks the workspace instead of every link landing on
@@ -133,7 +133,7 @@ export function App() {
                 <Route path="configuration/system" element={<SystemWorkspace />} />
                 <Route path="config/system" element={<Alias to="/configuration/system" />} />
 
-                {/* Legacy V1 URL aliases under /admin/v2/* */}
+                {/* Legacy URL aliases under /admin/v2/* */}
                 <Route path="settings" element={<SettingsAlias />} />
                 <Route path="alerting" element={<Alias to="/configuration/alerting" />} />
                 <Route path="alert-policies" element={<Alias to="/configuration/alerting?tab=notification-profiles" />} />

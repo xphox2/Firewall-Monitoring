@@ -1,18 +1,14 @@
 /**
  * The traps page's URL-backed filters.
  *
- * The legacy console kept the filter state in the query string: it read it
- * out of the URL on load (`stateFromURL`,
- * cmd/api/static/js/admin-controls.js:150-167) and wrote it back on every
- * change (`syncURL`, :169-185). A bookmarked or shared filtered view
- * survived a reload, and the Back button walked the filters.
+ * The filter state lives in the query string: it is read out of the URL on
+ * load and written back on every change, so a bookmarked or shared filtered
+ * view survives a reload and the Back button walks the filters.
  *
- * The V2 console kept the filters in component state, so a copied link
- * opened an unfiltered page and the Back button left the page instead of
- * undoing the last filter change.
+ * Kept in component state, a copied link opened an unfiltered page and the
+ * Back button left the page instead of undoing the last filter change.
  *
- * The keys are the ones the legacy console used
- * (cmd/api/static/js/admin-main.js:5111-5129):
+ * The keys, which links already in circulation carry:
  *
  *   hours, severity, trap_type
  *
@@ -23,7 +19,7 @@
 import { sanitizeHours, sanitizeId, SYSLOG_DEFAULT_HOURS } from '@/lib/syslog-url';
 
 /** The window the page opens with, in hours. */
-export const TRAPS_DEFAULT_HOURS = SYSLOG_DEFAULT_HOURS;
+const TRAPS_DEFAULT_HOURS = SYSLOG_DEFAULT_HOURS;
 
 /** The filters, as the URL holds them. */
 export interface TrapsUrlFilters {
@@ -58,7 +54,7 @@ function toParams(input: URLSearchParams | string): URLSearchParams {
  * but a URL is not the place for a paragraph, and control characters have no
  * place in a query string at all.
  */
-export function sanitizeToken(raw: string | null | undefined): string {
+function sanitizeToken(raw: string | null | undefined): string {
   const trimmed = String(raw ?? '').trim();
   // eslint-disable-next-line no-control-regex
   const cleaned = trimmed.replace(/[\u0000-\u001f\u007f]/g, ' ');

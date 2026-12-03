@@ -8,7 +8,7 @@ import type { MeResponse } from './api';
  * that is still in the forced password change (one modal at a time).
  */
 
-/** The sessionStorage key the classic console used for the same flag. */
+/** The sessionStorage key of the "already offered in this session" flag. */
 export const MFA_OFFERED_SESSION_KEY = 'fwmon:mfa-wizard-offered';
 
 export function shouldOfferMfa(

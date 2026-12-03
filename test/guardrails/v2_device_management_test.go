@@ -54,7 +54,7 @@ func TestV2DeviceEditorSendsOnlyAcceptedFields(t *testing.T) {
 	// The DeviceRecord type is the console's view of a device. The fields
 	// the editor can SET are the ones it writes back, so they are checked
 	// against the allow-list.
-	typeBlock := regexp.MustCompile(`(?s)export interface DeviceRecord \{(.*?)\n\}`).FindStringSubmatch(editor)
+	typeBlock := regexp.MustCompile(`(?s)(?:export )?interface DeviceRecord \{(.*?)\n\}`).FindStringSubmatch(editor)
 	if typeBlock == nil {
 		t.Fatal("DevicesWorkspace.tsx: the DeviceRecord type was not found")
 	}
@@ -352,7 +352,7 @@ func TestV2TheEventProfileRidesInTheAlertConfigBody(t *testing.T) {
 // so the write is a read-modify-write of the whole thing. Writing only this
 // device's entry — or writing a map built before the setting finished
 // loading — would erase every OTHER device's public-dashboard selection.
-// That is the AUDIT-185 trap the legacy console already fell into once.
+// That is the AUDIT-185 trap, which has shipped once already.
 func TestV2PublicInterfaceWriteIsComplete(t *testing.T) {
 	toggle := readV2(t, "components/devices/public-interface-toggle.tsx")
 	if !strings.Contains(toggle, "/admin/api/settings") {

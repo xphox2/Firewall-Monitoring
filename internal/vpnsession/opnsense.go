@@ -390,9 +390,11 @@ func childName(c conn, localSel, remoteSel string) (name, phase1 string) {
 // be the thing that breaks it.
 //
 // The separator must not be "/" and network addresses are used WITHOUT their
-// prefix length, because this value is passed in a URL PATH by every chart
-// caller (…/vpn/:tunnel/chart) and gin routes on the decoded path — an escaped
-// slash becomes a real separator and the request 404s. Dropping the prefix
+// prefix length, because this value travels in URLs (chart and drill-down
+// links) and a "/" in it once broke a path-routed chart endpoint: gin routes
+// on the decoded path, so an escaped slash becomes a real separator and the
+// request 404s. Keeping the name free of URL metacharacters keeps every
+// caller safe however it embeds the name. Dropping the prefix
 // costs no uniqueness: two children of one tunnel differ in at least one
 // network address.
 func tunnelChildName(tunnel, localSel, remoteSel string) string {

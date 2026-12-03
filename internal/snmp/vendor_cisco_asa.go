@@ -22,8 +22,6 @@ import (
 //   - VPN tunnel enumeration (CISCO-IPSEC-FLOW-MONITOR-MIB /
 //     CISCO-REMOTE-ACCESS-MONITOR-MIB): per-tunnel index semantics vary too
 //     much between platforms and code trains to hard-code here.
-//   - Hardware sensors (CISCO-ENVMON-MIB / ENTITY-SENSOR-MIB): availability
-//     differs per ASA hardware generation.
 //   - Enterprise trap OIDs: ASA failover/IPS notifications are not uniformly
 //     enabled; standard linkUp/linkDown traps flow through the generic path.
 var (
@@ -149,14 +147,6 @@ func extractCiscoASAVersion(sysDescr string) string {
 func (c *CiscoASAProfile) VPNBaseOID() string { return "" }
 
 func (c *CiscoASAProfile) ParseVPNStatus(_ []gosnmp.SnmpPDU) []models.VPNStatus {
-	return nil
-}
-
-// Hardware sensors: deliberately unsupported — see the omission note above.
-
-func (c *CiscoASAProfile) HWSensorBaseOID() string { return "" }
-
-func (c *CiscoASAProfile) ParseHardwareSensors(_ []gosnmp.SnmpPDU) []models.HardwareSensor {
 	return nil
 }
 

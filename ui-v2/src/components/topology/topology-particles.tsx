@@ -7,29 +7,22 @@ import { usePrefersReducedMotion } from '@/lib/use-reduced-motion';
 /**
  * The traffic particles.
  *
- * Ports V1's particle system (cmd/api/static/js/diagram-cytoscape.js:1041-1239,
- * `startParticles` / `addParticlePair` / `stopParticles`): dots travelling along
- * the live edges of the map, so a link that carries traffic is visibly
- * different from a link that is merely up.
+ * Dots travelling along the live edges of the map, so a link that carries
+ * traffic is visibly different from a link that is merely up. The edge model
+ * is `kind: 'connection' | 'tunnel'` plus the bundle flags.
  *
- * This is a REIMPLEMENTATION, not a transcription. V1's version branched on
- * edge data keys that V2 does not have - `edgeType` ('tunnel-bundle',
- * 'sublane', 'offnet', 'pipe-bg'), `connType`, `tunnelHalf`, `tunnelPeerId`,
- * `childConns`. V2's edge model is `kind: 'connection' | 'tunnel'` plus the
- * bundle flags, so the V1 branches have no equivalent to copy.
- *
- * What is kept from V1:
+ * The rules:
  * - a canvas layer over the graph, sized to the device pixel ratio, with
  *   `pointer-events: none` so it never steals a click;
  * - particles only on edges that are UP (`status === 'up'`) and not hidden;
  * - a bidirectional pair per edge - a bright forward dot and a dimmer,
  *   smaller return dot;
- * - a hard cap on the particle count (V1: 80);
+ * - a hard cap on the particle count (80);
  * - the particle follows the edge's actual curve, not a straight chord;
- * - the loop is torn down on unmount (V1's `stopParticles`).
+ * - the loop is torn down on unmount.
  */
 
-/** V1's cap. */
+/** The cap: a large map must not spend its frame budget on dots. */
 const MAX_PARTICLES = 80;
 
 interface Particle {
@@ -116,8 +109,7 @@ export function TopologyParticles({ cy, hostRef, max = MAX_PARTICLES }: Topology
     };
     resize();
 
-    // V1's addParticlePair: a bright forward dot and a dimmer, smaller
-    // return dot.
+    // A bright forward dot and a dimmer, smaller return dot.
     const addPair = (edge: EdgeSingular, colour: string) => {
       if (particles.length >= max) return;
       particles.push({

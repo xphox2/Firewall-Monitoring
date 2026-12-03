@@ -230,8 +230,8 @@ describe('maintenanceStatus', () => {
   });
 
   it('reads a recurring window with an unusable rule as recurring, never active', () => {
-    // The server's ActiveAt never activates it; the classic console still
-    // labelled it by its recurring flag.
+    // The server's ActiveAt never activates it; it is still labelled by its
+    // recurring flag, so the operator can find and fix it.
     const broken = { ...window, recurring: true, recur_rule: 'yearly' };
     expect(maintenanceStatus(broken, new Date('2026-12-01T11:00:00Z'), NY)).toBe('recurring');
   });

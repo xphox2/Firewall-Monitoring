@@ -622,7 +622,8 @@ type NetEventRollupDay struct {
 }
 
 // NetEventRollupDirection is one direction's SUM(hits) over the window. The
-// int16 is the raw rollup direction so the UI labels it via enums.js DIRECTION.
+// int16 is the raw rollup direction; the console labels it (DIRECTION_NAMES in
+// ui-v2/src/lib/events.ts, pinned to enums.go by TestConsoleEventLabelsMirrorTheEnums).
 type NetEventRollupDirection struct {
 	Direction int16 `json:"direction"`
 	Hits      int64 `json:"hits"`

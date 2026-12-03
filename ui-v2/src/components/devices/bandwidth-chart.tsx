@@ -17,8 +17,7 @@ import {
  *
  * Shared by every chart that draws a link's traffic - the device page, the
  * connection detail, the per-tunnel and per-interface charts of a connection
- * and of the map - so the three views read the same everywhere, as V1's one
- * `FwmonBwChart` did.
+ * and of the map - so the three views read the same everywhere.
  */
 export function BandwidthViewToggle({
   view,
@@ -65,10 +64,9 @@ export function BandwidthViewToggle({
 /**
  * The bandwidth chart of one interface or one tunnel.
  *
- * V1's chart had three views — Throughput, Transfer and Combined — a
- * drag-to-zoom that re-queried the server, and a notice with Retry when the
- * request failed (cmd/api/static/js/admin-bw-chart.js and
- * admin-device-detail.js, `bwControlsHtml`). V2 drew the rate only.
+ * Three views — Throughput, Transfer and Combined — a drag-to-zoom that
+ * re-queries the server, and a notice with Retry when the request fails.
+ * The rate alone hid how much a link actually moved.
  *
  * The chart owns no state: the view, the zoom and the query belong to the
  * page, so an expanded row keeps its view while the data refreshes.

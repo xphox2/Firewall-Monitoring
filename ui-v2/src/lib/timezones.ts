@@ -10,7 +10,7 @@ import { isSupportedTimezone, normalizeTimezone } from './display-timezone';
  * against the runtime's own zone database before it can be saved.
  */
 
-/** The zones the classic console offered, west to east. */
+/** The zones offered, west to east. */
 export const TIMEZONE_CHOICES = [
   'Pacific/Midway',
   'Pacific/Honolulu',

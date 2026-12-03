@@ -40,7 +40,7 @@ export interface RuleSeed {
   ack_alert_id?: number;
 }
 
-/** The stash the Alerts page leaves (the legacy console's shape). */
+/** The stash the Alerts page leaves (see lib/rule-prefill). */
 export interface RuleHandoff {
   action?: string;
   rule?: RuleSeed | null;

@@ -30,7 +30,7 @@ export interface LocalId {
   value: string;
 }
 
-export interface EndpointSpec {
+interface EndpointSpec {
   device_id: number;
   vendor: string;
   peer_ip: string;
@@ -63,7 +63,7 @@ export interface TunnelIntent {
 /** The mask the server uses for a stored PSK. */
 export const PSK_MASK = '********';
 
-/** V1's hardcoded values. Omitting them raises spurious warnings. */
+/** The values every tunnel is sent with. Omitting them raises spurious warnings. */
 export const DPD_DEFAULT = { delay_secs: 30, timeout_secs: 0 };
 export const MSS_CLAMP_DEFAULT = 1350;
 
@@ -83,7 +83,7 @@ export interface Profile {
   child_lifetime_secs: number;
 }
 
-export interface CapabilityDescriptor {
+interface CapabilityDescriptor {
   vendor: string;
   ike_versions: string[];
   modes: string[];
@@ -115,7 +115,7 @@ export interface Finding {
   subject?: string;
 }
 
-export interface EndPreview {
+interface EndPreview {
   end: number;
   vendor: string;
   /** The rendered native configuration, redacted. */
@@ -325,8 +325,8 @@ export function restoreCrypto(
  * The default local identity.
  *
  * The server has NO default: an empty identity is a BLOCKING finding
- * (`id_missing`), so the console has to supply one. V1 used `fwm-<uuid>`
- * for an fqdn and the peer IP for an ip.
+ * (`id_missing`), so the console has to supply one: `fwm-<uuid>` for an
+ * fqdn and the peer IP for an ip.
  */
 export function defaultIdentity(
   type: string,
@@ -369,11 +369,10 @@ function isIPv4Octet(part: string): boolean {
 /**
  * Whether a value is an IPv6 address.
  *
- * The legacy console accepted an IPv6 address for an `ip`-type IKE identity
- * (admin-ipsec.js:761-762 - `isIPv4(val) || looksIPv6(val)`), and the server
- * does too (internal/ipsec/validation.go validateIdentity, net.ParseIP). The
- * V2 console accepted a dotted quad only, so a tunnel with an IPv6 identity
- * could not be authored from it at all.
+ * The server accepts an IPv6 address for an `ip`-type IKE identity
+ * (internal/ipsec/validation.go validateIdentity, net.ParseIP). Accepting a
+ * dotted quad only meant a tunnel with an IPv6 identity could not be
+ * authored at all.
  *
  * An identity error blocks the wizard, so this must not refuse what the
  * server takes. It follows net.ParseIP:
@@ -536,9 +535,9 @@ export interface IpsecTunnelEndpoints {
  * A/B is an authoring choice: the same pair picked the other way round is
  * the same pair, so the comparison is on the SORTED ids.
  *
- * A second tunnel between the same pair is allowed - the legacy console says
- * so ("A second one is allowed, but check this is not a duplicate") - so this
- * is a WARNING, never a block.
+ * A second tunnel between the same pair is allowed ("A second one is
+ * allowed, but check this is not a duplicate"), so this is a WARNING, never
+ * a block.
  */
 export function duplicateTunnelPartners(
   tunnels: IpsecTunnelEndpoints[] | undefined | null,
@@ -645,7 +644,7 @@ export function isAeadCipher(enc: string): boolean {
  *
  * The wizard once filled in only the IKE half, so `esp` and `ike.prf` stayed
  * empty, the server answered `encryption_unsupported` / `prf_unsupported`,
- * and a Custom tunnel could never be created. The rules are V1's:
+ * and a Custom tunnel could never be created. The rules:
  *
  * - ESP follows the IKE cipher and integrity (the same proposal both phases);
  * - an AEAD (GCM) cipher carries no separate integrity, in either phase;
@@ -701,8 +700,8 @@ export function changeCustomCrypto(
  *
  * Two things are easy to get wrong and both are load-bearing:
  *
- * - `enabled`, `dpd` and `mss_clamp` are always sent. V1 hardcoded them, and
- *   omitting any of them raises a spurious warning (`dpd_off`, `mss_unset`)
+ * - `enabled`, `dpd` and `mss_clamp` are always sent: omitting any of them
+ *   raises a spurious warning (`dpd_off`, `mss_unset`)
  *   — and `enabled` omitted is FALSE, which would save the tunnel DISABLED.
  * - `mode` comes from the vendors' intersection, never a hardcoded default.
  *   OPNsense supports policy-based only, so a hardcoded "route-based" would

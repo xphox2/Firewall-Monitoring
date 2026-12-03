@@ -20,7 +20,7 @@ function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 }
 
-export interface CapabilityFeature {
+interface CapabilityFeature {
   name: string;
   fields: string[];
 }

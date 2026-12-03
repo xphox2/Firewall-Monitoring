@@ -26,7 +26,7 @@ import { browserPasskeyLoginDeps, createPasskeyLogin, type PasskeyLogin } from '
  */
 
 /** Where "Review passkeys" goes: the console's own profile. */
-export const PROFILE_PASSKEYS_PATH = '/admin/v2/configuration/system?tab=profile';
+const PROFILE_PASSKEYS_PATH = '/admin/v2/configuration/system?tab=profile';
 
 type Step = 'password' | 'totp' | 'notices';
 

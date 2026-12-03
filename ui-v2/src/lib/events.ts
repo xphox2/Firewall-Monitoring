@@ -1,8 +1,7 @@
 import { bucketToMs } from './time-buckets';
 
-// Mirrors internal/normalize/enums.go (TestEnumsJSMirror keeps the classic
-// console's enums.js in lockstep; V2 carries only the labels it displays).
-export const CLASS_NAMES: Record<number, string> = {
+// Mirrors internal/normalize/enums.go: only the labels the console displays.
+const CLASS_NAMES: Record<number, string> = {
   4001: 'Network',
   2004: 'Finding',
   3002: 'Auth',
@@ -48,7 +47,7 @@ export const ACTIVITY_NAMES: Record<number, string> = {
   59: 'Software',
 };
 
-export const ACTION_NAMES: Record<number, string> = {
+const ACTION_NAMES: Record<number, string> = {
   0: 'Unknown',
   1: 'Allow',
   2: 'Deny',
@@ -57,7 +56,7 @@ export const ACTION_NAMES: Record<number, string> = {
   99: 'Other',
 };
 
-export const DIRECTION_NAMES: Record<number, string> = {
+const DIRECTION_NAMES: Record<number, string> = {
   0: 'Unknown',
   1: 'Inbound',
   2: 'Outbound',
@@ -68,7 +67,7 @@ export const DIRECTION_NAMES: Record<number, string> = {
 // CEF severity, 0-10: the normalized store's scale (info→2, low→3,
 // medium/warning→5, high→7, critical→9). Not OCSF — the class ids follow OCSF,
 // severity does not.
-export const SEVERITY_NAMES: Record<number, string> = {
+const SEVERITY_NAMES: Record<number, string> = {
   0: 'Unknown',
   1: 'Info',
   2: 'Info',
@@ -117,23 +116,6 @@ export interface EventBucket {
 
 function bucketTime(row: EventBucket): number | null {
   return bucketToMs(row.hour ?? row.day ?? '');
-}
-
-/** {hour|day, bytes_in, bytes_out} → bits per second (both directions). */
-export function eventBytesSeries(
-  rows: EventBucket[] | undefined,
-  seconds: number,
-): { timestamps: number[]; values: number[] } {
-  const width = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
-  const points: Array<{ ts: number; bps: number }> = [];
-  for (const row of rows ?? []) {
-    const ts = bucketTime(row);
-    if (ts == null) continue;
-    const bytes = (Number(row.bytes_in) || 0) + (Number(row.bytes_out) || 0);
-    points.push({ ts, bps: width > 0 ? (bytes * 8) / width : 0 });
-  }
-  points.sort((a, b) => a.ts - b.ts);
-  return { timestamps: points.map((p) => p.ts), values: points.map((p) => p.bps) };
 }
 
 /** Generic stats TimeBucket {bucket,count} → counts (syslog/trap/alerts). */

@@ -103,7 +103,7 @@ export function AlertDetailDrawer({
   // The detections whose sampled packets are open.
   const [openSamples, setOpenSamples] = useState<Set<number>>(new Set());
   // A detection row stores bare addresses; the country flag and ASN come from
-  // the shared GeoIP lookup, as the classic console enriched the same rows.
+  // the shared GeoIP lookup, so a detection reads like any other address row.
   const detectionAddresses = useMemo(
     () => detections.flatMap((detection) => [detection.src_addr, detection.dst_addr]),
     [detections],
@@ -221,8 +221,7 @@ export function AlertDetailDrawer({
    *
    * The editor is the review step: the operator sees the matcher, the scope
    * and the layer the rule lands in before anything is saved. The rule
-   * travels in sessionStorage (one-shot), the way the legacy console passed
-   * it, and the editor opens pre-filled.
+   * travels in sessionStorage (one-shot), and the editor opens pre-filled.
    */
   const handOff = (prefill: RulePrefill) => {
     if (!storeRulePrefill(prefill)) {
@@ -277,8 +276,8 @@ export function AlertDetailDrawer({
   const suppressible = isSuppressibleAlertType(alert?.alert_type);
   const isDigest = isDigestAlertType(alert?.alert_type);
   const isOpen = state === 'open' || state === 'snoozed';
-  // The legacy console showed the block when ANY of the three is set: a
-  // threshold with no metric name is still worth reading.
+  // The block shows when ANY of the three is set: a threshold with no
+  // metric name is still worth reading.
   const hasMetric = Boolean(alert && (alert.metric_name || alert.threshold || alert.current_value));
 
   const toggleSamples = (id: number) =>

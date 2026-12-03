@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -115,9 +116,32 @@ var legacyPages = []string{
 	"/admin/irc",
 }
 
+// TestLegacyConsolePages_ListMatchesTheRoutes: the table the tests walk names
+// exactly the registered routes — the same 25 paths, with each concrete id
+// standing for its `:id` segment — so a route added to one list and not the
+// other fails here instead of going untested.
 func TestLegacyConsolePages_ListMatchesTheRoutes(t *testing.T) {
-	if len(legacyConsolePages) != 25 || len(legacyPages) != 25 {
-		t.Fatalf("want 25 legacy pages, registered %d and tested %d", len(legacyConsolePages), len(legacyPages))
+	registered := map[string]bool{}
+	for _, p := range legacyConsolePages {
+		registered["/admin"+p] = true
+	}
+	idSegment := regexp.MustCompile(`/[0-9]+$`)
+	tested := map[string]bool{}
+	for _, p := range legacyPages {
+		tested[idSegment.ReplaceAllString(p, "/:id")] = true
+	}
+	if len(registered) != 25 || len(legacyConsolePages) != 25 {
+		t.Errorf("legacyConsolePages registers %d distinct paths (%d entries), want 25", len(registered), len(legacyConsolePages))
+	}
+	for p := range registered {
+		if !tested[p] {
+			t.Errorf("%s is registered as a redirect but the tests never request it", p)
+		}
+	}
+	for p := range tested {
+		if !registered[p] {
+			t.Errorf("%s is tested but not registered as a redirect", p)
+		}
 	}
 }
 
@@ -142,8 +166,8 @@ func TestLegacyConsolePages_RedirectToTheConsole(t *testing.T) {
 				if chain[0].code != http.StatusFound || chain[0].location != want {
 					t.Fatalf("first hop = %d %q, want 302 %q", chain[0].code, chain[0].location, want)
 				}
-				if chain[1].code != http.StatusOK || !strings.Contains(chain[1].body, `id="v2-root"`) {
-					t.Fatalf("console page = %d, want 200 with the console shell", chain[1].code)
+				if chain[1].target != want || chain[1].code != http.StatusOK || !strings.Contains(chain[1].body, `id="v2-root"`) {
+					t.Fatalf("console page = %d at %q, want 200 with the console shell at %q", chain[1].code, chain[1].target, want)
 				}
 			})
 
@@ -190,6 +214,94 @@ func TestLegacyConsolePages_RedirectDetails(t *testing.T) {
 	if rec.Code == http.StatusFound {
 		t.Errorf("POST /admin/devices was redirected (Location %q); only page loads move", rec.Header().Get("Location"))
 	}
+}
+
+// TestLegacyConsolePages_TrailingSlash: `/admin/` is not a route; gin's
+// trailing-slash redirect sends it to `/admin` (301), which then moves to the
+// console like every other old page.
+func TestLegacyConsolePages_TrailingSlash(t *testing.T) {
+	r, session := consoleRouter(t)
+	chain := follow(t, r, "/admin/", session)
+	if len(chain) != 3 {
+		t.Fatalf("chain = %+v, want trailing-slash redirect, console redirect, console", chain)
+	}
+	if chain[0].code != http.StatusMovedPermanently || chain[0].location != "/admin" {
+		t.Errorf("first hop = %d %q, want 301 /admin", chain[0].code, chain[0].location)
+	}
+	if chain[1].code != http.StatusFound || chain[1].location != "/admin/v2" {
+		t.Errorf("second hop = %d %q, want 302 /admin/v2", chain[1].code, chain[1].location)
+	}
+	if chain[2].target != "/admin/v2" || chain[2].code != http.StatusOK || !strings.Contains(chain[2].body, `id="v2-root"`) {
+		t.Errorf("last hop = %d at %q, want the console shell at /admin/v2", chain[2].code, chain[2].target)
+	}
+}
+
+// TestLegacyConsolePages_HostileIDsStayInTheConsole: the id segment is copied
+// into the Location, so an id a browser would treat as a path step must not
+// walk the redirect out of /admin/v2. A browser resolves an encoded dot
+// segment (%2E%2E) as ".." (WHATWG URL), and some treat a backslash as a
+// slash; either way the target must still be a console page.
+func TestLegacyConsolePages_HostileIDsStayInTheConsole(t *testing.T) {
+	r, _ := consoleRouter(t)
+	for _, tc := range []struct {
+		target string
+		// An encoded slash never matches the one-segment :id route, so gin
+		// answers 404 and there is no Location to check.
+		redirected bool
+	}{
+		{"/admin/devices/%2E%2E", true},
+		{"/admin/devices/%2e%2e", true},
+		{"/admin/connections/%2E%2E", true},
+		{"/admin/devices/%5C", true},
+		{"/admin/devices/%5C%5Cexample.com", true},
+		{"/admin/devices/%2F%2Fexample.com", false},
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+		loc := rec.Header().Get("Location")
+		if !tc.redirected {
+			if loc != "" {
+				t.Errorf("%s: redirected to %q, want no redirect", tc.target, loc)
+			}
+			continue
+		}
+		if rec.Code != http.StatusFound || !strings.HasPrefix(loc, "/admin/v2/") {
+			t.Errorf("%s: %d %q, want a 302 under /admin/v2/", tc.target, rec.Code, loc)
+			continue
+		}
+		if got := browserResolvedPath(t, loc); got != "/admin/v2" && !strings.HasPrefix(got, "/admin/v2/") {
+			t.Errorf("%s: Location %q resolves to %q in a browser, outside the console", tc.target, loc, got)
+		}
+	}
+}
+
+// browserResolvedPath resolves a same-origin Location the way a browser does
+// before requesting it: an encoded dot segment counts as a dot segment, and a
+// backslash (raw or encoded) as a path separator.
+func browserResolvedPath(t *testing.T, loc string) string {
+	t.Helper()
+	u, err := url.Parse(loc)
+	if err != nil {
+		t.Fatalf("Location %q does not parse: %v", loc, err)
+	}
+	if u.Host != "" || u.Scheme != "" {
+		t.Fatalf("Location %q leaves the site", loc)
+	}
+	p := u.EscapedPath()
+	p = strings.NewReplacer(`\`, "/", "%5C", "/", "%5c", "/").Replace(p)
+	var out []string
+	for _, seg := range strings.Split(p, "/")[1:] {
+		switch strings.ToLower(seg) {
+		case "..", "%2e%2e", ".%2e", "%2e.":
+			if len(out) > 0 {
+				out = out[:len(out)-1]
+			}
+		case ".", "%2e":
+		default:
+			out = append(out, seg)
+		}
+	}
+	return "/" + strings.Join(out, "/")
 }
 
 // TestConsoleRoutes_StillServed: the console, the sign-in page and the admin

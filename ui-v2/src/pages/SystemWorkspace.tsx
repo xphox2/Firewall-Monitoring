@@ -18,7 +18,14 @@ import {
   FileDown,
   Lock,
 } from 'lucide-react';
-import { apiFetch, ApiError, hasMinRole, setSuppressAuthRedirect, SystemSetting } from '@/lib/api';
+import {
+  apiFetch,
+  ApiError,
+  hasMinRole,
+  setSuppressAuthRedirect,
+  SystemSetting,
+  withAuthRedirectHold,
+} from '@/lib/api';
 import { cn, formatDate, formatDateTime, formatRelativeTime } from '@/lib/utils';
 import { roleGate, roleRequirement, useSession } from '@/lib/role-gate';
 import { leaveGuardMessage, useLeaveGuard } from '@/lib/leave-guard';
@@ -377,10 +384,24 @@ function UsersRbacSubTab() {
   });
 
   const removePasskeysMutation = useMutation({
-    mutationFn: async (id: number) =>
-      apiFetch(`/admin/api/users/${id}/passkeys`, { method: 'DELETE' }),
-    onSuccess: () => {
-      toast({ title: 'Passkeys removed', variant: 'info' });
+    mutationFn: async (id: number) => {
+      const call = () => apiFetch(`/admin/api/users/${id}/passkeys`, { method: 'DELETE' });
+      // Your OWN passkeys: the server bumps your token version and re-issues
+      // this session in the response, the same as removing one on the
+      // Profile page. The 401 redirect is held for the call so a background
+      // poll caught between the two does not sign you out. Your own row
+      // hides the button once the session is known, but before it loads
+      // every row offers it, so an unknown session is held too (a hold
+      // around another user's removal changes nothing: this session stays
+      // valid throughout).
+      return !me || id === me.id ? withAuthRedirectHold(call) : call();
+    },
+    onSuccess: (_data, id) => {
+      toast({
+        title: 'Passkeys removed',
+        description: id === me?.id ? 'Your other sessions were signed out.' : undefined,
+        variant: 'info',
+      });
       setUserToClearPasskeys(null);
       queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     },
@@ -741,7 +762,11 @@ function UsersRbacSubTab() {
           if (!open) setUserToClearPasskeys(null);
         }}
         title={`Remove every passkey for ${userToClearPasskeys?.username ?? ''}?`}
-        description="Their registered passkeys stop working and their sessions are revoked. They can register new ones after signing in." 
+        description={
+          userToClearPasskeys && userToClearPasskeys.id === me?.id
+            ? 'Your registered passkeys stop working and your other sessions are signed out; this session stays signed in. Your password keeps working.'
+            : 'Their registered passkeys stop working and their sessions are revoked. They can register new ones after signing in.'
+        }
         confirmLabel="Remove passkeys"
         destructive
         pending={removePasskeysMutation.isPending}
@@ -1768,7 +1793,7 @@ function EmailReportsSubTab() {
   const [previewLayout, setPreviewLayout] = useState<ReportLayout>('web');
 
   /*
-   * The report is built inline, as the classic console did, and rebuilt when
+   * The report is built inline, and rebuilt when
    * the period, theme or layout changes - after a short pause, so stepping
    * through the choices builds once. `applied` is the choice the build is
    * for; the controls above may run ahead of it for that pause.
@@ -1883,8 +1908,7 @@ function EmailReportsSubTab() {
    * falls back to `daily` when the field is absent (handlers_reports.go:176).
    * The button used to post no body at all, so a weekly report could never
    * be sent on demand - the operator asked for the weekly digest and got
-   * the daily one. The classic console sent `period()` - the same value its
-   * preview used - and so does this.
+   * the daily one. It sends the period the preview uses.
    */
   const sendNowMutation = useMutation({
     mutationFn: async (period: 'daily' | 'weekly') =>
@@ -1916,9 +1940,8 @@ function EmailReportsSubTab() {
   /**
    * The PDF export.
    *
-   * There is NO server-side PDF: the legacy console printed the preview
-   * iframe, which is why the report HTML carries the print stylesheet. So
-   * the PDF is the browser's own print-to-PDF of the preview.
+   * There is NO server-side PDF: the report HTML carries a print stylesheet,
+   * and the PDF is the browser's own print-to-PDF of the preview iframe.
    */
   const exportPdf = () => {
     const report = reportOnScreen();
@@ -1963,8 +1986,8 @@ function EmailReportsSubTab() {
   /**
    * The HTML export.
    *
-   * The legacy console downloaded the report as a file. It is a Blob of the
-   * same HTML the preview renders.
+   * The report downloaded as a file: a Blob of the same HTML the preview
+   * renders.
    */
   const exportHtml = () => {
     const report = reportOnScreen();
@@ -2728,8 +2751,8 @@ function MyProfileSubTab() {
    *
    * A typo in the new password ends every session of the account
    * (handlers_auth.go bumps the token version) and the operator is locked
-   * out. The classic console asked for the field twice and compared the two
-   * values before it sent anything.
+   * out. So the field is asked for twice and the two values are compared
+   * before anything is sent.
    */
   const confirmProvided = confirmPassword.length > 0;
   const passwordsMatch = newPassword.length > 0 && newPassword === confirmPassword;

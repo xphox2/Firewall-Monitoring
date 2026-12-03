@@ -120,7 +120,7 @@ describe('normalisers', () => {
 });
 
 describe('gates', () => {
-  it('match the legacy console row actions', () => {
+  it('allow each row action only in the statuses that support it', () => {
     expect(canDeploy('draft')).toBe(true);
     expect(canDeploy('rolled_back')).toBe(true);
     expect(canDeploy('up')).toBe(false);

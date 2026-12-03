@@ -7,25 +7,6 @@ export interface SkeletonProps {
 }
 
 /**
- * The shape-preserving placeholder.
- *
- * Ports V1's `.dash-skeleton` (cmd/api/static/css/admin-design-system.css:
- * 1392-1405). V1's comment says it best: module bodies show their SHAPE while
- * the first payload is still in flight, rather than the whole grid collapsing
- * to one centred spinner. The second and third bars are narrower and start
- * later, so the block reads as content rather than as a progress indicator.
- */
-export function Skeleton({ rows = 3, className }: SkeletonProps) {
-  return (
-    <div className={cn('dash-skeleton', className)} aria-hidden="true">
-      {Array.from({ length: Math.max(1, rows) }, (_, i) => (
-        <span key={i} />
-      ))}
-    </div>
-  );
-}
-
-/**
  * The table-row placeholder.
  *
  * This is what `<ResponsiveDataView>` already rendered - five 40px rows with
@@ -50,25 +31,6 @@ export function SkeletonStat({ className }: { className?: string }) {
     <div className={cn('space-y-2', className)} aria-hidden="true">
       <div className="h-2.5 w-16 rounded bg-bg-panel animate-pulse motion-reduce:animate-none" />
       <div className="h-6 w-20 rounded bg-bg-panel animate-pulse motion-reduce:animate-none" />
-    </div>
-  );
-}
-
-/**
- * The chart-area placeholder: a block the same height as the chart it stands
- * in for, so the page does not jump when the real chart arrives.
- */
-export function SkeletonChart({ height = 220, className }: { height?: number; className?: string }) {
-  return (
-    <div
-      className={cn(
-        'flex items-center justify-center rounded-lg border border-border bg-bg-panel',
-        className,
-      )}
-      style={{ height }}
-      aria-hidden="true"
-    >
-      <Skeleton rows={3} className="w-full max-w-xs px-4" />
     </div>
   );
 }

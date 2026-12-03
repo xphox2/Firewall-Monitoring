@@ -8,11 +8,10 @@ import {
 /**
  * The tiles above the device page's tabs.
  *
- * V1 drew them in the device detail page's header, and only for the fields
- * the device actually reports (cmd/api/static/js/admin-device-detail.js:
- * 336-420). V2 had them on the Resources tab only, so the numbers a device
- * page is opened FOR — how many sessions, how long since the reboot — were
- * one click away.
+ * They sit in the device page's header, and only for the fields the device
+ * actually reports. On the Resources tab the numbers a device page is
+ * opened FOR — how many sessions, how long since the reboot — were one
+ * click away.
  */
 export function DeviceHeaderStats({
   status,

@@ -10,8 +10,8 @@ import {
 const TYPES = ['CPU_HIGH', 'SFLOW_SECURITY_DIGEST'];
 
 describe('parseAlertUrlFilters', () => {
-  it('reads the filters the legacy console used', () => {
-    // The key names are the legacy console's (admin-main.js:5085-5109).
+  it('reads the filters from the query string', () => {
+    // The key names are the ones links already in circulation carry.
     const filters = parseAlertUrlFilters(
       '?device_id=7&site_id=3&alert_type=CPU_HIGH&severity=critical&acknowledged=true',
       { alertTypes: TYPES },

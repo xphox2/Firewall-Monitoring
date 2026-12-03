@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -248,45 +249,6 @@ func TestFixtures_Hygiene(t *testing.T) {
 	}
 }
 
-// TestEnumsJSMirror: cmd/api/static/js/enums.js carries the same names and
-// values as enums.go.
-func TestEnumsJSMirror(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("../../cmd/api/static/js/enums.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	js := string(raw)
-	pair := regexp.MustCompile(`([a-z_]+):\s*(\d+)`)
-	for table, want := range EnumTables() {
-		start := strings.Index(js, table+": {")
-		if start < 0 {
-			t.Errorf("enums.js: table %s missing", table)
-			continue
-		}
-		body := js[start+len(table)+3:]
-		body = body[:strings.Index(body, "}")]
-		got := map[string]int64{}
-		for _, m := range pair.FindAllStringSubmatch(body, -1) {
-			var v int64
-			for _, c := range m[2] {
-				v = v*10 + int64(c-'0')
-			}
-			got[m[1]] = v
-		}
-		for name, v := range want {
-			if gv, ok := got[name]; !ok || gv != v {
-				t.Errorf("enums.js %s.%s = %d/%v, Go says %d", table, name, gv, ok, v)
-			}
-		}
-		for name := range got {
-			if _, ok := want[name]; !ok {
-				t.Errorf("enums.js %s.%s has no Go counterpart", table, name)
-			}
-		}
-	}
-}
-
 func TestRuleKey(t *testing.T) {
 	t.Parallel()
 	id := int64(12)
@@ -486,4 +448,64 @@ func TestNormalize_UnknownVendorIsGeneric(t *testing.T) {
 	if out.Kind != OutcomeOK || ev.Class != ClassNetwork || ev.SrcIP.String() != "192.0.2.10" || ev.DstPort == nil || *ev.DstPort != 443 {
 		t.Fatalf("generic kv: %s %q class=%v src=%v dst_port=%v", out.Kind, out.Reason, ev.Class, ev.SrcIP, ev.DstPort)
 	}
+}
+
+// TestConsoleEventLabelsMirrorTheEnums: the console labels the normalized
+// event columns by id (ui-v2/src/lib/events.ts). An id the server stores but
+// the console does not list renders as a bare number; an id the console lists
+// that the server never stores is a stale label. Both sides must carry the
+// same ids for every enum the console shows.
+func TestConsoleEventLabelsMirrorTheEnums(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../ui-v2/src/lib/events.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := string(raw)
+	ids := func(table string) map[int64]bool {
+		t.Helper()
+		m := regexp.MustCompile(`(?s)(?:export )?const ` + table + `: Record<number, string> = \{(.*?)\n\};`).FindStringSubmatch(ts)
+		if m == nil {
+			t.Fatalf("events.ts: %s not found", table)
+		}
+		out := map[int64]bool{}
+		for _, p := range regexp.MustCompile(`(?m)^\s*(\d+):`).FindAllStringSubmatch(m[1], -1) {
+			v, perr := strconv.ParseInt(p[1], 10, 64)
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			out[v] = true
+		}
+		return out
+	}
+	for _, c := range []struct {
+		table string
+		want  map[int64]bool
+	}{
+		{"CLASS_NAMES", enumIDs(classNames)},
+		{"ACTIVITY_NAMES", enumIDs(activityNames)},
+		{"ACTION_NAMES", enumIDs(actionNames)},
+		{"DIRECTION_NAMES", enumIDs(directionNames)},
+	} {
+		want, got := c.want, ids(c.table)
+		for id := range want {
+			if !got[id] {
+				t.Errorf("events.ts %s has no label for id %d, which enums.go stores", c.table, id)
+			}
+		}
+		for id := range got {
+			if !want[id] {
+				t.Errorf("events.ts %s labels id %d, which enums.go does not define", c.table, id)
+			}
+		}
+	}
+}
+
+// enumIDs returns the ids an enum name map defines.
+func enumIDs[K ~int16](names map[K]string) map[int64]bool {
+	out := make(map[int64]bool, len(names))
+	for k := range names {
+		out[int64(k)] = true
+	}
+	return out
 }

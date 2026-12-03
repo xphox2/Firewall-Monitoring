@@ -33,7 +33,7 @@ export interface ConnectionRecord {
  * server's, and it is also the AUDIT-184 guard: connection_type is rendered
  * by the badge helpers, so anything outside the list is rejected.
  */
-export const CONNECTION_TYPES = [
+const CONNECTION_TYPES = [
   'ipsec',
   'ssl',
   'gre',

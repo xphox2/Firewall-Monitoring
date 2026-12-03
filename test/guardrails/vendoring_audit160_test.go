@@ -2,41 +2,53 @@ package guardrails
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 // TestVendoredLibrariesPinned_AUDIT160 pins the provenance record for the
 // committed, pre-minified browser libraries: VENDOR.md must list each library
-// with a version, and package.json must carry the matching version pins. Guards
-// against a vendored lib being added/refreshed without recording where it came
-// from or which version it is.
+// with its version, and every third-party file under cmd/api/static/{js,css}
+// must have a row. Guards against a vendored lib being added/refreshed without
+// recording where it came from or which version it is.
 func TestVendoredLibrariesPinned_AUDIT160(t *testing.T) {
 	vendor, err := os.ReadFile("../../cmd/api/static/js/VENDOR.md")
 	if err != nil {
 		t.Fatalf("read VENDOR.md: %v", err)
 	}
 	v := string(vendor)
-	for _, lib := range []string{"Chart.js", "chartjs-plugin-zoom", "Cytoscape.js", "GridStack.js", "Plot"} {
-		if !strings.Contains(v, lib) {
-			t.Errorf("VENDOR.md does not document %q (AUDIT-160).", lib)
+	for lib, ver := range map[string]string{
+		"Chart.js":            "4.4.7",
+		"chartjs-plugin-zoom": "2.0.1",
+		"GridStack.js":        "10.3.1",
+	} {
+		if !strings.Contains(v, "| "+lib+" | "+ver+" |") {
+			t.Errorf("VENDOR.md does not pin %s at %s (AUDIT-160).", lib, ver)
 		}
 	}
-	// Each documented version must also be pinned in package.json.
-	pkg, err := os.ReadFile("../../package.json")
-	if err != nil {
-		t.Fatalf("read package.json: %v", err)
+
+	// Every file in the two asset directories is either a vendored library
+	// with a VENDOR.md row or one of the project's own files.
+	own := map[string]bool{
+		"js/public-dashboard.js": true,
+		"js/README.md":           true,
+		"js/VENDOR.md":           true,
+		"css/admin-fonts.css":    true,
 	}
-	p := string(pkg)
-	if !strings.Contains(p, "vendoredBrowserLibraries") {
-		t.Error("package.json missing the vendoredBrowserLibraries pins (AUDIT-160).")
-	}
-	for _, ver := range []string{"4.4.7", "2.0.1", "3.30.4", "10.3.1", "1.6.31"} {
-		if !strings.Contains(p, ver) {
-			t.Errorf("package.json missing vendored version pin %q (AUDIT-160).", ver)
+	for _, dir := range []string{"js", "css"} {
+		entries, err := os.ReadDir(filepath.Join("../../cmd/api/static", dir))
+		if err != nil {
+			t.Fatalf("read cmd/api/static/%s: %v", dir, err)
 		}
-		if !strings.Contains(v, ver) {
-			t.Errorf("VENDOR.md missing version %q that package.json pins (AUDIT-160): keep them in sync.", ver)
+		for _, e := range entries {
+			rel := dir + "/" + e.Name()
+			if own[rel] {
+				continue
+			}
+			if !strings.Contains(v, "| `"+rel+"` |") {
+				t.Errorf("cmd/api/static/%s has no VENDOR.md row (AUDIT-160): record its library, version and upstream, or list it as the project's own file in this test.", rel)
+			}
 		}
 	}
 }

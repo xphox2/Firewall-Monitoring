@@ -507,7 +507,7 @@ type AlertFilter struct {
 	// bucket; "" = any. The caller validates a numeric value.
 	//
 	// It was missing, so "Select all N matching" under a site filter reached
-	// every site: the classic console sent site_id, this filter dropped it.
+	// every site: the console sent site_id, this filter dropped it.
 	SiteID string
 }
 

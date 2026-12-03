@@ -62,7 +62,7 @@ export interface IpsecEndFormProps {
 }
 
 /**
- * The findings shown under one field (the classic wizard's anchors): red for
+ * The findings shown under the field they are about: red for
  * a blocking one, amber for a warning.
  */
 export function FieldFindings({ id, findings }: { id?: string; findings?: Finding[] }) {
@@ -92,7 +92,7 @@ function blocks(findings: Finding[] | undefined): boolean {
 
 /**
  * A select of the device's own values (its addresses, its interfaces) with a
- * "Custom…" entry for anything else, as the classic wizard had: the operator
+ * "Custom…" entry for anything else: the operator
  * picks what the device reported instead of typing it, and a value the
  * device does not report - a NAT address, an interface not yet polled, a
  * stored value from before - is shown under "Custom…" and kept.
@@ -222,7 +222,7 @@ function useListText(list: string[], separator: string): [string, (text: string)
 /**
  * One end of a tunnel.
  *
- * The fields are V1's, and the mapping onto the intent is in
+ * The mapping of the fields onto the intent is in
  * `lib/ipsec.ts` `buildIntent` — this component only collects them.
  */
 export function IpsecEndForm({
@@ -270,7 +270,7 @@ export function IpsecEndForm({
       }
       if (hints.suggested_peer_ip && !next.peerIp) next.peerIp = hints.suggested_peer_ip;
       // The device's own LAN subnets are the obvious starting point for the
-      // protected subnets. The legacy console prefilled them from here.
+      // protected subnets, so they are prefilled from here.
       if (hints.lan_subnets?.length && next.protectedSubnets.length === 0) {
         next.protectedSubnets = [...hints.lan_subnets];
       }

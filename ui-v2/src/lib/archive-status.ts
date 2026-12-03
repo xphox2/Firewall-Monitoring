@@ -1,7 +1,7 @@
 /**
  * The raw archive's status, as the server reports it.
  *
- * The wire shapes here come from the Go types, not from the V1 console:
+ * The wire shapes here come from the Go types:
  *
  *   - `internal/archive/status/status.go` — Status, ConfigView, WorkerView,
  *     TableView, StreamView, MonthView, ChunkView, ParkedChunk;
@@ -17,7 +17,7 @@
  * at the boundary, so no caller ever calls `.map` on `undefined`.
  */
 
-export type ArchiveVerdict =
+type ArchiveVerdict =
   | 'healthy'
   | 'warning'
   | 'error'
@@ -27,7 +27,7 @@ export type ArchiveVerdict =
 export type ArchiveSeverity = 'error' | 'warning' | 'info';
 
 /** The control the status card offers with an issue. */
-export interface ArchiveIssueFix {
+interface ArchiveIssueFix {
   /** test | settings | reengage | needs_attention | retrying | months. */
   kind: string;
   label: string;
@@ -56,7 +56,7 @@ export interface ArchiveIssue {
   fix?: ArchiveIssueFix;
 }
 
-export interface ArchiveStreamHealth {
+interface ArchiveStreamHealth {
   stream: string;
   table: string;
   enabled: boolean;
@@ -75,7 +75,7 @@ export interface ArchiveStreamHealth {
   compression_ratio?: number;
 }
 
-export interface ArchiveBacklog {
+interface ArchiveBacklog {
   chunks: number;
   verified: number;
   remaining: number;
@@ -87,7 +87,7 @@ export interface ArchiveBacklog {
   state: string;
 }
 
-export interface ArchiveUnsettled {
+interface ArchiveUnsettled {
   reason: string;
   since?: string;
   for_seconds?: number;
@@ -150,7 +150,7 @@ export interface ArchiveStreamView {
   recent_object_bytes?: number;
 }
 
-export interface ArchiveActivity {
+interface ArchiveActivity {
   table?: string;
   chunk_id?: number;
   seq?: number;
@@ -171,14 +171,14 @@ export interface ArchiveActivity {
   stage_elapsed_seconds?: number;
 }
 
-export interface ArchiveStaging {
+interface ArchiveStaging {
   dir?: string;
   free_bytes?: number;
   min_free_bytes?: number;
   error?: string;
 }
 
-export interface ArchiveStageFailure {
+interface ArchiveStageFailure {
   stage: string;
   at: string;
   since?: string;
@@ -186,7 +186,7 @@ export interface ArchiveStageFailure {
   count?: number;
 }
 
-export interface ArchiveWorkerView {
+interface ArchiveWorkerView {
   seen_at?: string;
   age_seconds?: number;
   stale?: boolean;
@@ -280,7 +280,7 @@ export interface ArchiveConfigView {
   staging_dir?: string;
 }
 
-export interface ArchiveGateView {
+interface ArchiveGateView {
   stream: string;
   enabled: boolean;
   override_active: boolean;
@@ -329,7 +329,7 @@ export function streamName(stream: string | undefined | null): string {
 }
 
 /**
- * A duration in seconds, coarse — the V1 console's `dur()`.
+ * A duration in seconds, coarse.
  *
  * "45 s", "12 min", "3.4 h", "2.1 days"; "—" when the server sent nothing.
  */
@@ -343,7 +343,7 @@ export function formatDuration(seconds: number | null | undefined): string {
 }
 
 /**
- * A countdown as "m:ss" (or "h:mm:ss") — the V1 console's `clock()`.
+ * A countdown as "m:ss" (or "h:mm:ss").
  */
 export function formatCountdown(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !isFinite(seconds)) return '—';
@@ -358,8 +358,8 @@ export function formatCountdown(seconds: number | null | undefined): string {
 /**
  * The time left until an instant: "3:21 left", or "due now".
  *
- * The countdown is computed against `now`, so the caller ticks it (the V1
- * console rewrote these texts every second).
+ * The countdown is computed against `now`, so the caller ticks it (these
+ * texts are rewritten every second).
  */
 export function countdownText(
   until: string | null | undefined,
@@ -392,7 +392,7 @@ export function ageText(
  * An instant as the archive shows it: UTC, minute precision.
  *
  * The archive's periods are UTC, so the console shows them in UTC rather
- * than in the operator's zone — the same choice the V1 console made.
+ * than in the operator's zone.
  */
 export function formatUtc(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -492,7 +492,7 @@ export interface ArchiveStreamRow {
  * The per-stream rows, from `health.streams` joined with the tables' backlogs.
  *
  * A stream that is switched off, or that never archived anything, is left
- * out — the V1 console showed the same list.
+ * out: it has nothing to report.
  */
 export function archiveStreamRows(
   health: ArchiveHealth | undefined | null,

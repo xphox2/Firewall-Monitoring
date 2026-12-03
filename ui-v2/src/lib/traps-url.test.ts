@@ -6,8 +6,8 @@ import {
 } from './traps-url';
 
 describe('parseTrapsUrlFilters', () => {
-  it('reads the filters the legacy console used', () => {
-    // The key names are the legacy console's (admin-main.js:5111-5129).
+  it('reads the filters from the query string', () => {
+    // The key names are the ones links already in circulation carry.
     const filters = parseTrapsUrlFilters('?hours=168&severity=critical&trap_type=LINK_DOWN');
     expect(filters).toEqual({
       hours: 168,

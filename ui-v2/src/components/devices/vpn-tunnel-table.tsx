@@ -21,15 +21,13 @@ import {
 /**
  * The tunnel table of the device page.
  *
- * V1's table (cmd/api/static/js/admin-device-detail.js:1318-1400) carried the
- * PHASE-2 selectors — the local and the remote subnet — the cumulative
- * byte counters and, in the uptime column, "last up X ago" for a tunnel
- * that is DOWN.
+ * It carries the PHASE-2 selectors — the local and the remote subnet — the
+ * cumulative byte counters and, in the uptime column, "last up X ago" for a
+ * tunnel that is DOWN.
  *
  * The uptime rule is deliberate: a FortiGate dial-up row carries the
  * configured SA lifetime (a constant 43200 or 7200) and a static tunnel
- * reports 0 or 1, so `tunnel_uptime` is NOT an age
- * (cmd/api/static/js/admin-common.js:2188-2216). An UP tunnel
+ * reports 0 or 1, so `tunnel_uptime` is NOT an age. An UP tunnel
  * therefore shows a duration only for a vendor that reports a real one
  * (tunnelUptimeIsAge), and a DOWN tunnel shows "last up <relative>" from the
  * server's `last_up_at` — a timestamp derived from the rows that really
@@ -226,8 +224,7 @@ export function VpnTunnelTable({
 }
 
 /**
- * The expanded detail of one tunnel row (V1's detail grid,
- * cmd/api/static/js/admin-device-detail.js:1376-1387).
+ * The expanded detail of one tunnel row.
  */
 function ExpandedTunnelDetail({
   tunnels,
@@ -271,7 +268,7 @@ function ExpandedTunnelDetail({
   );
 }
 
-/** The tunnel type, as a badge (V1: getTunnelTypeBadge). */
+/** The tunnel type, as a badge. */
 function TunnelTypeBadge({ type }: { type?: string | null }) {
   if (!type) return <span className="text-text-faint">—</span>;
   const tone = tunnelTypeTone(type);
@@ -296,8 +293,7 @@ function TunnelTypeBadge({ type }: { type?: string | null }) {
  * When the server resolved the far end to a monitored device
  * (`remote_device_id`, internal/models/models.go — VPNStatus) the address
  * opens that device; otherwise it opens the syslog page searched for the
- * address, so the operator can at least read what the far end logged
- * (V1: cmd/api/static/js/admin-device-detail.js:1316-1331).
+ * address, so the operator can at least read what the far end logged.
  */
 function RemoteGateway({ tunnel }: { tunnel: DeviceTunnel }) {
   const ip = tunnel.remote_ip;

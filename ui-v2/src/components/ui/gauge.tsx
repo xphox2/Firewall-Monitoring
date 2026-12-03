@@ -6,7 +6,7 @@ export interface GaugeProps {
   value: number;
   /** The value that reads as 100%. */
   max: number;
-  /** Pixel size of the dial. V1 used an 80px viewBox. */
+  /** Pixel size of the dial (the viewBox is 80px). */
   size?: number;
   /** Text inside the dial. Defaults to the rounded percentage. */
   label?: string;
@@ -19,10 +19,8 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 /**
  * The donut gauge.
  *
- * Ports V1's `.gauge-fill` (cmd/api/static/css/admin-shared.css:1311-1346)
- * together with the geometry V1 kept in JavaScript
- * (cmd/api/static/js/admin-connection-detail.js:104-128) - the arc sweep and
- * the threshold colours.
+ * The arc sweep and the threshold colours are computed in lib/motion; the
+ * CSS (`.gauge-fill`) carries the presentation.
  *
  * The stroke colour is a `var()` so a Day/Night flip re-resolves instantly:
  * SVG presentation attributes cannot take `var()`, but an inline style can.

@@ -55,8 +55,8 @@ export function protocolName(p: number | string | null | undefined): string {
 }
 
 /**
- * Reverse protocol lookup matching `admin-flows.js` `protocolNumber`:
- * maps server protocol names (`TCP`, `IPv6`, `Proto 99`) back to numeric ids.
+ * Reverse protocol lookup: maps server protocol names (`TCP`, `IPv6`,
+ * `Proto 99`) back to numeric ids, so a ranking row can filter by number.
  */
 export function protocolNumber(name: string | number | null | undefined): string {
   if (name == null || name === '') return '';
@@ -119,7 +119,7 @@ function lookupEntityName(
 }
 
 /**
- * Builds active filter chips in v1's order (`admin-flows.js` `renderActiveChips`).
+ * Builds the active filter chips, in the filter bar's order.
  * Tests `!== ''` so `'0'` (`sFlow`, `None`, `Unknown`, `HOPOPT`) renders a chip.
  */
 export function activeFlowChips(filters: FlowFilters, lookups?: FlowEntityLookups): FlowChip[] {
@@ -325,7 +325,7 @@ export function rankingRows(
   });
 }
 
-export const PANEL_NAMES: Record<string, string> = {
+const PANEL_NAMES: Record<string, string> = {
   totals: 'Totals',
   unique_src_addr: 'Unique sources',
   unique_dst_addr: 'Unique destinations',
@@ -391,7 +391,8 @@ export interface FlowPanelPartials {
 }
 
 /**
- * Mirrors v1 `PANEL_HOSTS` / `PANEL_TILES` / `markPartialPanels` (`admin-flows.js` L832–884).
+ * Which panels a partial answer outlines, so a figure the server could not
+ * compute is never read as a real one.
  * `unique_src_addr` and `unique_dst_addr` outline only the Unique Src / Dst tile;
  * `totals`, `local_traffic`, and `sampling` outline all six stat tiles.
  */
@@ -447,7 +448,7 @@ export function loadingTitle(hours: number, filters: FlowFilters): string {
 }
 
 /**
- * Port of `AdminCommon.flowReclassText` (`admin-common.js` L716–736).
+ * The one-line progress text of a running flow reclassification.
  */
 export function flowReclassText(v?: FlowReclassStatus | null): string {
   if (!v || Array.isArray(v) || v.phase === 'done' || !v.phase) return '';
@@ -478,13 +479,13 @@ export function flowReclassText(v?: FlowReclassStatus | null): string {
   }
 }
 
-/** The classic console's hint for a reclassification run with no networks listed. */
+/** The hint for a reclassification run with no networks listed. */
 export const FLOW_RECLASS_EMPTY_LIST_HINT =
   'Add your public networks above, save, and press Reapply — the running job restarts with them.';
 
 /**
- * Whether to show FLOW_RECLASS_EMPTY_LIST_HINT (port of `loadFlowReclassStatus`,
- * admin-main.js): a reclassification is running (not done, not the summary
+ * Whether to show FLOW_RECLASS_EMPTY_LIST_HINT: a reclassification is running
+ * (not done, not the summary
  * rebuild that follows it) while the SAVED network list is empty - the run is
  * then rewriting history with the private ranges only, which is rarely what
  * the operator meant.
@@ -545,7 +546,7 @@ export interface BandwidthChartModel {
 
 /**
  * Builds the 3-mode bandwidth series (`Throughput` / `Transfer` / `Combined`)
- * from cached `FlowStats` without re-fetching, including v1's last-hour-only
+ * from cached `FlowStats` without re-fetching, including the last-hour-only
  * degraded notice when `bytes_over_time` fell back on a >1h window.
  */
 export function bandwidthSeries(
@@ -710,8 +711,9 @@ function cleanFilenamePart(raw: string): string {
 }
 
 /**
- * Mirrors v1 `filterSignature()` (`admin-flows.js` L1576–1593), always starting
- * with `recent` and sanitising every part against `[^a-z0-9._-]`.
+ * The filter part of a CSV export's file name, always starting with `recent`
+ * and sanitising every part against `[^a-z0-9._-]`, so the name is safe on
+ * every file system.
  */
 export function csvFilterSignature(filters: FlowFilters): string {
   const bits = ['recent'];

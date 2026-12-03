@@ -133,14 +133,14 @@ export function normalizeLookupList(
   return { unique, key: unique.join(',') };
 }
 
-export function parseGeoLookupResponse(raw: unknown): Record<string, GeoInfo> {
+function parseGeoLookupResponse(raw: unknown): Record<string, GeoInfo> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   return raw as Record<string, GeoInfo>;
 }
 
 export type GeoBatchFetcher = (ips: string[]) => Promise<unknown>;
 
-export interface GeoStoreDebugSizes {
+interface GeoStoreDebugSizes {
   mounted: number;
   cache: number;
   inFlight: number;

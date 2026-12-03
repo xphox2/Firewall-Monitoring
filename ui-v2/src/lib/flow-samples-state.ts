@@ -2,7 +2,7 @@ import type { FlowSample } from './flows';
 
 export const FLOW_SAMPLES_PAGE_SIZE = 100;
 
-export type FlowSamplesStatus =
+type FlowSamplesStatus =
   | 'idle'
   | 'loading'
   | 'loadingMore'
@@ -10,9 +10,9 @@ export type FlowSamplesStatus =
   | 'cancelled'
   | 'error';
 
-export type FlowSamplesActionKind = 'pageOne' | 'loadMore';
+type FlowSamplesActionKind = 'pageOne' | 'loadMore';
 
-export interface FlowSamplesNotice {
+interface FlowSamplesNotice {
   kind: 'cancelled' | 'error';
   message: string;
 }
@@ -42,7 +42,7 @@ export type FlowSamplesEvent =
   | { type: 'retry' }
   | { type: 'refresh' };
 
-export type FlowSamplesEffect =
+type FlowSamplesEffect =
   | { type: 'none' }
   | { type: 'abort' }
   | { type: 'fetch'; gen: number; key: string; offset: number; append: boolean };

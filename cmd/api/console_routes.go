@@ -42,8 +42,9 @@ var legacyConsolePages = []string{
 	"/irc",
 }
 
-// registerLegacyRedirects answers every legacy console page with a redirect
-// to its /admin/v2 counterpart, query string kept.
+// registerLegacyRedirects answers every old console page URL (/admin/...) with
+// a redirect to its /admin/v2 counterpart, query string kept, so bookmarks and
+// links in old alert e-mails still land on the right page.
 //
 // The routes sit on the router, OUTSIDE the authenticated /admin group, so a
 // signed-out visit is redirected first and only then meets the sign-in check

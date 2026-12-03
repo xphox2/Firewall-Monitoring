@@ -1,13 +1,13 @@
 /**
- * The classic console's URLs, mapped onto this console's routes.
+ * The legacy URLs, mapped onto this console's routes.
  *
- * A bookmark, a chat message or a ticket can still hold a classic URL. Two
+ * A bookmark, a chat message or a ticket can still hold a legacy URL. Two
  * things used to be dropped on the redirect: the query string (a filtered
  * audit or NOC link opened unfiltered) and the settings `#section` anchor
  * (every `/settings#…` link landed on Storage).
  */
 
-/** Where each classic Settings section lives now. */
+/** Where each legacy Settings section lives now. */
 const SETTINGS_SECTION_TARGETS: Record<string, string> = {
   access: '/configuration/system?tab=users',
   users: '/configuration/system?tab=users',
@@ -20,8 +20,8 @@ const SETTINGS_SECTION_TARGETS: Record<string, string> = {
   retention: '/configuration/storage',
 };
 
-/** The default: the section the classic Settings page opened on. */
-export const SETTINGS_DEFAULT_TARGET = '/configuration/storage';
+/** The default: the section a legacy Settings URL with no anchor opened on. */
+const SETTINGS_DEFAULT_TARGET = '/configuration/storage';
 
 /** The route for `/settings#<section>`. An unknown section is the default. */
 export function settingsHashTarget(hash: string | null | undefined): string {
@@ -52,10 +52,10 @@ export function aliasTarget(
 }
 
 /**
- * The route for the classic `/connections` page and `/connections/<id>`.
+ * The route for the legacy `/connections` page and `/connections/<id>`.
  *
  * `/connections/<id>` opens that connection in the connections tab. The bare
- * path keeps its query: the classic map took `?focus=site:<id>`,
+ * path keeps its query: a legacy map link carries `?focus=site:<id>`,
  * `?focus=device:<id>` and `?focus=site:unassigned`, and the map here reads
  * the same parameter, so a focus link lands on the MAP (the default tab)
  * with the focus intact instead of on the connections list without it.

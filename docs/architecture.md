@@ -147,4 +147,4 @@ sequenceDiagram
 | Probe wire contract (DTOs + schema version) | `internal/relay/` |
 | Config-backup change detection | `internal/configdiff/` |
 | Persisted secrets (JWT / admin) | `internal/secrets/` |
-| Frontend (admin SPA + wallboard) | `cmd/api/static/`, `web/` |
+| Frontend (admin console + wallboard) | `ui-v2/` (console source) → `cmd/api/static/v2/` (built bundle); `web/` (HTML shells), `cmd/api/static/` (wallboard script, fonts) |

@@ -3,16 +3,15 @@
  *
  * The device LIST endpoint (`GET /admin/api/devices`) carries the device's
  * own configuration — its name, address, vendor, site and probe — but not the
- * live telemetry. V1 filled the CPU / memory / session columns from the
+ * live telemetry. The CPU / memory / session columns come from the
  * dashboard composite (`GET /admin/api/dashboard`, whose `enrichments` map
- * holds one row per device), and the console still exposes it:
+ * holds one row per device):
  * internal/api/handlers/handlers_dashboard.go — GetDashboardAll, ~:845-1050.
  *
  * The per-device alert indicator comes from the device's own alert-config
  * row (`GET /admin/api/devices/:id/alert-config`): a device with NO row
  * inherits the global thresholds and carries no indicator, a row with
- * `alerts_enabled: false` is muted, and any other row is a custom override
- * (V1: cmd/api/static/js/admin-main.js:669-694).
+ * `alerts_enabled: false` is muted, and any other row is a custom override.
  */
 
 import { formatDateTime } from '@/lib/utils';
@@ -71,7 +70,7 @@ export function parseEnrichments(payload: unknown): Record<string, DeviceEnrichm
   return out;
 }
 
-/** The tone of a usage percentage: V1's 60 / 80 thresholds. */
+/** The tone of a usage percentage: warn at 60, critical at 80. */
 export type UsageTone = 'ok' | 'warn' | 'crit';
 
 export function usageTone(pct: number | null | undefined): UsageTone {
@@ -85,9 +84,8 @@ export function usageTone(pct: number | null | undefined): UsageTone {
 /**
  * The tooltip of a live column.
  *
- * V1 put the record count and the last poll in the title, so an operator
- * could tell "the device reports 0%" from "the collector never reported"
- * (cmd/api/static/js/admin-main.js:696-732).
+ * The record count and the last poll go in the title, so an operator can
+ * tell "the device reports 0%" from "the collector never reported".
  */
 export function enrichmentTooltip(e: DeviceEnrichment | undefined): string {
   if (!e) return 'No telemetry recorded for this device yet.';

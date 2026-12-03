@@ -521,8 +521,7 @@ export function AlertingWorkspace() {
   const adminGate = roleGate(me?.role, 'admin');
   const isAdmin = adminGate.allowed;
   // The alert-policy routes are NOT in the server's adminOnlyRoutes, so
-  // RequireRole lets an OPERATOR create and edit a notification profile
-  // (V1's policy page was operator-level too).
+  // RequireRole lets an OPERATOR create and edit a notification profile.
   const operatorGate = roleGate(me?.role, 'operator');
   const canEditPolicies = operatorGate.allowed;
 

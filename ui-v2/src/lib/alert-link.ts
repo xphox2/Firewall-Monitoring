@@ -1,14 +1,14 @@
 /**
  * The alert deep links.
  *
- * Every notification link used to point at `<base>/admin/#alert/<id>` — a
- * hash fragment the legacy console owned. The V2 console uses a QUERY
- * parameter instead (`?alert=<id>`): it survives a copy/paste, it names the
- * alert in the address bar, and it is the form the server emits now.
+ * Every notification link used to point at `<base>/admin/#alert/<id>`, a
+ * hash fragment. The console uses a QUERY parameter instead
+ * (`?alert=<id>`): it survives a copy/paste, it names the alert in the
+ * address bar, and it is the form the server emits now.
  *
  * The old hash form is still accepted: `rewriteLegacyAlertHash` turns it
- * into the query form BEFORE the router renders, so a link that is already
- * sitting in an operator's inbox keeps working after `/admin` moved to V2.
+ * into the query form BEFORE the router renders, so an old notification
+ * link that is already sitting in an operator's inbox keeps working.
  */
 
 /** An alert id: a positive integer, like the server's ids. */
@@ -35,7 +35,7 @@ export function parseAlertParam(value: string | null | undefined): number | null
  * `<base>/alerts?alert=<id>` — the deep link that opens one alert.
  *
  * `base` is the router's base (`__FWMON_BASE__`), so the link lands on the
- * V2 console's alerts page and not on the legacy `/admin` one.
+ * console's own alerts page rather than going through a redirect.
  */
 export function buildAlertDeepLink(base: string, id: number): string {
   const root = String(base ?? '').replace(/\/+$/, '');

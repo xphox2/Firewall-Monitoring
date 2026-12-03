@@ -9,9 +9,8 @@ import {
 /**
  * The environmental sensors of a device.
  *
- * V1 drew one card per sensor — name, unit, value, normal/alarm state, with
- * the alarm highlighted (cmd/api/static/js/admin-device-detail.js:1413-1460)
- * — and V2 showed only a COUNT of them.
+ * One card per sensor — name, unit, value, normal/alarm state, with the
+ * alarm highlighted. A COUNT of them told the operator nothing.
  *
  * The cards are grouped by the kind of reading (temperature, fans, power,
  * voltage) so a rack of forty readings stays readable; the grouping is
@@ -20,7 +19,7 @@ import {
 export function SensorPanel({ sensors }: { sensors: DeviceSensor[] }) {
   const list = sensors ?? [];
   if (list.length === 0) {
-    // V1 said what to turn on rather than leaving a gap.
+    // Say what to turn on rather than leaving a gap.
     return (
       <div className="rounded-xl border border-border bg-bg-card p-4">
         <h2 className="text-sm font-semibold text-text">Environmental sensors</h2>

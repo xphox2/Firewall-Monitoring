@@ -21,16 +21,6 @@ export function formatBytes(bytes: number | null | undefined, decimals = 1): str
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
 }
 
-export function formatBps(bps: number | null | undefined, decimals = 1): string {
-  if (bps === null || bps === undefined || !Number.isFinite(bps)) return '—';
-  if (bps === 0) return '0 bps';
-  const k = 1000;
-  const dm = decimals < 0 ? 0 : decimals;
-  const sizes = ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps'];
-  const i = Math.min(Math.floor(Math.log(Math.abs(bps)) / Math.log(k)), sizes.length - 1);
-  return `${parseFloat((bps / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
-}
-
 export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || isNaN(n)) return '—';
   return new Intl.NumberFormat('en-US').format(n);
@@ -62,20 +52,18 @@ export function formatRelativeTime(iso: string | null | undefined): string {
 
 // Display timezone: the SERVER's value, held in memory.
 //
-// The classic console wrote the zone into localStorage and read it back on
-// EVERY format. That is why a stale value left behind by the classic console
-// could win over the server's: the formatter read the STORAGE, not the
-// server's answer, and only an admin who opened System -> Display ever
-// refreshed it.
+// A formatter that read the zone back out of localStorage on EVERY format
+// let a stale stored value win over the server's, and only an admin who
+// opened System -> Display ever refreshed it.
 //
-// The shell now fetches GET /admin/api/display-settings (every role may read
+// So the shell fetches GET /admin/api/display-settings (every role may read
 // it) and hands the value here; the formatters use THAT value and never read
-// the stored one. The key is still WRITTEN - the classic console reads it,
-// and this is how the two consoles stay in step - but it is never trusted.
+// the stored one. The key is still WRITTEN - the write fires a `storage`
+// event in the other open tabs, which then ask the server again - but it is
+// never trusted.
 //
-// The value starts at the server's own default (America/New_York), which is
-// what the classic console fell back to as well, so the first paint is never
-// in the browser's own zone by accident.
+// The value starts at the server's own default (America/New_York), so the
+// first paint is never in the browser's own zone by accident.
 let tzVersion = 0;
 let currentTimezone: string | undefined = DEFAULT_DISPLAY_TIMEZONE;
 const tzSubscribers = new Set<() => void>();
@@ -159,7 +147,7 @@ export function formatDate(iso: string | null | undefined): string {
 }
 
 /**
- * The calendar day `YYYY-MM-DD` in the display timezone (V1's `formatDay`),
+ * The calendar day `YYYY-MM-DD` in the display timezone,
  * or '' when there is no valid date.
  */
 export function formatDay(iso: string | null | undefined): string {
@@ -181,7 +169,7 @@ export function formatDay(iso: string | null | undefined): string {
 
 /**
  * Compact `MM/DD HH:MM:SS` timestamp in the console's display timezone,
- * matching v1's flow-sample table while honouring the operator's zone setting.
+ * short enough for a dense table while honouring the operator's zone setting.
  */
 export function formatShortDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';

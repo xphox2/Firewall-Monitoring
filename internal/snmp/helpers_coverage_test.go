@@ -26,30 +26,6 @@ func TestSafeString(t *testing.T) {
 	}
 }
 
-func TestSafeFloat(t *testing.T) {
-	cases := []struct {
-		name string
-		in   interface{}
-		want float64
-	}{
-		{"DisplayString decimal (FortiGate temp)", []byte("52.500000"), 52.5},
-		{"string decimal", "13.25", 13.25},
-		{"whitespace trimmed", []byte("  7.0 "), 7.0},
-		{"float32", float32(1.5), 1.5},
-		{"float64", float64(2.5), 2.5},
-		{"integer PDU", 100, 100},
-		{"unparseable bytes → 0", []byte("n/a"), 0},
-		{"uint", uint(9), 9},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := safeFloat(tc.in); got != tc.want {
-				t.Errorf("safeFloat(%v) = %v, want %v", tc.in, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestFormatMAC(t *testing.T) {
 	cases := []struct {
 		name string
@@ -161,56 +137,6 @@ func TestSwFormatSubnetRange(t *testing.T) {
 				t.Errorf("swFormatSubnetRange(%q,%q) = %q, want %q", tc.begin, tc.end, got, tc.want)
 			}
 		})
-	}
-}
-
-func TestSwClassifySensorType(t *testing.T) {
-	cases := []struct{ name, unit, want string }{
-		{"CPU Temp", "C", "temperature"},
-		{"Chassis Fan 1", "RPM", "fan"},
-		{"VCC 3.3", "V", "voltage"},
-		{"PSU Power", "Watt", "power"},
-		{"Unknown", "", "other"},
-	}
-	for _, tc := range cases {
-		if got := swClassifySensorType(tc.name, tc.unit); got != tc.want {
-			t.Errorf("swClassifySensorType(%q,%q) = %q, want %q", tc.name, tc.unit, got, tc.want)
-		}
-	}
-}
-
-func TestPaSensorMeta(t *testing.T) {
-	cases := []struct {
-		sensorType         int
-		wantName, wantType string
-	}{
-		{8, "Temperature Sensor 1", "temperature"},
-		{10, "Fan 1", "fan"},
-		{4, "Voltage Sensor 1", "voltage"},
-		{5, "Current Sensor 1", "current"},
-		{6, "Power Sensor 1", "power"},
-		{99, "", ""},
-	}
-	for _, tc := range cases {
-		name, typ, _ := paSensorMeta(tc.sensorType, 1)
-		if name != tc.wantName || typ != tc.wantType {
-			t.Errorf("paSensorMeta(%d,1) = (%q,%q), want (%q,%q)", tc.sensorType, name, typ, tc.wantName, tc.wantType)
-		}
-	}
-}
-
-func TestPaSensorScaleFactor(t *testing.T) {
-	cases := map[int]float64{
-		9:  1,    // base unit
-		8:  1e-3, // milli
-		6:  1e-9, // nano
-		10: 1e3,  // kilo
-		0:  1,    // unknown → 1
-	}
-	for scale, want := range cases {
-		if got := paSensorScaleFactor(scale); got != want {
-			t.Errorf("paSensorScaleFactor(%d) = %v, want %v", scale, got, want)
-		}
 	}
 }
 
@@ -326,27 +252,5 @@ func TestFortiGateParseSystemStatusNoDiskCap(t *testing.T) {
 	})
 	if s.DiskUsage != 0 {
 		t.Errorf("DiskUsage with no capacity = %v, want 0", s.DiskUsage)
-	}
-}
-
-// TestSonicWallParseHardwareSensors exercises the PDU-driven sensor parser end
-// to end: name/value/unit PDUs across two sensor indices fold into typed
-// HardwareSensor rows, and a sensor missing its name is dropped.
-func TestSonicWallParseHardwareSensors(t *testing.T) {
-	sw := &SonicWallProfile{}
-	pdus := []gosnmp.SnmpPDU{
-		{Name: swOIDSensorDevice + ".1", Type: gosnmp.OctetString, Value: []byte("CPU Temp")},
-		{Name: swOIDSensorValue + ".1", Type: gosnmp.Integer, Value: 45},
-		{Name: swOIDSensorUnit + ".1", Type: gosnmp.OctetString, Value: []byte("C")},
-		// index 2 has a value but no name → must be dropped
-		{Name: swOIDSensorValue + ".2", Type: gosnmp.Integer, Value: 99},
-	}
-	got := sw.ParseHardwareSensors(pdus)
-	if len(got) != 1 {
-		t.Fatalf("expected 1 named sensor, got %d (%+v)", len(got), got)
-	}
-	s := got[0]
-	if s.Name != "CPU Temp" || s.Type != "temperature" || s.Value != 45 || s.Unit != "C" {
-		t.Errorf("unexpected sensor: %+v", s)
 	}
 }

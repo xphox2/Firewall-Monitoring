@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"errors"
-	"log"
 	"math"
 	"net/http"
 	"strings"
@@ -30,41 +29,6 @@ func (h *Handler) GetSites(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, response.Success(sites))
-}
-
-func (h *Handler) GetSite(c *gin.Context) {
-	db := h.reqDB(c)
-	if !httputil.RequireDB(c, db) {
-		return
-	}
-
-	id, ok := httputil.ParseID(c)
-	if !ok {
-		return
-	}
-
-	site, err := db.GetSite(id)
-	if err != nil {
-		c.JSON(http.StatusNotFound, response.Error("Site not found"))
-		return
-	}
-
-	// GetSite preloads Site.Probes; redact their sensitive fields (registration
-	// key hash, TLS cert/key paths + material) before returning. This route is
-	// reachable by the viewer role, so the redaction must happen here, not only
-	// in an admin-only caller.
-	httputil.RedactProbes(site.Probes)
-
-	var children []models.Site
-	if err := db.Gorm().Where("parent_site_id = ?", id).Find(&children).Error; err != nil {
-		log.Printf("Site %d: failed to get children: %v", id, err)
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success":  true,
-		"data":     site,
-		"children": children,
-	})
 }
 
 func (h *Handler) CreateSite(c *gin.Context) {
@@ -255,11 +219,16 @@ func (h *Handler) UpdateSite(c *gin.Context) {
 		return
 	}
 
+	// GetSite preloads Site.Probes, which carry the registration-key hash
+	// and TLS material: mask them before either read-back leaves the server
+	// (the route is operator-level, and the probe list is redacted too).
 	updated, err := db.GetSite(id)
 	if err != nil {
+		httputil.RedactProbes(site.Probes)
 		c.JSON(http.StatusOK, response.Success(site))
 		return
 	}
+	httputil.RedactProbes(updated.Probes)
 	c.JSON(http.StatusOK, response.Success(updated))
 }
 

@@ -51,21 +51,6 @@ usage() {
 build() {
     log_info "Building Firewall Monitor..."
 
-    log_info "Compiling Tailwind CSS..."
-    if command -v npm &> /dev/null; then
-        # Reinstall when the lockfile is newer than node_modules (same rule as
-        # the Makefile's node_modules target). A stale tree from before the
-        # Tailwind v4 upgrade would otherwise run the v3 CLI on v4 input.
-        if [ ! -d "node_modules" ] || [ package-lock.json -nt node_modules ]; then
-            log_info "Installing npm dependencies..."
-            npm install
-            touch node_modules
-        fi
-        npm run build
-    else
-        log_warn "npm not found; skipping Tailwind CSS compilation. Existing tailwind.css will be used."
-    fi
-
     if [ ! -f "go.mod" ]; then
         log_info "Initializing Go module..."
         go mod init firewall-mon

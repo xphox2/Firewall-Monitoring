@@ -3,7 +3,7 @@ import { hashKey, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { filterLoadMessage, type FilterLoadNotice } from './filter-load';
 
 /** The parts of a `useQuery` result the chart load reads. */
-export interface ChartLoadQuery<T> {
+interface ChartLoadQuery<T> {
   data: T | undefined;
   isLoading: boolean;
   isError: boolean;
@@ -30,7 +30,7 @@ export interface UseChartLoadOptions<T> {
   enabled?: boolean;
   /**
    * Called after the operator cancels. A chart whose range or zoom changed
-   * puts the control back to the window that is on screen here, as V1 did,
+   * puts the control back to the window that is on screen here,
    * so the pill never names a range the chart is not showing. It may run
    * more than once for one cancel (every overlay sharing the load answers
    * Escape), so it must set state, not toggle it.
@@ -39,7 +39,7 @@ export interface UseChartLoadOptions<T> {
 }
 
 /** Spread onto `<TimeSeriesChart>`. */
-export interface ChartLoadProps {
+interface ChartLoadProps {
   isLoading: boolean;
   onCancelLoad?: () => void;
   notice: FilterLoadNotice | null;
@@ -53,8 +53,7 @@ export interface ChartLoad<T> {
 }
 
 /**
- * The chart-load behaviour of the classic console (`chartLoad` +
- * `chartNotice`) for any chart fed by one query:
+ * The chart-load behaviour for any chart fed by one query:
  *
  * - the first load and a range change show the overlay with Cancel (and
  *   Escape); a background poll does not;

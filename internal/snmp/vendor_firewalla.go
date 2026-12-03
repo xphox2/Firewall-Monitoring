@@ -32,14 +32,6 @@ var (
 	// --- HOST-RESOURCES-MIB Processor (1.3.6.1.2.1.25.3.3.1) ---
 	fwBaseOIDProcessor = ".1.3.6.1.2.1.25.3.3.1"
 	fwOIDProcessorLoad = ".1.3.6.1.2.1.25.3.3.1.2" // hrProcessorLoad (%)
-
-	// --- lmSensors via NET-SNMP (1.3.6.1.4.1.2021.13.16) ---
-	fwBaseOIDLmTempSensor  = ".1.3.6.1.4.1.2021.13.16.2.1"
-	fwOIDLmTempSensorDescr = ".1.3.6.1.4.1.2021.13.16.2.1.2" // lmTempSensorsDevice
-	fwOIDLmTempSensorValue = ".1.3.6.1.4.1.2021.13.16.2.1.3" // lmTempSensorsValue (milli°C)
-
-	fwOIDLmFanSensorDescr = ".1.3.6.1.4.1.2021.13.16.3.1.2" // lmFanSensorsDevice
-	fwOIDLmFanSensorValue = ".1.3.6.1.4.1.2021.13.16.3.1.3" // lmFanSensorsValue (RPM)
 )
 
 // FirewallaProfile implements VendorProfile for Firewalla devices.
@@ -151,72 +143,6 @@ func (fw *FirewallaProfile) ParseVPNStatus(pdus []gosnmp.SnmpPDU) []models.VPNSt
 }
 
 // SSL-VPN: Not applicable for Firewalla.
-
-// Hardware sensors: lm-sensors via NET-SNMP extension MIB.
-
-func (fw *FirewallaProfile) HWSensorBaseOID() string { return fwBaseOIDLmTempSensor }
-
-func (fw *FirewallaProfile) ParseHardwareSensors(pdus []gosnmp.SnmpPDU) []models.HardwareSensor {
-	sensorMap := make(map[int]*models.HardwareSensor)
-
-	for _, pdu := range pdus {
-		if !isValidPDU(pdu) {
-			continue
-		}
-		name := pdu.Name
-
-		// Temperature sensors
-		if strings.HasPrefix(name, fwOIDLmTempSensorDescr+".") {
-			idx := getIndexFromOID(name, fwOIDLmTempSensorDescr)
-			if idx < 0 {
-				continue
-			}
-			sensor := getOrCreateSensor(sensorMap, idx)
-			sensor.Name = safeString(pdu.Value)
-			sensor.Type = "temperature"
-			sensor.Unit = "°C"
-		} else if strings.HasPrefix(name, fwOIDLmTempSensorValue+".") {
-			idx := getIndexFromOID(name, fwOIDLmTempSensorValue)
-			if idx < 0 {
-				continue
-			}
-			sensor := getOrCreateSensor(sensorMap, idx)
-			// lmTempSensorsValue is in milli-degrees C
-			sensor.Value = float64(gosnmp.ToBigInt(pdu.Value).Int64()) / 1000.0
-			sensor.Status = "normal"
-		}
-
-		// Fan sensors
-		if strings.HasPrefix(name, fwOIDLmFanSensorDescr+".") {
-			idx := getIndexFromOID(name, fwOIDLmFanSensorDescr)
-			if idx < 0 {
-				continue
-			}
-			sIdx := 1000 + idx
-			sensor := getOrCreateSensor(sensorMap, sIdx)
-			sensor.Name = safeString(pdu.Value)
-			sensor.Type = "fan"
-			sensor.Unit = "RPM"
-		} else if strings.HasPrefix(name, fwOIDLmFanSensorValue+".") {
-			idx := getIndexFromOID(name, fwOIDLmFanSensorValue)
-			if idx < 0 {
-				continue
-			}
-			sIdx := 1000 + idx
-			sensor := getOrCreateSensor(sensorMap, sIdx)
-			sensor.Value = float64(gosnmp.ToBigInt(pdu.Value).Int64())
-			sensor.Status = "normal"
-		}
-	}
-
-	now := time.Now()
-	sensors := make([]models.HardwareSensor, 0, len(sensorMap))
-	for _, sensor := range sensorMap {
-		sensor.Timestamp = now
-		sensors = append(sensors, *sensor)
-	}
-	return sensors
-}
 
 // Processors: HOST-RESOURCES-MIB hrProcessorTable for per-CPU load.
 

@@ -23,10 +23,9 @@ import (
 // union of connectionFamily's cases (internal/database/connection_detail.go:
 // tunnel = ipsec/ssl/gre/tunnel, overlay = vxlan/l3ipvlan, direct =
 // ethernet/lag/l2vlan/bridge/wan, offnet) and every value the poller's
-// auto-detection emits. The admin UI's select is a strict SUBSET of this
-// (admin.html omits ethernet/bridge/offnet), so the server list must be this
-// superset — otherwise editing an auto-detected ethernet link's notes together
-// with its type would 400.
+// auto-detection emits — otherwise editing an auto-detected ethernet link's
+// notes together with its type would 400. The console's connection editor
+// offers exactly this set (TestV2ConnectionTypesMatchTheServer).
 var validConnectionTypes = map[string]bool{
 	"ipsec": true, "ssl": true, "gre": true, "tunnel": true,
 	"vxlan": true, "l3ipvlan": true,
@@ -494,33 +493,6 @@ func (h *Handler) GetVPNGroupChart(c *gin.Context) {
 	c.JSON(http.StatusOK, response.Success(data))
 }
 
-func (h *Handler) GetVPNTunnelChart(c *gin.Context) {
-	db := h.reqDB(c)
-	if !httputil.RequireDB(c, db) {
-		return
-	}
-	id, ok := httputil.ParseID(c)
-	if !ok {
-		return
-	}
-	tunnel := c.Param("tunnel")
-	if tunnel == "" {
-		c.JSON(http.StatusBadRequest, response.Error("Tunnel name required"))
-		return
-	}
-	// Window resolution (v0.10.410): explicit from/to (epoch ms, drag-to-zoom)
-	// re-queries that sub-window at finer resolution; otherwise the range preset
-	// maps to [now-dur, now]. Adaptive bucketing keeps the chart readable.
-	from, to := httputil.ParseChartWindow(c, "24h")
-	data, err := db.GetVPNChartWindow(id, tunnel, from, to)
-	if err != nil {
-		log.Printf("GetVPNChartWindow(%d, %s, %v, %v) error: %v", id, tunnel, from, to, err)
-		httputil.InternalError(c, "Failed to get VPN chart data", err)
-		return
-	}
-	c.JSON(http.StatusOK, response.Success(data))
-}
-
 func (h *Handler) GetConnectionFlows(c *gin.Context) {
 	db := h.reqDB(c)
 	if !httputil.RequireDB(c, db) {
@@ -675,8 +647,8 @@ func (h *Handler) GetVPNMapData(c *gin.Context) {
 		// simply absent. A purged device's row is gone too, and its tunnels
 		// must not outlive it.
 		//
-		// This is the server's half of the contract the legacy console kept
-		// client-side with its `activeDevices()` helper.
+		// Filtering here, not in the client, means every consumer of this
+		// endpoint sees the same live fleet.
 		if _, ok := deviceByID[vpn.DeviceID]; !ok {
 			continue
 		}

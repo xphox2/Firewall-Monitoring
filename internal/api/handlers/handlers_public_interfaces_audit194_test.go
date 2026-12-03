@@ -216,8 +216,8 @@ func TestGetPublicDashboard_NoPublicDevice_503_AUDIT252(t *testing.T) {
 }
 
 // TestGetPublicInterfaces_NoPublicDevice_503_AUDIT252 pins the same terminal
-// for the interfaces endpoint (its deleted fallback served
-// GetLatestInterfaceStats unfiltered).
+// for the interfaces endpoint (its deleted fallback served the newest
+// interface rows of every device, unfiltered).
 func TestGetPublicInterfaces_NoPublicDevice_503_AUDIT252(t *testing.T) {
 	h, db := setupTestHandler(t)
 	dev := &models.Device{Name: "internal-fw", IPAddress: "192.0.2.10", Enabled: true}

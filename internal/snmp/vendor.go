@@ -34,10 +34,6 @@ type VendorProfile interface {
 	VPNBaseOID() string
 	ParseVPNStatus(pdus []gosnmp.SnmpPDU) []models.VPNStatus
 
-	// Hardware sensors
-	HWSensorBaseOID() string
-	ParseHardwareSensors(pdus []gosnmp.SnmpPDU) []models.HardwareSensor
-
 	// Processors (CPU cores, NP/SPU ASICs)
 	ProcessorBaseOID() string
 	ParseProcessors(pdus []gosnmp.SnmpPDU) []models.ProcessorStats

@@ -274,8 +274,8 @@ export function IpsecWizard({
 
   // Only ACTIVE devices of a supported vendor can be picked. A retired device
   // is not a valid endpoint, and a vendor with no driver can never be
-  // provisioned. A device with NO vendor has no driver either (the legacy
-  // console reads it as "generic"), so it needs no probe to be left out.
+  // provisioned. A device with NO vendor has no driver either (it reads as
+  // "generic"), so it needs no probe to be left out.
   const eligibleDevices = useMemo(() => {
     const unsupported = new Set(unsupportedVendors ?? []);
     return devices.filter((device) => {
@@ -511,7 +511,7 @@ export function IpsecWizard({
   const previewIsCurrent = preview !== null && previewedIntent === currentIntent;
 
   // The findings of the CURRENT preview, placed where they apply: on the
-  // field they are about (the classic wizard's anchors), on the end or the
+  // field they are about, on the end or the
   // tunnel card when they belong to no one field, and on the path whose
   // subnet they name. A preview of an earlier design says nothing about this
   // one, so it places nothing.

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { aliasTarget, connectionsAliasTarget, settingsHashTarget } from './legacy-routes';
 
 describe('settingsHashTarget', () => {
-  it('maps every classic section', () => {
+  it('maps every legacy Settings section', () => {
     expect(settingsHashTarget('#access')).toBe('/configuration/system?tab=users');
     expect(settingsHashTarget('#account')).toBe('/configuration/system?tab=profile');
     expect(settingsHashTarget('#alerting')).toBe('/configuration/alerting');

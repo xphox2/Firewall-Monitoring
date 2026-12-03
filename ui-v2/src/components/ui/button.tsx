@@ -1,14 +1,14 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
 
-export type ButtonVariant =
+type ButtonVariant =
   | 'default'
   | 'secondary'
   | 'icon'
   | 'danger-icon'
   | 'ghost'
   | 'destructive';
-export type ButtonSize = 'sm' | 'md' | 'lg' | 'icon';
+type ButtonSize = 'sm' | 'md' | 'lg' | 'icon';
 
 /*
  * The variants carry the console's OWN class strings, exactly.

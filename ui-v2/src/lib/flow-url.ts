@@ -25,11 +25,11 @@ export const DEFAULT_FLOW_TAB: FlowDataTab = 'conversations';
  * from 1 to 8760 — and silently use 24 for anything else, so the page
  * accepts exactly that and nothing narrower.
  */
-export const MAX_FLOW_HOURS = 8760;
+const MAX_FLOW_HOURS = 8760;
 
 /**
- * Every query-string key v1 (`admin-flows.js` `URL_KEYS`) reads and writes,
- * so deep links work identically across `/admin/flows` and `/admin/v2/flows`.
+ * Every query-string key the Flows page reads and writes, so an old
+ * `/admin/flows` deep link (redirected here) works like a new one.
  */
 export const FLOW_URL_KEYS = [
   'hours',
@@ -50,7 +50,7 @@ export const FLOW_URL_KEYS = [
   'tab',
 ] as const;
 
-export const FLOW_FILTER_URL_MAP: Array<{
+const FLOW_FILTER_URL_MAP: Array<{
   urlKey: Exclude<(typeof FLOW_URL_KEYS)[number], 'hours' | 'tab'>;
   field: keyof FlowFilters;
 }> = [
@@ -129,7 +129,7 @@ export function sanitizeFlowFilterField(field: keyof FlowFilters, raw: string | 
   }
 }
 
-export function sanitizeFlowHours(raw: string | number | null | undefined): number {
+function sanitizeFlowHours(raw: string | number | null | undefined): number {
   const text = String(raw ?? '').trim();
   // Atoi's syntax: optional sign, decimal digits. A fraction ("0.5") is not
   // a window the server can use, so it is the default here too.
@@ -139,7 +139,7 @@ export function sanitizeFlowHours(raw: string | number | null | undefined): numb
   return n;
 }
 
-export function sanitizeFlowTab(raw: string | null | undefined): FlowDataTab {
+function sanitizeFlowTab(raw: string | null | undefined): FlowDataTab {
   return raw === 'samples' ? 'samples' : DEFAULT_FLOW_TAB;
 }
 

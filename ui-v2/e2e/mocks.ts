@@ -1,6 +1,6 @@
 import type { Page, Request, Route } from '@playwright/test';
 
-export const ME = {
+const ME = {
   id: 1,
   username: 'e2e-admin',
   role: 'admin',
@@ -12,7 +12,7 @@ export const ME = {
   mfa_prompt_dismissed: true,
 };
 
-export interface MeOverrides {
+interface MeOverrides {
   role?: 'viewer' | 'operator' | 'admin';
   username?: string;
 }
@@ -24,7 +24,7 @@ export interface MeOverrides {
  * `{ success, data }` envelope), so `display_timezone` sits at the top
  * level next to the other display keys.
  */
-export const DISPLAY_SETTINGS = {
+const DISPLAY_SETTINGS = {
   display_timezone: 'America/New_York',
   public_show_vpn: 'false',
   public_show_connections: 'false',
@@ -46,7 +46,7 @@ export const DASHBOARD_SUMMARY = {
 };
 
 /** An empty but REAL system-health composite, as `computeDashboardHealth` publishes it. */
-export const DASHBOARD_HEALTH = {
+const DASHBOARD_HEALTH = {
   generated_at: '2026-01-01T00:00:00Z',
   age_seconds: 0,
   partial: false,

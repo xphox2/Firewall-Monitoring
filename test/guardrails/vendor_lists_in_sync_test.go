@@ -10,13 +10,13 @@ import (
 
 // TestVendorListsInSync pins the four hand-maintained copies of the vendor
 // set to each other: the API allow-list (handlers.go validVendors), the
-// device form's <select id="device-vendor"> (admin.html), the event-rule
-// editor's VENDORS array (admin-event-rules.js) and internal/snmp's
-// apiValidVendors (vendor_registry_test.go), which in turn pins the SNMP
-// registry to the set. A vendor accepted by the API but missing from the form
-// cannot be selected; one in the form but not the API is a 400 on save; one
-// missing from the rule editor cannot be scoped; one missing from
-// apiValidVendors escapes the registry-completeness test.
+// console's device editor (DEVICE_VENDORS) and event-rule builder
+// (VENDOR_OPTIONS), and internal/snmp's apiValidVendors
+// (vendor_registry_test.go), which in turn pins the SNMP registry to the set.
+// A vendor accepted by the API but missing from the editor cannot be
+// selected; one in the editor but not the API is a 400 on save; one missing
+// from the rule builder cannot be scoped; one missing from apiValidVendors
+// escapes the registry-completeness test.
 func TestVendorListsInSync(t *testing.T) {
 	read := func(path string) string {
 		t.Helper()
@@ -46,20 +46,6 @@ func TestVendorListsInSync(t *testing.T) {
 	}
 	api := names(regexp.MustCompile(`(?m)^\s*"([a-z_]+)":\s*true,`), block[1], "validVendors")
 
-	html := read("../../web/admin/admin.html")
-	sel := regexp.MustCompile(`(?s)<select id="device-vendor">(.*?)</select>`).FindStringSubmatch(html)
-	if sel == nil {
-		t.Fatal("admin.html: <select id=\"device-vendor\"> not found")
-	}
-	form := names(regexp.MustCompile(`<option value="([a-z_]+)"`), sel[1], "device-vendor options")
-
-	js := read("../../cmd/api/static/js/admin-event-rules.js")
-	arr := regexp.MustCompile(`var VENDORS = \[([^\]]*)\]`).FindStringSubmatch(js)
-	if arr == nil {
-		t.Fatal("admin-event-rules.js: `var VENDORS = [...]` not found")
-	}
-	rules := names(regexp.MustCompile(`'([a-z_]+)'`), arr[1], "VENDORS")
-
 	snmpSrc := read("../../internal/snmp/vendor_registry_test.go")
 	pin := regexp.MustCompile(`(?s)var apiValidVendors = \[\]string\{(.*?)\n\}`).FindStringSubmatch(snmpSrc)
 	if pin == nil {
@@ -67,7 +53,7 @@ func TestVendorListsInSync(t *testing.T) {
 	}
 	snmp := names(regexp.MustCompile(`(?m)^\s*"([a-z_]+)",`), pin[1], "apiValidVendors")
 
-	// The V2 console keeps two more copies: the device editor's vendor select
+	// The console's two copies: the device editor's vendor select
 	// (ui-v2/src/lib/device-vendors.ts — DEVICE_VENDORS) and the event-rule
 	// builder's vendor scope (ui-v2/src/lib/event-rule-fields.ts —
 	// VENDOR_OPTIONS, whose empty first entry is "any vendor" and is not a
@@ -92,8 +78,6 @@ func TestVendorListsInSync(t *testing.T) {
 		what  string
 		names []string
 	}{
-		{"admin.html device-vendor options", form},
-		{"admin-event-rules.js VENDORS", rules},
 		{"internal/snmp apiValidVendors", snmp},
 		{"ui-v2 device-vendors.ts DEVICE_VENDORS", v2Form},
 		{"ui-v2 event-rule-fields.ts VENDOR_OPTIONS", v2Rules},

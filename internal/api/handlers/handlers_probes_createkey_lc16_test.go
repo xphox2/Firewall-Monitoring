@@ -19,8 +19,8 @@ import (
 // CreateProbe (operator-reachable) returns the PLAINTEXT registration key
 // exactly once — in the create response — because the only other reveal path
 // (RegenerateProbeKey) is admin-only. At rest only the hash is stored, and
-// every subsequent read (single GET and list) is redacted to the mask, never
-// the hash.
+// every later response that carries the probe (an update's read-back and the
+// list) is redacted to the mask, never the hash.
 func TestCreateProbe_ShowOnceKey_LC16(t *testing.T) {
 	h, db := setupTestHandler(t)
 
@@ -31,7 +31,7 @@ func TestCreateProbe_ShowOnceKey_LC16(t *testing.T) {
 
 	router := gin.New()
 	router.POST("/admin/api/probes", h.CreateProbe)
-	router.GET("/admin/api/probes/:id", h.GetProbe)
+	router.PUT("/admin/api/probes/:id", h.UpdateProbe)
 	router.GET("/admin/api/probes", h.GetProbes)
 
 	body, _ := json.Marshal(map[string]interface{}{
@@ -76,13 +76,15 @@ func TestCreateProbe_ShowOnceKey_LC16(t *testing.T) {
 		t.Errorf("stored key = %q, want HashProbeKey(returned plaintext)", stored.RegistrationKey)
 	}
 
-	// Subsequent single GET: redacted to the mask — pre-LC-16 this endpoint
-	// leaked the raw at-rest hash.
-	req = httptest.NewRequest("GET", fmt.Sprintf("/admin/api/probes/%d", created.Data.ID), nil)
+	// An update answers with the stored probe read back: redacted to the
+	// mask, never the raw at-rest hash.
+	upd, _ := json.Marshal(map[string]interface{}{"name": "lc16-probe-renamed"})
+	req = httptest.NewRequest("PUT", fmt.Sprintf("/admin/api/probes/%d", created.Data.ID), bytes.NewReader(upd))
+	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("GetProbe: status=%d body=%s", w.Code, w.Body.String())
+		t.Fatalf("UpdateProbe: status=%d body=%s", w.Code, w.Body.String())
 	}
 	var got struct {
 		Data models.Probe `json:"data"`
@@ -91,7 +93,7 @@ func TestCreateProbe_ShowOnceKey_LC16(t *testing.T) {
 		t.Fatalf("decode get response: %v", err)
 	}
 	if got.Data.RegistrationKey != httputil.RedactedMask {
-		t.Errorf("GET /probes/:id registration_key = %q, want %q", got.Data.RegistrationKey, httputil.RedactedMask)
+		t.Errorf("PUT /probes/:id registration_key = %q, want %q", got.Data.RegistrationKey, httputil.RedactedMask)
 	}
 
 	// List GET: also redacted.

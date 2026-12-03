@@ -148,8 +148,8 @@ func TestGetDashboardAll_HidesConnectionsToRetiredDevices(t *testing.T) {
 // not live facts — but its stored status is frozen at retire time, so the
 // console drew it as a live node painted with that frozen status.
 //
-// The legacy console filtered these out client-side with `activeDevices()`.
-// The V2 console did not, so deleted devices were drawn on the map.
+// A client-side filter is one every consumer has to remember; the console's
+// map once forgot it and drew deleted devices, so the server filters them.
 func TestGetVPNMapData_ExcludesRetiredDevicesOwnTunnels(t *testing.T) {
 	h, _ := setupTestHandler(t)
 	live, _ := seedConnectionEndpoints(t, h)

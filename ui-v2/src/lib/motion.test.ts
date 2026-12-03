@@ -76,7 +76,7 @@ describe('gaugePercent', () => {
   });
 
   it('is zero when the maximum is not positive', () => {
-    // A zero maximum would divide by zero; V1 guarded it the same way.
+    // A zero maximum would divide by zero.
     expect(gaugePercent(10, 0)).toBe(0);
     expect(gaugePercent(10, -5)).toBe(0);
   });

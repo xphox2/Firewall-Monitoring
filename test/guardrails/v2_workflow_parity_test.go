@@ -103,8 +103,8 @@ func TestV2ConsoleBulkActionsCanCrossPages(t *testing.T) {
 
 	// The cross-page action must carry the SITE: the server scopes the bulk
 	// action by site (handlers_analytics.go, bulkAlertFilter). It once could
-	// not, and the classic console's "Select all N matching" under a site
-	// filter acknowledged alerts in every site.
+	// not, and "Select all N matching" under a site filter acknowledged
+	// alerts in every site.
 	bulk := stripComments(readV2(t, "lib/alerts.ts"))
 	bulkFn := regexp.MustCompile(`(?s)export function buildAlertBulkFilterQuery\(.*?\n\}`).FindString(bulk)
 	if bulkFn == "" {
@@ -307,8 +307,7 @@ func TestV2ConnectionEditorSendsOnlyRealColumns(t *testing.T) {
 // ---------------------------------------------------------------------------
 // TypeScript / JavaScript comment stripping for the IPSec guardrails.
 //
-// WHY a scanner and not the regex strippers above (stripComments,
-// stripJSComments): a substring guardrail is only worth something if a needle
+// WHY a scanner and not a regex stripper (such as stripComments): a substring guardrail is only worth something if a needle
 // that merely sits in a COMMENT does not satisfy it. A regex stripper cannot
 // tell a comment from a `//` inside a string, a template or a regex literal,
 // and a naive scanner loses string/code parity on a JSX-text apostrophe
@@ -545,7 +544,6 @@ var tsScanPins = map[string]int{
 	"ui-v2/src/lib/ipsec.ts":                                  4,
 	"ui-v2/src/lib/ipsec-ops.test.ts":                         7,
 	"ui-v2/e2e/ipsec-progress.spec.ts":                        11,
-	"cmd/api/static/js/admin-ipsec.js":                        14,
 	"ui-v2/src/lib/flows.ts":                                  20,
 	"ui-v2/src/lib/topology.ts":                               2,
 }
@@ -558,7 +556,7 @@ func readV2Code(t *testing.T, rel string) string {
 }
 
 // readRepoCode is readV2Code for a path relative to the repository root
-// (e.g. the classic console's cmd/api/static/js files).
+// (e.g. a test or e2e file outside ui-v2/src).
 func readRepoCode(t *testing.T, rel string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("../..", rel))

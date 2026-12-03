@@ -1,7 +1,7 @@
 import { cn } from '@/lib/utils';
 
 export interface SpinnerProps {
-  /** Ring size. V1's `.fwmon-spinner` was 14px. */
+  /** Ring size. `.fwmon-spinner` itself is 14px. */
   size?: 'xs' | 'sm' | 'md';
   className?: string;
   /**
@@ -21,10 +21,9 @@ const SIZES: Record<NonNullable<SpinnerProps['size']>, string> = {
 /**
  * The rotating ring.
  *
- * Ports V1's `.fwmon-spinner` (web/admin/admin.html:38-39): a bordered ring
- * whose top edge is the accent colour, spinning once every 0.8s. V1 had nine
- * hand-rolled copies of this; they are all `fwmon-spinner` spans in the V1
- * markup.
+ * A bordered ring whose top edge is the accent colour, spinning once every
+ * 0.8s (`.fwmon-spinner`). One component, so every spinner in the console
+ * looks and behaves the same.
  */
 export function Spinner({ size = 'sm', className, label }: SpinnerProps) {
   return (

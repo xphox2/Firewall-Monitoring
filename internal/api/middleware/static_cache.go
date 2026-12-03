@@ -17,9 +17,10 @@ import (
 //
 // SecureHeaders marks every response `no-store` — right for authenticated
 // HTML and API responses, and the reason it is global — but it also covered
-// /static (admin.html alone references 34 assets), and the embedded filesystem
-// has no modification times, so there was no Last-Modified or ETag either.
-// Every admin page load re-downloaded all of them.
+// /static (the console's bundle and its lazy chunks, the fonts, the public
+// wallboard's libraries), and the embedded filesystem has no modification
+// times, so there was no Last-Modified or ETag either. Every page load
+// re-downloaded all of them.
 //
 // For /static only, this replaces that with `Cache-Control: no-cache` plus a
 // strong ETag from the file's content. The browser still asks on every load —

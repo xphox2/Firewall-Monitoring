@@ -100,14 +100,14 @@ func TestParseOPNsense_MultiChildNamingIsDistinctButShareaParent(t *testing.T) {
 	}
 }
 
-// THE 404 TRAP. The name is passed in a URL PATH by every chart caller and gin
-// routes on the decoded path, so an escaped slash becomes a real separator.
+// THE 404 TRAP. The name travels in URLs, and gin routes on the decoded path,
+// so an escaped slash in a path segment becomes a real separator.
 func TestParseOPNsense_TunnelNameIsURLPathSafe(t *testing.T) {
 	rows := parse(t, phase1Fixture, sadFixture, spdFixture)
 	for _, r := range rows {
 		if strings.ContainsAny(r.name, "/?#") {
-			t.Errorf("tunnel_name %q contains a URL-path metacharacter — the chart route "+
-				"/api/devices/:id/vpn/:tunnel/chart would 404 on it", r.name)
+			t.Errorf("tunnel_name %q contains a URL metacharacter — a caller that puts it "+
+				"in a path segment would 404 on it", r.name)
 		}
 	}
 }

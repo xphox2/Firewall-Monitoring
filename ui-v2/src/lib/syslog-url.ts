@@ -1,18 +1,14 @@
 /**
  * The syslog page's URL-backed filters.
  *
- * The legacy console kept the filter state in the query string: it read it
- * out of the URL on load (`stateFromURL`,
- * cmd/api/static/js/admin-controls.js:150-167) and wrote it back on every
- * change (`syncURL`, :169-185). A bookmarked or shared filtered view
- * survived a reload, and the Back button walked the filters.
+ * The filter state lives in the query string: it is read out of the URL on
+ * load and written back on every change, so a bookmarked or shared filtered
+ * view survives a reload and the Back button walks the filters.
  *
- * The V2 console kept the filters in component state, so a copied link
- * opened an unfiltered page and the Back button left the page instead of
- * undoing the last filter change.
+ * Kept in component state, a copied link opened an unfiltered page and the
+ * Back button left the page instead of undoing the last filter change.
  *
- * The keys are the ones the legacy console used
- * (cmd/api/static/js/admin-main.js:5060-5083):
+ * The keys, which links already in circulation carry:
  *
  *   hours, device_id, probe_id, severity, search
  *
@@ -27,10 +23,10 @@
 export const SYSLOG_DEFAULT_HOURS = 24;
 
 /** The longest window the server accepts (`httputil.ParseHours`: 1..8760). */
-export const SYSLOG_MAX_HOURS = 8760;
+const SYSLOG_MAX_HOURS = 8760;
 
 /** The severity CEILING the server accepts: 0 (emerg) to 7 (debug). */
-export const SYSLOG_SEVERITIES = ['0', '1', '2', '3', '4', '5', '6', '7'] as const;
+const SYSLOG_SEVERITIES = ['0', '1', '2', '3', '4', '5', '6', '7'] as const;
 
 /** The filters, as the URL holds them. */
 export interface SyslogUrlFilters {
@@ -77,8 +73,7 @@ export function sanitizeId(raw: string | null | undefined): string {
 /**
  * The window, in hours.
  *
- * The legacy console accepted any positive number (the `hours` default is
- * numeric, so `stateFromURL` coerced it), but the server bounds the window
+ * An old link can carry any positive number, but the server bounds the window
  * to a year. A value outside that range is dropped rather than sent: the
  * server would silently ignore it and the page would show a window it is not
  * actually showing.
@@ -96,7 +91,7 @@ export function sanitizeHours(
 }
 
 /** One of the severity ceilings the server accepts. */
-export function sanitizeSeverity(raw: string | null | undefined): string {
+function sanitizeSeverity(raw: string | null | undefined): string {
   const trimmed = String(raw ?? '').trim();
   return (SYSLOG_SEVERITIES as readonly string[]).includes(trimmed) ? trimmed : '';
 }

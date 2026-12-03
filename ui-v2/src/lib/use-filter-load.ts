@@ -3,7 +3,7 @@ import { hashKey, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { filterLoadMessage, shouldRestoreShown, type FilterLoadNotice } from './filter-load';
 
 /** The parts of a `useQuery` result the filter load reads. */
-export interface FilterLoadQuery<T> {
+interface FilterLoadQuery<T> {
   data: T | undefined;
   isError: boolean;
   isSuccess: boolean;
@@ -30,7 +30,7 @@ export interface UseFilterLoadOptions<F, T> {
   /** The overlay text. */
   label?: string;
   /**
-   * Put the controls back when a load FAILS (default true, as V1 did). A
+   * Put the controls back when a load FAILS (default true). A
    * page whose text box applies on every keystroke passes false: a failure
    * there would otherwise wipe what the operator is still typing. The rows
    * on screen and the notice stay either way.
@@ -64,7 +64,7 @@ interface Pending<F> {
 }
 
 /**
- * The filter-load behaviour of the classic console's tables.
+ * The filter-load behaviour of the console's tables.
  *
  * - A filter (or page) change keeps the previous rows on screen under the
  *   loading overlay, with Cancel and Escape — never a blank skeleton.

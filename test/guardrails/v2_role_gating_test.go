@@ -14,10 +14,8 @@ import (
 // The server refuses a request the session's role may not make
 // (`middleware.RequireRole` in cmd/api/main.go: viewer = read-only,
 // operator = day-to-day changes, admin = settings, users, credentials and
-// the routes in adminOnlyRoutes). The classic console hid every control a
-// role could not use with one `[data-min-role]` rule; the V2 console gated
-// controls page by page, so a viewer met live buttons that only earned a
-// 403.
+// the routes in adminOnlyRoutes). The console once gated controls page by
+// page, so a viewer met live buttons that only earned a 403.
 //
 // Two things keep that from coming back:
 //

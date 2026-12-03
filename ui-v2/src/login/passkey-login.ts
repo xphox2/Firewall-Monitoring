@@ -31,7 +31,7 @@ export const PASSKEY_BLOCKED =
  */
 export const PREFETCH_MAX_AGE_MS = 4 * 60 * 1000;
 
-export type PasskeyOutcome =
+type PasskeyOutcome =
   | { kind: 'success'; result: LoginResult }
   | { kind: 'cancelled' }
   | { kind: 'failed'; message: string };

@@ -301,9 +301,9 @@ test('the archive stream table shows the state, the verified-through and the bac
 
 // The ages TICK.
 //
-// The V1 console rewrote every age and countdown every second
-// (admin-archive-status.js:420-431); the V2 console only refetched every
-// 15 s, so "for 5 s" froze and never moved. The age here starts five
+// Every age and countdown is rewritten every second. The data is only
+// refetched every 15 s, so without the tick "for 5 s" froze and never
+// moved. The age here starts five
 // seconds ago, so the text has to change within the second.
 test('the archive ages tick every second', async ({ page }) => {
   const since = new Date(Date.now() - 5_000).toISOString();
@@ -340,7 +340,7 @@ test('the archive ages tick every second', async ({ page }) => {
   await expect(age).toBeVisible();
   const before = await age.innerText();
 
-  // The verdict's age, which the V1 console also rewrote. It is an AGE
+  // The verdict's age, which ticks too. It is an AGE
   // ("5s ago"), never the absolute instant.
   const lastSuccess = page.getByText(/^\d+s ago$/).first();
   await expect(lastSuccess).toBeVisible();

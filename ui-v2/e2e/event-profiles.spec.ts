@@ -2,8 +2,7 @@ import { expect, test } from '@playwright/test';
 import { installApiMocks, type ApiHandler } from './mocks';
 
 /*
- * Event-rule profiles: the toggle matrix and the assignments drawer behave as
- * the classic console's profile pages did.
+ * Event-rule profiles: the toggle matrix and the assignments drawer.
  */
 
 const PROFILES = [

@@ -2,44 +2,9 @@ package guardrails
 
 import (
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 )
-
-// AUDIT-322: each deploy/rollback/recheck POST handler opened the progress
-// modal (bumping deployGen) and then guarded its own resolution with
-// deployLive(deployGen) — comparing the live generation against itself, so the
-// generation half of the guard was always true. Only the modal-is-open half
-// did any work, and that stays true when the operator has meanwhile opened a
-// DIFFERENT tunnel's modal, letting a late POST start a rogue second poll loop
-// against it. Each site must pin the generation it opened with.
-func TestDeployPollGuard_PinsGeneration_AUDIT322(t *testing.T) {
-	js := readJS(t, "admin-ipsec.js")
-
-	if strings.Contains(js, "deployLive(deployGen)") {
-		t.Error("AUDIT-322 regression: a deploy guard compares deployGen against itself — " +
-			"capture `var gen = deployGen` after openDeployModal and check that instead")
-	}
-	for _, op := range []string{"deploy", "rollback", "recheck"} {
-		if strings.Contains(js, "pollDeploy(id, deployGen, Date.now(), '"+op+"')") {
-			t.Errorf("AUDIT-322 regression: the %s POST handler still starts pollDeploy with the "+
-				"live deployGen instead of the generation its modal opened with", op)
-		}
-	}
-
-	// Every deferred-poll site must capture the generation. openDeployModal's
-	// own internal call is the one legitimate live-deployGen use, since it runs
-	// immediately after the bump.
-	deferred := regexp.MustCompile(`openDeployModal\(id, '(deploy|rollback|recheck)', true\);`)
-	if got := len(deferred.FindAllString(js, -1)); got != 3 {
-		t.Fatalf("expected 3 deferred-poll deploy sites, found %d — the AUDIT-322 guard "+
-			"below no longer covers what it was written for", got)
-	}
-	if got := strings.Count(js, "var gen = deployGen;"); got != 3 {
-		t.Errorf("AUDIT-322: expected all 3 deferred-poll sites to pin the generation, found %d", got)
-	}
-}
 
 // AUDIT-319: go-ircevent's Connect spawns readLoop/writeLoop/pingLoop and
 // allocates the socket BEFORE negotiating capabilities, then returns a

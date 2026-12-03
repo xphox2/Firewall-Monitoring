@@ -65,7 +65,7 @@ export function splitOpnsenseCredential(token: string | null | undefined): Opnse
  * The `api_token` value two OPNsense inputs stand for, and what stops the
  * save. Both empty means "keep the stored credential" (an empty value leaves
  * it alone on the server). Only one of the two would store a broken "key:"
- * or ":secret" credential, so it is refused, as V1 refused it. The mask is
+ * or ":secret" credential, so it is refused. The mask is
  * never a value: it means the stored credential, which is not known here.
  */
 export function opnsenseCredentialValue(input: OpnsenseCredential): { value: string; problem: string | null } {

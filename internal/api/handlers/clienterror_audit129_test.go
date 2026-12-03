@@ -34,11 +34,11 @@ func TestReportClientError_AUDIT129(t *testing.T) {
 	}
 
 	t.Run("valid report is logged and acked 204", func(t *testing.T) {
-		w, logged := post(`{"message":"TypeError: x is undefined","source":"/admin/js/admin-main.js","line":42,"col":7,"stack":"at f (a.js:1)","url":"https://h/admin"}`)
+		w, logged := post(`{"message":"TypeError: x is undefined","source":"/static/v2/v2.js","line":42,"col":7,"stack":"at f (a.js:1)","url":"https://h/admin"}`)
 		if w.Code != http.StatusNoContent {
 			t.Errorf("status = %d, want 204", w.Code)
 		}
-		for _, want := range []string{"client-error", "TypeError: x is undefined", "admin-main.js", ":42:7"} {
+		for _, want := range []string{"client-error", "TypeError: x is undefined", "v2.js", ":42:7"} {
 			if !strings.Contains(logged, want) {
 				t.Errorf("log missing %q; got: %s", want, logged)
 			}

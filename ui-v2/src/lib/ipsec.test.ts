@@ -239,8 +239,8 @@ describe('identityError', () => {
   });
 
   it('accepts an IPv6 address for an ip identity', () => {
-    // The legacy console accepted one (admin-ipsec.js:761-762) and the
-    // server does too, so the V2 console could not author such a tunnel.
+    // The server accepts one, so refusing it here would leave such a
+    // tunnel impossible to author.
     expect(identityError({ type: 'ip', value: '2001:db8::1' })).toBeNull();
     expect(identityError({ type: 'ip', value: 'fe80::1' })).toBeNull();
     expect(identityError({ type: 'ip', value: '::' })).toBeNull();

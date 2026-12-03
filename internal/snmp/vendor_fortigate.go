@@ -41,11 +41,6 @@ var (
 	fgOIDVPNTunnelStatus     = ".1.3.6.1.4.1.12356.101.12.2.2.1.20"
 	fgOIDVPNTunnelUpTime     = ".1.3.6.1.4.1.12356.101.12.2.2.1.21"
 
-	fgOIDHWSensorEntry = ".1.3.6.1.4.1.12356.101.4.3.2.1"
-	fgOIDHWSensorName  = ".1.3.6.1.4.1.12356.101.4.3.2.1.2"
-	fgOIDHWSensorValue = ".1.3.6.1.4.1.12356.101.4.3.2.1.3"
-	fgOIDHWSensorAlarm = ".1.3.6.1.4.1.12356.101.4.3.2.1.4"
-
 	fgBaseOIDProcessor  = ".1.3.6.1.4.1.12356.101.4.4.2.1"
 	fgOIDProcessorUsage = ".1.3.6.1.4.1.12356.101.4.4.2.1.2"
 
@@ -286,81 +281,6 @@ func buildCIDR(addr, mask string) string {
 	}
 	ones, _ := net.IPMask(m.To4()).Size()
 	return fmt.Sprintf("%s/%d", addr, ones)
-}
-
-func (f *FortiGateProfile) HWSensorBaseOID() string { return fgOIDHWSensorEntry }
-
-func (f *FortiGateProfile) ParseHardwareSensors(pdus []gosnmp.SnmpPDU) []models.HardwareSensor {
-	sensorMap := make(map[int]*models.HardwareSensor)
-	for _, pdu := range pdus {
-		name := pdu.Name
-		if strings.HasPrefix(name, fgOIDHWSensorName+".") {
-			idx := getIndexFromOID(name, fgOIDHWSensorName)
-			if idx < 0 {
-				continue
-			}
-			sensor := getOrCreateSensor(sensorMap, idx)
-			sensor.Name = safeString(pdu.Value)
-		} else if strings.HasPrefix(name, fgOIDHWSensorValue+".") {
-			idx := getIndexFromOID(name, fgOIDHWSensorValue)
-			if idx < 0 {
-				continue
-			}
-			sensor := getOrCreateSensor(sensorMap, idx)
-			// fgHwSensorEntValue is a DisplayString ("52.500000"); parse it as
-			// a float — gosnmp.ToBigInt would return 0 for the []byte/decimal.
-			sensor.Value = safeFloat(pdu.Value)
-		} else if strings.HasPrefix(name, fgOIDHWSensorAlarm+".") {
-			idx := getIndexFromOID(name, fgOIDHWSensorAlarm)
-			if idx < 0 {
-				continue
-			}
-			sensor := getOrCreateSensor(sensorMap, idx)
-			alarm := gosnmp.ToBigInt(pdu.Value).Int64()
-			if alarm == 0 {
-				sensor.Status = "normal"
-			} else {
-				sensor.Status = "alarm"
-			}
-		}
-	}
-
-	now := time.Now()
-	sensors := make([]models.HardwareSensor, 0, len(sensorMap))
-	for _, sensor := range sensorMap {
-		sensor.Timestamp = now
-		inferSensorUnit(sensor)
-		sensors = append(sensors, *sensor)
-	}
-	return sensors
-}
-
-// inferSensorUnit sets Type and Unit based on FortiGate sensor name patterns.
-// FortiGate's fgHwSensorTable carries no unit/type column, so we derive them
-// from the sensor name. Kept in sync with the collector's identical helper
-// (Firewall-Collector internal/snmp/vendor_fortigate.go) so directly-polled and
-// probe-collected FortiGates render the same Unit/Type on the device page.
-func inferSensorUnit(s *models.HardwareSensor) {
-	lower := strings.ToLower(s.Name)
-	switch {
-	case strings.Contains(lower, "temp") || strings.Contains(lower, "dts") || strings.Contains(lower, "lm75"):
-		s.Type = "temperature"
-		s.Unit = "°C"
-	case strings.Contains(lower, "fan"):
-		s.Type = "fan"
-		s.Unit = "RPM"
-	case strings.Contains(lower, "vcc") || strings.Contains(lower, "vdd") ||
-		strings.Contains(lower, "+1.") || strings.Contains(lower, "+2.") ||
-		strings.Contains(lower, "+3.") || strings.Contains(lower, "+5.") ||
-		strings.Contains(lower, "+12") || strings.Contains(lower, "volt"):
-		s.Type = "voltage"
-		// fgHwSensorEntValue is a DisplayString in VOLTS (e.g. "12.07"), not
-		// millivolts. Twin of the collector's inferSensorUnit (AUDIT-301).
-		s.Unit = "V"
-	case strings.Contains(lower, "ps") && strings.Contains(lower, "status"):
-		s.Type = "power"
-		s.Unit = ""
-	}
 }
 
 func (f *FortiGateProfile) ProcessorBaseOID() string { return fgBaseOIDProcessor }

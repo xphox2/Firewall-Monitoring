@@ -6,16 +6,12 @@ import { connectionTypeBadge } from '@/lib/connections';
 /**
  * The connection bridge.
  *
- * Ports V1's `renderBridge` (cmd/api/static/js/admin-connection-detail.js:
- * 132-174): the source and destination boxes joined by a curved path, with
+ * The source and destination boxes joined by a curved path, with
  * dots travelling along it when the link is up, a glow on a healthy link, and
  * a slow opacity pulse on a down one.
  *
- * The V2 console had no bridge graphic at all - `ui-v2/src` contained no SVG
- * whatsoever - so this is the graphic as well as the motion.
- *
- * The particles are SMIL `<animateMotion>`. That is deliberate (it matches
- * V1 exactly and needs no animation loop), but it has one consequence:
+ * The particles are SMIL `<animateMotion>`. That is deliberate (it needs no
+ * animation loop), but it has one consequence:
  * **SMIL ignores CSS**, so a `prefers-reduced-motion` media query cannot stop
  * it. The particles are therefore omitted in JavaScript, by not rendering
  * them at all.
@@ -35,7 +31,7 @@ export interface ConnectionBridgeProps {
  * drawn heavier. Its colour is the type's (see `bridgeLineColour`); the two
  * boxes carry the status.
  */
-export function bridgeLineStyle(connectionType?: string): { width: number; dash?: string } {
+function bridgeLineStyle(connectionType?: string): { width: number; dash?: string } {
   switch (String(connectionType ?? '').trim().toLowerCase()) {
     case 'ipsec':
     case 'ssl':
@@ -58,10 +54,10 @@ export function bridgeLineStyle(connectionType?: string): { width: number; dash?
 
 /**
  * The colour of the link: the connection type's own colour, the same one the
- * connections list's type chip uses (V1's `connStyle`), so an IPSec link and
+ * connections list's type chip uses, so an IPSec link and
  * an SSL one read differently at a glance. Status stays on the boxes' frames.
  */
-export function bridgeLineColour(connectionType?: string): string {
+function bridgeLineColour(connectionType?: string): string {
   return connectionTypeBadge(connectionType).colour;
 }
 

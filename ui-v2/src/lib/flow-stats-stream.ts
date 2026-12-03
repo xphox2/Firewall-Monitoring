@@ -10,7 +10,7 @@ export interface FlowStatsProgress {
   percent: number;
 }
 
-export type StatsStreamPhase =
+type StatsStreamPhase =
   | 'connecting'
   | 'streaming'
   | 'result'

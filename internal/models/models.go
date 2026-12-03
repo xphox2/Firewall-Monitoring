@@ -1548,11 +1548,10 @@ func (SystemStatus) TableName() string { return "system_status" }
 // running this software, not a monitored device.
 //
 // Deliberately NOT system_status rows with device_id 0. That table already has
-// two writers with disjoint field sets, and more concretely
-// GetLatestSystemStatus() is device-UNFILTERED (ORDER BY timestamp DESC LIMIT 1)
-// and feeds the public dashboard — a server row every few minutes would
-// routinely be the newest, so the public status page would present this server's
-// CPU and memory as a firewall's.
+// two writers with disjoint field sets, and more concretely a reader that takes
+// the newest row (ORDER BY timestamp DESC LIMIT 1) without a device filter —
+// as the public status page once did — would routinely get a server row, every
+// few minutes, and present this server's CPU and memory as a firewall's.
 type ServerMetric struct {
 	ID        uint      `json:"id" gorm:"primaryKey"`
 	Timestamp time.Time `json:"timestamp" gorm:"index"`
@@ -2842,16 +2841,12 @@ func (s *SystemStatus) ToJSON() string {
 	return string(jsonBytes)
 }
 
+// DashboardData is the fleet composite GET /admin/api/dashboard answers with
+// (beside the per-device enrichments).
 type DashboardData struct {
-	Devices         []Device           `json:"devices"`
-	SystemStatus    SystemStatus       `json:"system_status"`
-	Interfaces      []InterfaceStats   `json:"interfaces"`
-	VPNStatus       []VPNStatus        `json:"vpn_status"`
-	HAStatus        *HAStatus          `json:"ha_status"`
-	HardwareSensors []HardwareSensor   `json:"hardware_sensors"`
-	RecentAlerts    []Alert            `json:"recent_alerts"`
-	UptimeData      *UptimeRecord      `json:"uptime_data"`
-	Connections     []DeviceConnection `json:"connections"`
+	Devices      []Device           `json:"devices"`
+	RecentAlerts []Alert            `json:"recent_alerts"`
+	Connections  []DeviceConnection `json:"connections"`
 }
 
 // APIResponse and its constructors moved to internal/api/response (AUDIT-073) —

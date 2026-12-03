@@ -4,8 +4,7 @@ import { createDeferred } from './flows-fixtures';
 import { dataRows } from './helpers';
 
 /*
- * System, storage, detection and report behaviour of the classic console,
- * as the V2 console carries it.
+ * System, storage, detection and report behaviour.
  */
 
 const AUDIT_ROW = {

@@ -34,18 +34,16 @@ help: ## Show this help
 # (`go test -race`, sharded across runners), static-analysis (staticcheck,
 # pinned), gosec (pinned + excludes), vuln-scan (govulncheck, pinned). The Postgres integration job is CI-only
 # (needs a live server) — run it via `make ci-local`, which runs this target; every other
-# gate is mirrored here, including tailwind-freshness. That one is not only
-# about CSS edits: Tailwind scans the JS too, so a token like `!badge` in
-# `if (!badge)` regenerates a component class variant (v0.11.269). `test`
-# (non-race) is kept alongside `test-race` so the gate still runs on hosts
-# without a C toolchain.
-qa: tidy-check fmt-check vet staticcheck gosec vuln build test test-race tailwind-check ui-v2-check ## Run the full QA gate (same as CI)
+# gate is mirrored here, including the console bundle's freshness
+# (ui-v2-check). `test` (non-race) is kept alongside `test-race` so the gate
+# still runs on hosts without a C toolchain.
+qa: tidy-check fmt-check vet staticcheck gosec vuln build test test-race ui-v2-check ## Run the full QA gate (same as CI)
 	@echo "QA OK (v$(VERSION))"
 
 .PHONY: ci-local
 # `qa` mirrors every ci.yml job except the Postgres integration one, which
 # needs a live server. This target appends that lane, so the WHOLE pipeline —
-# build, static analysis, race tests, tailwind freshness and the Postgres
+# build, static analysis, race tests, console bundle freshness and the Postgres
 # integration suite — runs here, with no CI round trip. Run it before pushing;
 # CI stays the final gate.
 ci-local: ## Run the whole CI gate locally: `make qa` + the Postgres integration lane
@@ -97,18 +95,6 @@ bench-ingest: ## Run the Postgres ingestion benchmarks (needs TEST_PG_DSN)
 # keeps VCS state out of the binary, so builds are reproducible across hosts.
 GOFLAGS_REPRO ?= -trimpath -buildvcs=false
 
-node_modules: package.json package-lock.json
-	npm install
-	@touch node_modules
-
-.PHONY: tailwind
-tailwind: node_modules ## Compile Tailwind CSS assets
-	npm run build
-
-.PHONY: tailwind-check
-tailwind-check: tailwind ## Fail if the committed tailwind.css is stale (CI tailwind-freshness)
-	@git diff --quiet -- cmd/api/static/css/tailwind.css || { echo "tailwind.css is stale: commit the regenerated file (or rename a JS token like !badge that Tailwind reads as a class)"; exit 1; }
-
 ui-v2/node_modules: ui-v2/package.json ui-v2/package-lock.json
 	cd ui-v2 && npm install
 	@touch ui-v2/node_modules
@@ -122,7 +108,7 @@ ui-v2-check: ui-v2 ## Fail if the committed cmd/api/static/v2 bundle is stale (C
 	@git diff --quiet -- cmd/api/static/v2 || { echo "cmd/api/static/v2 is stale: commit the regenerated bundle (or run 'make ui-v2')"; exit 1; }
 
 .PHONY: build
-build: tailwind ## Build all binaries into ./bin (reproducible, canonical fwmon-* names)
+build: ## Build all binaries into ./bin (reproducible, canonical fwmon-* names)
 	@mkdir -p $(BIN_DIR)
 	# AUDIT-104: emit the canonical `fwmon-*` names the rest of the project
 	# uses (Dockerfile, deploy.sh, the systemd units). `go build -o bin/
@@ -215,7 +201,7 @@ clean: ## Remove build artifacts
 	rm -rf $(BIN_DIR) $(DIST_DIR)
 
 .PHONY: docker
-docker: tailwind ## Build the Docker image with the current version tag
+docker: ## Build the Docker image with the current version tag
 	docker build --build-arg VERSION=$(VERSION) -t firewall-mon:$(VERSION) -t firewall-mon:latest .
 
 .PHONY: version

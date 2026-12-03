@@ -346,8 +346,8 @@ export function archiveChangedKeys(
 
 // --- The draft the form sends ---------------------------------------------
 
-/** The value of a field as its control holds it (V1's `norm`). */
-export function normalizeArchiveValue(key: string, value: string): string {
+/** The value of a field as its control holds it. */
+function normalizeArchiveValue(key: string, value: string): string {
   const v = value == null ? '' : String(value);
   if (key === 'ARCHIVE_OBJECT_LOCK_MODE') return v.toUpperCase();
   if (key === 'ARCHIVE_SEAL_REVERIFY') return v.toLowerCase();
@@ -388,7 +388,7 @@ export interface ArchiveDraftInput {
  * Sending the difference would store a change that is not one, and the
  * form would report a modified field nobody touched.
  */
-export function archiveValueChanged(
+function archiveValueChanged(
   key: string,
   kind: ArchiveSettingField['kind'],
   next: string,
@@ -408,9 +408,8 @@ export function archiveValueChanged(
 /**
  * The draft the form sends: the keys the operator CHANGED.
  *
- * The V1 console sent only the changed keys
- * (cmd/api/static/js/admin-archive-settings.js, `draft()`), and the server
- * applies them ON TOP of the configuration in effect. Sending every field
+ * Only the changed keys are sent, and the server applies them ON TOP of the
+ * configuration in effect. Sending every field
  * instead is not the same thing: the server refuses a blank bool or int
  * ("ARCHIVE_MIN_AGE_HOURS needs a value"), so a field nobody touched could
  * fail the whole request.
@@ -452,7 +451,7 @@ export function archiveChangedDraft(input: ArchiveDraftInput): ArchiveDraft {
     const value =
       field.kind === 'bool' ? (current === 'true' ? 'true' : 'false') : current.trim();
 
-    // V1 compares the form's value with the value IN EFFECT, so a field
+    // The form's value is compared with the value IN EFFECT, so a field
     // nobody touched is never sent — by VALUE, not by text: "030" against
     // "30" is the same number, and edge whitespace is not a change.
     if (archiveValueChanged(field.key, field.kind, value, field.value ?? '')) {

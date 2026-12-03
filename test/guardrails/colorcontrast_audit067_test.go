@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"testing"
 )
 
@@ -12,8 +11,9 @@ import (
 // dark bg — fails WCAG AA for normal text, passes only for large). It must not
 // be used as a foreground TEXT color anywhere in the frontend: not as a literal
 // `color:` rule, not as a `text-[#6e7681]` Tailwind utility, and the
-// `--fwmon-text-faint` token must not equal it. Decorative #6e7681 (borders/
-// backgrounds/charts) is still allowed. Text #6e7681 was retargeted to #8b949e
+// console's faint-text token must not equal it. Decorative #6e7681 (borders/
+// backgrounds/charts) is still allowed. The console's own text tokens are
+// pinned by v2_contrast_test.go. Text #6e7681 was retargeted to #8b949e
 // (~5.8:1) — deliberately NOT #768390 (the AUDIT-066 target) so the two faint
 // tiers stay distinct and don't re-create the v0.10.320 flattening revert.
 func TestNoFaintTextColor_AUDIT067(t *testing.T) {
@@ -49,12 +49,4 @@ func TestNoFaintTextColor_AUDIT067(t *testing.T) {
 		}
 	}
 
-	// The faint-text design token must be retargeted off #6e7681.
-	ds, err := os.ReadFile("../../cmd/api/static/css/admin-design-system.css")
-	if err != nil {
-		t.Fatalf("read admin-design-system.css: %v", err)
-	}
-	if strings.Contains(string(ds), "--fwmon-text-faint: #6e7681") {
-		t.Error("--fwmon-text-faint is still #6e7681 (fails AA for normal text) — should be #8b949e")
-	}
 }

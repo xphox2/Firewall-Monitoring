@@ -4,13 +4,11 @@
  * Everything here is a FUNCTION OF THE SERVER'S DATA, with no React and no
  * fetching, so it can be pinned by a unit test:
  *
- *   - the device page's header tiles, which V1 rendered only for the
- *     vendors that actually report the field
- *     (cmd/api/static/js/admin-device-detail.js:336-420);
+ *   - the device page's header tiles, rendered only for the vendors that
+ *     actually report the field;
  *   - the interface table's speed, admin state and expanded detail;
  *   - the tunnel table's uptime and counter columns, including the rule
- *     that a FortiGate `tunnel_uptime` is NOT an age
- *     (cmd/api/static/js/admin-common.js:2188-2216);
+ *     that a FortiGate `tunnel_uptime` is NOT an age;
  *   - the sensor grouping and the HA primary marker.
  */
 
@@ -122,9 +120,8 @@ export interface HeaderTile {
  *
  * `system_status.uptime` is stored in HUNDREDTHS of a second — the raw SNMP
  * sysUpTime ticks (internal/snmp/vendor_generic.go:79 and every other vendor
- * profile: "store RAW hundredths, the consumer divides by 100 once"). V1
- * divided by 100 for the same reason
- * (cmd/api/static/js/admin-device-detail.js:2858-2867).
+ * profile: "store RAW hundredths, the consumer divides by 100 once"), so
+ * this divides by 100 exactly once.
  */
 export function formatDeviceUptime(ticks: number | null | undefined): string {
   if (ticks === null || ticks === undefined || !isFinite(ticks) || ticks <= 0) return '—';
@@ -141,10 +138,9 @@ export function formatDeviceUptime(ticks: number | null | undefined): string {
 /**
  * The tiles above the device page's tabs.
  *
- * A tile is rendered ONLY when the field is present for that device, exactly
- * as V1 did: a FortiGate reports firmware, an OPNsense does not, and showing
- * an empty "Firmware —" tile on every device is noise. The rules below are
- * V1's (cmd/api/static/js/admin-device-detail.js:336-420):
+ * A tile is rendered ONLY when the field is present for that device: a
+ * FortiGate reports firmware, an OPNsense does not, and showing an empty
+ * "Firmware —" tile on every device is noise. The rules:
  *
  *   - sessions and uptime are always shown;
  *   - firmware only when `version` is set;
@@ -230,8 +226,8 @@ function formatCount(n: number | null | undefined): string {
  * The interface link speed.
  *
  * `high_speed` is in MEGABITS (SNMP ifHighSpeed), `speed` in bits per
- * second — V1 preferred high_speed and fell back to speed
- * (cmd/api/static/js/admin-device-detail.js:2844-2856).
+ * second. `high_speed` is preferred (it does not saturate at 4.29 Gbit/s)
+ * and `speed` is the fallback.
  */
 export function formatInterfaceSpeed(iface: DeviceInterface): string {
   const high = Number(iface.high_speed ?? 0);
@@ -253,8 +249,8 @@ export function formatInterfaceSpeed(iface: DeviceInterface): string {
  *
  * `status` is the OPERATIONAL state (the link is up) and `admin_status` is
  * the configured one (the interface is enabled). A port that is enabled but
- * unplugged is admin-up and oper-down, and V1 showed both columns so the two
- * could not be confused.
+ * unplugged is admin-up and oper-down, and both columns are shown so the two
+ * cannot be confused.
  */
 export function interfaceAdminState(
   iface: DeviceInterface,
@@ -285,7 +281,7 @@ export function interfaceTypeLabel(iface: DeviceInterface): string {
 
 /**
  * The filter pills of the interface table: All, Up, Down and one per
- * interface TYPE (V1: cmd/api/static/js/admin-device-detail.js:688-726).
+ * interface TYPE.
  */
 export interface InterfaceFilter {
   key: string;
@@ -320,8 +316,7 @@ export function interfaceFilters(interfaces: DeviceInterface[]): InterfaceFilter
 /**
  * The interfaces that pass the pill and the search box.
  *
- * The search matches the interface NAME and its ALIAS (V1:
- * cmd/api/static/js/admin-device-detail.js:740-746).
+ * The search matches the interface NAME and its ALIAS.
  */
 export function filterInterfaces(
   interfaces: DeviceInterface[],
@@ -344,7 +339,7 @@ export function filterInterfaces(
   );
 }
 
-/** The interfaces in V1's order: the up ones first, then by name. */
+/** The interfaces in display order: the up ones first, then by name. */
 export function sortInterfaces(interfaces: DeviceInterface[]): DeviceInterface[] {
   return [...(interfaces ?? [])].sort((a, b) => {
     const aUp = interfaceOperState(a) === 'up';
@@ -362,13 +357,11 @@ export function sortInterfaces(interfaces: DeviceInterface[]): DeviceInterface[]
 /**
  * The tunnel's uptime, in seconds.
  *
- * `tunnel_uptime` is in SECONDS where it is an uptime at all
- * (cmd/api/static/js/admin-common.js:2188-2216). It is NOT an age for every
- * vendor: a FortiGate DIALUP row carries the configured SA lifetime (a
- * constant 43200 or 7200) and a FortiGate STATIC tunnel reports 0 or 1. V1
- * therefore showed `last_up_at` — a timestamp derived from rows that really
- * reported 'up' — instead of an age, and the legacy console asked for the
- * same rule here.
+ * `tunnel_uptime` is in SECONDS where it is an uptime at all. It is NOT an
+ * age for every vendor: a FortiGate DIALUP row carries the configured SA
+ * lifetime (a constant 43200 or 7200) and a FortiGate STATIC tunnel reports
+ * 0 or 1. Those rows therefore show `last_up_at` — a timestamp derived from
+ * rows that really reported 'up' — instead of an age.
  */
 export function formatTunnelUptime(seconds: number | null | undefined): string {
   const s = Number(seconds) || 0;
@@ -395,7 +388,7 @@ export function tunnelClaim(row: DeviceTunnel | null | undefined): 'up' | 'down'
  * Whether the row's byte counters are an OBSERVATION.
  *
  * A row that reads configuration and reports no counters must show a dash,
- * not "0 B" (cmd/api/static/js/admin-common.js:2174-2179): an inferred
+ * not "0 B": an inferred
  * status is not an observation either, and a row that claims nothing has
  * nothing to report.
  */
@@ -413,8 +406,7 @@ export function tunnelCountersObserved(row: DeviceTunnel | null | undefined): bo
  * carries the configured SA lifetime (a constant 43200 or 7200) and a
  * FortiGate static tunnel reports 0 or 1, and no other vendor profile is
  * confirmed — so anything but OPNsense would print a permanent "12h 0m" on a
- * tunnel that bounced a minute ago
- * (cmd/api/static/js/admin-common.js:2188-2206).
+ * tunnel that bounced a minute ago.
  */
 export function tunnelUptimeIsAge(vendor: string | null | undefined): boolean {
   return (vendor ?? '').toLowerCase() === 'opnsense';
@@ -469,7 +461,7 @@ export function relativeAge(iso: string | number | null | undefined, now: number
   return `${Math.floor(diffHr / 24)}d ago`;
 }
 
-/** The filter pills of the tunnel table: All, Up, Down (V1). */
+/** The filter pills of the tunnel table: All, Up, Down. */
 export interface TunnelFilter {
   key: string;
   label: string;
@@ -487,7 +479,7 @@ export function tunnelFilters(tunnels: DeviceTunnel[]): TunnelFilter[] {
   ];
 }
 
-/** The tunnels that pass the pill and the search box (V1's four fields). */
+/** The tunnels that pass the pill and the search box (four fields searched). */
 export function filterTunnels(
   tunnels: DeviceTunnel[],
   filter: string,
@@ -524,8 +516,8 @@ export interface SensorGroup {
  * The kind of a sensor, derived from its reported type, name and unit.
  *
  * The collector leaves `type` empty for most vendors (the FortiGate profile
- * only fills name/value/status/unit), so the kind is derived the same way
- * V1 derived its icon (cmd/api/static/js/admin-device-detail.js:1462-1475).
+ * only fills name/value/status/unit), so the kind is derived from the type,
+ * the name and the unit together.
  */
 export function sensorKind(sensor: DeviceSensor): SensorKind {
   const type = (sensor.type ?? '').toLowerCase();
@@ -586,7 +578,7 @@ export function sensorInAlarm(sensor: DeviceSensor): boolean {
  *
  * The server reports the primary's serial in `master_serial` on every member
  * row (internal/models/models.go:318), so the primary is the row whose
- * `member_serial` equals it (V1: cmd/api/static/js/admin-device-detail.js:1623).
+ * `member_serial` equals it.
  */
 export function isHaPrimary(member: HaMember | null | undefined): boolean {
   if (!member) return false;
@@ -658,8 +650,7 @@ export interface TunnelStateCell {
  * The tunnel's state: "Online" when it is active AND has carried traffic.
  *
  * The status column says what the device claims (up / down); the state
- * column says whether the tunnel is really in use. V1's rule
- * (cmd/api/static/js/admin-device-detail.js:1311-1315): the state is the
+ * column says whether the tunnel is really in use. The rule: the state is the
  * row's own `state`, or active / inactive derived from the status, and an
  * active tunnel whose byte counters are non-zero reads "Online".
  */
@@ -677,7 +668,7 @@ export function tunnelState(row: DeviceTunnel | null | undefined): TunnelStateCe
   return { label: state, tone: tunnelClaim(row) === 'up' ? 'up' : 'inactive' };
 }
 
-/** The tone of a tunnel TYPE badge (V1: getTunnelTypeBadge). */
+/** The tone of a tunnel TYPE badge. */
 export function tunnelTypeTone(type: string | null | undefined): 'ipsec' | 'dialup' | 'sslvpn' | 'other' {
   switch ((type ?? '').toLowerCase()) {
     case 'ipsec':
@@ -698,7 +689,7 @@ export function tunnelTypeTone(type: string | null | undefined): 'ipsec' | 'dial
 /**
  * The `ssh://` link that hands a device to the operator's own SSH client.
  *
- * V1's rule (cmd/api/static/js/admin-common.js — sshLaunchButton): the user
+ * The rule: the user
  * is included when the device has one, the port only when it is not 22, and
  * both the user and the host are URI-encoded so a name holding `@` or `:`
  * cannot land in the wrong part of the URL. A device with no address has no
@@ -733,9 +724,8 @@ export function sshLaunchUrl(
  * The tone of the device's status badge.
  *
  * Only `offline` / `down` is a failure. A device that has not been polled
- * yet is `unknown`, and painting that red makes a new device look broken
- * (V1 coloured each status by its own class:
- * cmd/api/static/js/admin-device-detail.js:278-280).
+ * yet is `unknown`, and painting that red makes a new device look broken,
+ * so each status gets its own tone.
  */
 export function deviceStatusTone(
   status: string | null | undefined,
@@ -780,10 +770,8 @@ export type TabBadgeKey = 'vpn' | 'resources' | 'security' | 'diagnostics' | 'li
 /**
  * The health badges of the device page's tabs.
  *
- * V1 signalled trouble ON the tab strip, so an expired licence or an
- * unsynchronised cluster was visible without opening the tab
- * (cmd/api/static/js/admin-device-detail.js:1402-1410, 1501-1506,
- * 1567-1577, 1637-1651, 1711-1727, 1779-1791):
+ * Trouble is signalled ON the tab strip, so an expired licence or an
+ * unsynchronised cluster is visible without opening the tab:
  *
  *   - VPN: tunnels passing traffic / tunnels up;
  *   - resources: the core count;

@@ -21,7 +21,7 @@ export interface RevisionMeta {
   length?: number;
 }
 
-export interface AttrDelta {
+interface AttrDelta {
   key: string;
   old: string;
   new: string;
@@ -47,7 +47,7 @@ export interface VolatilePattern {
   regex?: string;
 }
 
-export type LineOp = 'equal' | 'delete' | 'insert' | 'volatile';
+type LineOp = 'equal' | 'delete' | 'insert' | 'volatile';
 
 export interface LineRow {
   op: LineOp;
@@ -188,7 +188,7 @@ export function filterObjectChanges(
   });
 }
 
-export interface SplitSide {
+interface SplitSide {
   line?: number;
   text: string;
   op: LineOp;
@@ -296,15 +296,14 @@ export function attributionLabel(meta: RevisionMeta | null | undefined): string 
 // ---------------------------------------------------------------------------
 
 /** The severity of a change; a change with no classification is `info`. */
-export function changeSeverity(change: ObjectChange | null | undefined): string {
+function changeSeverity(change: ObjectChange | null | undefined): string {
   return change?.risk?.severity || 'info';
 }
 
 /**
  * The object changes in the order an operator needs them: by severity, then
  * kind, then name — so a critical change is first rather than wherever the
- * parser happened to emit it (V1: cmd/api/static/js/admin-device-detail.js —
- * sortChanges). The input is not modified.
+ * parser happened to emit it. The input is not modified.
  */
 export function sortObjectChanges(changes: ObjectChange[] | null | undefined): ObjectChange[] {
   return [...(changes ?? [])].sort((a, b) => {
@@ -322,7 +321,7 @@ export const SMALL_CHANGE_SET = 25;
 /**
  * Whether a change starts EXPANDED.
  *
- * V1's density rule (objectRow): open when the whole set is small enough to
+ * The density rule: open when the whole set is small enough to
  * scan, when the change is security-relevant (medium or worse), or when the
  * detail is short. Collapsing everything put a critical change behind the
  * same click as a cosmetic one.
@@ -401,7 +400,7 @@ export function qualityTone(quality: string | null | undefined): 'ok' | 'crit' |
  * A revision stored before the verification columns existed has none, and Go
  * serialises an unset time as year 1 ("0001-01-01T00:00:00Z"), which would
  * read as "last verified 2000 years ago". Such a row falls back to its own
- * timestamp, as an empty value does (V1 did the same with `||`).
+ * timestamp, as an empty value does.
  */
 export function lastVerifiedAt(rev: Pick<RevisionMeta, 'last_verified_at' | 'timestamp'>): string {
   const verified = rev.last_verified_at;
@@ -423,8 +422,7 @@ export interface ChangedByCell {
  *
  * The out-of-band warning is shown ONLY when attribution was checked and
  * found nobody (`attributed === false`). A revision whose attribution was
- * checked and matched, or never checked, is not a warning
- * (V1: cmd/api/static/js/admin-device-detail.js:1870-1877).
+ * checked and matched, or never checked, is not a warning.
  */
 export function changedByCell(rev: RevisionMeta | null | undefined): ChangedByCell {
   if (rev?.changed_by) {
@@ -477,7 +475,7 @@ export interface ChangeGroup {
 }
 
 /**
- * The object changes grouped by kind or by severity, as V1 grouped them.
+ * The object changes grouped by kind or by severity.
  * The groups keep the order the changes arrive in (sorted by severity first),
  * so the group holding the worst change comes first. A kind is shown as a
  * breadcrumb with its case kept: a kind like
@@ -520,7 +518,7 @@ export interface WordToken {
 const WORD_DIFF_MAX_CHARS = 500;
 
 /**
- * The changed words of a modified line, both sides (V1's wordDiffPair).
+ * The changed words of a modified line, both sides.
  *
  * The two lines are split into words, whitespace and quotes, and aligned by
  * their longest common subsequence; a token outside it is "changed". When
@@ -612,10 +610,10 @@ export type FoldedItem<T> =
   | { type: 'volatile'; id: string; items: T[]; names: string[] };
 
 /** Lines kept on each side of a folded unchanged run. */
-export const FOLD_CONTEXT = 2;
+const FOLD_CONTEXT = 2;
 
 /**
- * The line diff as drawn (V1's renderUnified).
+ * The line diff as drawn.
  *
  * - A run of volatile-only lines (content the vendor rewrites on every
  *   backup) is one chip naming the patterns, not N rows to read past.

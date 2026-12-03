@@ -1,15 +1,14 @@
 /**
  * The event-rule builder's field suggestions, vendors and preview limits.
  *
- * The field hints are PER SOURCE, exactly as V1 had them (the seven datalists
- * in web/admin/admin.html:3641-3668): a syslog rule matches the vendor's own
+ * The field hints are PER SOURCE: a syslog rule matches the vendor's own
  * field names (FortiGate/OPNsense call the addresses `srcip`/`dstip`, not
  * `src_ip`/`dst_ip`), while a state rule matches `interface_name` /
  * `tunnel_name` and a trap rule matches `trap_type`. One generic list gave
  * operators field names that never matched anything.
  */
 
-/** The syslog fields V1 offered, plus the canonical `event.*` names. */
+/** The vendors' own syslog fields, plus the canonical `event.*` names. */
 export const SYSLOG_FIELD_HINTS = [
   'subtype',
   'level',
@@ -143,8 +142,8 @@ export const VENDOR_OPTIONS: Array<[string, string]> = [
  * The tester scans stored syslog (POST /admin/api/event-rules/test reads the
  * recent syslog table), so previewing a state/metric/spike/trap/sFlow/device
  * rule reports a count of messages the rule would never have been evaluated
- * against — a misleading number. V1 hid the preview for these sources and
- * said why.
+ * against — a misleading number. The preview is hidden for these sources,
+ * with the reason.
  */
 export const LIVE_ONLY_SOURCES = [
   'state',
@@ -183,7 +182,7 @@ export function previewUnavailableNote(source: string): string | null {
  * How many messages the preview scans.
  *
  * The server clamps the limit to [1, 5000] and only reads the last 24 h
- * (database.RecentSyslogForTest), so asking for the cap is what V1 did.
+ * (database.RecentSyslogForTest), so the preview asks for the cap.
  */
 export const RULE_PREVIEW_LIMIT = 5000;
 

@@ -51,7 +51,7 @@ describe('connectionDeviceName', () => {
 });
 
 describe('the traffic ranges', () => {
-  it('offers the ten windows the legacy console offered', () => {
+  it('offers ten windows, shortest first', () => {
     expect(CONNECTION_TRAFFIC_RANGES.map((range) => range.label)).toEqual([
       '15m',
       '30m',
@@ -276,7 +276,7 @@ describe('buildTunnelPathModel', () => {
 });
 
 describe('connectionTypeBadge', () => {
-  it('names the types the way the classic console did', () => {
+  it('names each connection type for its badge', () => {
     expect(connectionTypeBadge('ipsec').label).toBe('IPSec');
     expect(connectionTypeBadge('ssl').label).toBe('SSL VPN');
     expect(connectionTypeBadge('L2VLAN').label).toBe('L2VLAN');

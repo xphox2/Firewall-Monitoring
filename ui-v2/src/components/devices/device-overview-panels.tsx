@@ -9,8 +9,8 @@ import type { DeviceSensor, DeviceSystemStatus } from '@/lib/device-detail';
 import type { FilterLoadNotice } from '@/lib/filter-load';
 
 /**
- * The three telemetry charts share one hover cursor, as they did in the
- * classic console: pointing at a CPU spike shows the traffic and the CPU
+ * The three telemetry charts share one hover cursor: pointing at a CPU
+ * spike shows the traffic and the CPU
  * breakdown at the same moment.
  */
 const TELEMETRY_SYNC_KEY = 'device-telemetry';
@@ -25,11 +25,10 @@ export interface DeviceOverviewCharts {
 /**
  * The tier above the device page's tabs.
  *
- * V1 drew the gauges and the three telemetry charts ABOVE the tabs, on the
- * device page itself (web/admin/device-detail.html:111-184). V2 put them in
- * the Resources tab and only fetched them when that tab opened, so the
- * numbers a device page is opened for were one click away and the first
- * paint of the page was empty.
+ * The gauges and the three telemetry charts sit ABOVE the tabs, on the
+ * device page itself. Inside the Resources tab they were only fetched when
+ * that tab opened, so the numbers a device page is opened for were one
+ * click away and the first paint of the page was empty.
  *
  * The charts are therefore fetched as soon as the page loads and rendered
  * here, above the tab bar.

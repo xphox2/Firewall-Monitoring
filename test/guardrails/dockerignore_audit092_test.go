@@ -35,7 +35,7 @@ func TestDockerignore_CoversWorkingTreeArtifacts_AUDIT092(t *testing.T) {
 		"cookies.txt",
 		"interfaces.json",
 		"IRC-FORMAT.txt",
-		"node_modules/",
+		"**/node_modules/", // ui-v2/node_modules: the console's npm tree
 		"tasks/",
 		".claude/",
 		"lessons.md",
