@@ -39,7 +39,7 @@ import (
 // on every page load — that lets operators instantly verify whether
 // their redeploy actually shipped (a browser refresh alone won't update
 // embedded JS/HTML, since they're compiled into this binary).
-const ServerVersion = "0.11.480"
+const ServerVersion = "0.11.481"
 
 // runMigrateCmd implements `fwmon-api migrate` (AUDIT-044): connect, apply any
 // pending migrations, print status, exit non-zero on failure.
@@ -795,7 +795,10 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 	router.GET("/admin/login", func(c *gin.Context) {
 		// M-4: issue the pre-auth CSRF token cookie before rendering the page.
 		middleware.SetPreauthCSRFCookie(c)
-		middleware.RenderHTML(c, http.StatusOK, "login.html", nil)
+		// The sign-in page is part of the V2 app: the same shell (and so the
+		// same CSP nonce path), whose entry point sees /admin/login and loads
+		// only the sign-in screen, not the console.
+		middleware.RenderHTML(c, http.StatusOK, "admin-v2.html", nil)
 	})
 
 	api := router.Group("/api")

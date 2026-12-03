@@ -73,3 +73,43 @@ test.describe('the console has no serious accessibility violations', () => {
     });
   }
 });
+
+test('the sign-in page passes axe, the code step and the error included', async ({ page }) => {
+  await page.route('**/api/auth/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const body =
+      path === '/api/auth/passkey/config'
+        ? { success: true, data: { enabled: true, origins: ['http://127.0.0.1:4173'] } }
+        : path === '/api/auth/passkey/login/begin'
+          ? { success: true, data: { publicKey: { challenge: 'AQID' } } }
+          : path === '/api/auth/login'
+            ? { success: true, data: { totp_required: true } }
+            : { success: false, error: 'Invalid authentication code' };
+    return route.fulfill({
+      status: path === '/api/auth/totp' ? 401 : 200,
+      contentType: 'application/json',
+      body: JSON.stringify(body),
+    });
+  });
+  const check = async (step: string) => {
+    const results = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    const serious = results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+    expect(
+      serious.map((v) => ({ id: v.id, help: v.help, nodes: v.nodes.slice(0, 3).map((n) => n.target.join(' ')) })),
+      `serious or critical axe violations (${step})`,
+    ).toEqual([]);
+  };
+
+  await page.goto('/admin/login');
+  await expect(page.locator('#passkey-btn')).toBeVisible();
+  await check('password step');
+  await page.locator('#username').fill('e2e-admin');
+  await page.locator('#password').fill('example-password');
+  await page.locator('#login-btn').click();
+  await page.locator('#totp-code').fill('000000');
+  await page.locator('#totp-btn').click();
+  await expect(page.locator('#error')).toHaveText('Invalid authentication code');
+  await check('code step with an error');
+});

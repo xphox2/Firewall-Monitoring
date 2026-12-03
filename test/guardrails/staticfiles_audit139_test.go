@@ -20,9 +20,8 @@ import (
 //     exists (so a future contributor who removes the var but leaves
 //     the directive fails the test).
 //  3. The `cmd/api/static/` directory exists and contains
-//     `js/`, `css/`, and the `index.html` / `login.html` (a
-//     future contributor who reorganizes the source-of-truth layout
-//     fails the test).
+//     `js/`, `css/` and `fonts/` (a future contributor who
+//     reorganizes the source-of-truth layout fails the test).
 //  4. The doc block references AUDIT-139 (so the lack of
 //     minification is documented and the future-esbuild
 //     migration has a starting point).

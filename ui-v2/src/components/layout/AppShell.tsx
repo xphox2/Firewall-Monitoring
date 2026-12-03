@@ -256,6 +256,9 @@ export function AppShell() {
       // Ignore error and redirect to login
     } finally {
       clearCsrfToken();
+      // A deliberate sign-out: the bare sign-in page, no `next`. Whoever
+      // signs in next (maybe someone else at this desk) starts at the front
+      // page, not on the page the last operator left open.
       window.location.href = '/admin/login';
     }
   };

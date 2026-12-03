@@ -22,7 +22,8 @@ import { apiFetch, ApiError, hasMinRole, setSuppressAuthRedirect, SystemSetting 
 import { cn, formatDate, formatDateTime, formatRelativeTime } from '@/lib/utils';
 import { roleGate, roleRequirement, useSession } from '@/lib/role-gate';
 import { leaveGuardMessage, useLeaveGuard } from '@/lib/leave-guard';
-import { usePasskeyConfig } from '@/lib/passkey-config';
+import { usePasskeyConfig } from '@/lib/use-passkey-config';
+import { loginUrlFor } from '@/lib/login-next';
 import { timezoneError, timezoneOptions } from '@/lib/timezones';
 import {
   FLOW_RECLASS_EMPTY_LIST_HINT,
@@ -2708,8 +2709,12 @@ function MyProfileSubTab() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      // The change ended every session, this one included. Signing in with
+      // the new password returns to this profile page, where the operator
+      // was working on their own account (and may go on to 2FA or passkeys);
+      // nothing here repeats the change, so coming back is harmless.
       window.setTimeout(() => {
-        window.location.href = '/admin/login';
+        window.location.href = loginUrlFor(window.location);
       }, 1800);
     },
     onError: (err: Error) => {

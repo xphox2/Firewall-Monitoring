@@ -1,6 +1,84 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.481] - 2026-12-03
+
+### Changed — sign-in moves into the V2 console app
+
+`/admin/login` now serves the V2 console's shell (`admin-v2.html`, with the
+same CSP nonce and the same pre-auth CSRF cookie), and the V2 app shows a
+sign-in screen there instead of the console. The legacy `login.html` and
+`admin-login.js` are deleted. Signing in now lands on the V2 console.
+
+- **Back to the page you were on.** A signed-out request for a console page
+  (`GET /admin/v2/...`) is redirected to `/admin/login?next=<that page>`, its
+  query string included. When a console page finds its session gone (a 401),
+  it does the same. Only a page under `/admin/v2` is kept. The server checks
+  this, and the sign-in page checks it again: any other origin, a
+  `//host` or `/\host` form, a `javascript:` URL, or a path that leaves
+  `/admin/v2` once its dot segments are resolved lands on `/admin/v2`. Other
+  pages, and API requests (still a 401), are unchanged.
+- **Old alert links.** A signed-out `#alert/<id>` link reaches the sign-in
+  page with its hash; after sign-in it opens that alert in the V2 console.
+- **Same sign-in behaviour as before.** Password, then the 2FA code step
+  ("Start over" keeps the page to return to). Failures show the server's own
+  message (lockout, rate limit, CSRF). The form keeps the `autocomplete`
+  hints password managers use. Passkey sign-in keeps the strict check (the
+  button shows only when the server lists this page's origin, over HTTPS, in
+  a browser with WebAuthn), the 5-second config timeout, options fetched
+  before the click (so Safari allows the prompt), one generic error, and
+  silence when the prompt is dismissed. The new-passkey notice links to the
+  V2 profile. A sign-in again resets the "2FA offered this session" flag.
+- **Smaller sign-in page.** The console now loads its workspaces on demand,
+  so the sign-in page loads neither the console's code nor `/admin/api/me`.
+  It loads the entry, the React chunk, its own chunk and a small chunk it
+  shares with the console; not the icon set or the query library. The build
+  now splits third-party code by package folder: React and the JSX runtime
+  had been landing in the icons and query chunks, so every page loaded both.
+- **Only the server's own answer signs you in.** A sign-in, 2FA or passkey
+  answer counts only when it is the server's JSON with `success: true` and a
+  `data` object. A proxy or captive-portal page answering 200 now shows
+  "Connection error" (or the passkey failure message) and stays on the
+  sign-in page; it used to send you on to the console, which bounced you
+  back with no message. A JSON answer whose `success` is not true is a
+  refusal and shows the server's message, even when it carries `data`.
+- **Passkey origin check matches the old page exactly.** The sign-in button
+  needs this page's origin to be in the server's list as written, with no
+  case or trailing-slash folding.
+- **Signing in again returns to the page.** After the forced password
+  change, after changing your password in the profile, and after turning
+  off 2FA, the sign-in page carries the page you were on and returns there.
+  Signing out still goes to the plain sign-in page.
+- The legacy Tailwind build is regenerated now that `login.html` is gone.
+  `fwmon-passkey.js` stays for the legacy profile and users pages.
+
+### Tests
+
+- Go: the auth redirect keeps `next` for console pages, encodes a query as
+  one parameter, drops any other path or method, and API requests keep their
+  401. The passkey UI guardrails now read the TypeScript sign-in, with the
+  same checks: the config gate, no inline handlers, names never set as HTML,
+  no browser storage, the call inside the click, generic errors and the
+  config timeout.
+- Vitest for `safeNext` and the login URL (protocol-relative, backslash,
+  `javascript:`, other origin, encoded and dot-segment cases), the WebAuthn
+  sign-in helpers, the strict passkey check, the passkey sign-in flow (the
+  call inside the click, one request in flight, the 4-minute expiry, cancel
+  versus blocked), the pre-auth CSRF header and the error messages, a 200
+  non-JSON or non-envelope answer as a connection error, `success: false`
+  beside `data` as a refusal, a proxy page answering the passkey finish as a
+  failure, and the exact passkey origin match.
+- Playwright: the e2e server now sends the production CSP with a nonce on
+  every shell response, and serves `/admin/login` with a pre-auth cookie.
+  The specs cover sign-in to `next`, the CSRF header, the 2FA step,
+  lockout / rate-limit / CSRF messages as sent, a passkey sign-in with a
+  mocked `credentials.get`, a dismissed prompt, the notices screen,
+  `next=//example.com`, the alert hash, the exact list of chunks the
+  sign-in page loads, no CSP violations on it, a 200 HTML answer to the
+  password or passkey step staying on the page with its error, and a
+  console 401 returning to `/admin/login?next=…`. The axe check now covers
+  the sign-in page too.
+
 ## [0.11.480] - 2026-12-03
 
 ### Added — V2 console: screens for ten API routes whose data no screen showed

@@ -1,3 +1,5 @@
+import { loginUrlFor } from './login-next';
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -24,6 +26,27 @@ export function setSuppressAuthRedirect(suppress: boolean) {
   suppressAuthRedirect = suppress;
 }
 
+/**
+ * A lost session sends the whole tab to the sign-in page, carrying the page
+ * on screen as `next` so signing in lands back on it.
+ *
+ * The TOP frame navigates: a 401 inside an embedded frame (a report preview)
+ * must not render the sign-in page inside that frame. Its address is the one
+ * worth returning to; a top frame this page may not read (another origin
+ * embedding it) falls back to this frame's own address.
+ */
+function redirectToLogin() {
+  const target = window.top ?? window;
+  let here: Location = window.location;
+  try {
+    here = target.location;
+    void here.pathname;
+  } catch {
+    here = window.location;
+  }
+  target.location.href = loginUrlFor(here);
+}
+
 export async function getCsrfToken(forceRefresh = false): Promise<string> {
   if (cachedCsrfToken && !forceRefresh) {
     return cachedCsrfToken;
@@ -37,11 +60,7 @@ export async function getCsrfToken(forceRefresh = false): Promise<string> {
       headers: { Accept: 'application/json' },
     });
     if (res.status === 401) {
-      if (!suppressAuthRedirect) {
-        window.top
-          ? (window.top.location.href = '/admin/login')
-          : (window.location.href = '/admin/login');
-      }
+      if (!suppressAuthRedirect) redirectToLogin();
       throw new ApiError('Authentication required', 401);
     }
     if (!res.ok) {
@@ -186,11 +205,7 @@ export async function apiFetch<T = unknown>(
   }
 
   if (res.status === 401 && !options.skipAuthRedirect && !suppressAuthRedirect) {
-    if (window.top) {
-      window.top.location.href = '/admin/login';
-    } else {
-      window.location.href = '/admin/login';
-    }
+    redirectToLogin();
     throw new ApiError('Authentication required', 401);
   }
 

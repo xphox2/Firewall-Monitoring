@@ -36,3 +36,18 @@ export function markMfaOffered(): void {
     // nothing to remember it in
   }
 }
+
+/**
+ * Forgets that the offer was made.
+ *
+ * Called on every successful sign-in: the flag lives in sessionStorage, which
+ * outlives a sign-out in the same tab, so without this "Not now" would mean
+ * "not until this tab closes" instead of "ask me again next sign-in".
+ */
+export function clearMfaOffered(): void {
+  try {
+    sessionStorage.removeItem(MFA_OFFERED_SESSION_KEY);
+  } catch {
+    // nothing to forget
+  }
+}

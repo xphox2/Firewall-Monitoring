@@ -22,8 +22,8 @@ import (
 //  2. tailwind.css is linked BEFORE admin-design-system.css.
 //  3. admin-tw-bridge.css is linked AFTER admin-design-system.css (i.e. last).
 //
-// login.html is intentionally excluded — it is a pre-auth page with its own
-// self-contained typography and does not load the design system.
+// A page that does not load the design system (the V2 shell, which also
+// serves the sign-in page) is skipped.
 func TestStylesheetOrder_ConsoleFontsWin(t *testing.T) {
 	pages, err := filepath.Glob("../../web/admin/*.html")
 	if err != nil {
@@ -52,7 +52,7 @@ func TestStylesheetOrder_ConsoleFontsWin(t *testing.T) {
 
 		dsIdx := strings.Index(body, ds)
 		if dsIdx < 0 {
-			continue // not a design-system page (e.g. login.html) — skip
+			continue // not a design-system page (e.g. admin-v2.html) — skip
 		}
 		checked++
 

@@ -4,12 +4,9 @@ import { Download, KeyRound, Pencil, Shield, Trash2 } from 'lucide-react';
 import { apiFetch, ApiError, setSuppressAuthRedirect, type MeResponse } from '@/lib/api';
 import { cn, formatDateTime } from '@/lib/utils';
 import { useLeaveGuard } from '@/lib/leave-guard';
-import {
-  passkeyCreateError,
-  passkeyOriginAllowed,
-  passkeySyncLabel,
-  usePasskeyConfig,
-} from '@/lib/passkey-config';
+import { passkeyCreateError, passkeyOriginAllowed, passkeySyncLabel } from '@/lib/passkey-config';
+import { usePasskeyConfig } from '@/lib/use-passkey-config';
+import { loginUrlFor } from '@/lib/login-next';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { useToast } from '@/components/ui/toast';
 import {
@@ -72,10 +69,16 @@ export function totpVerifyHint(message: string): string {
   return `${message} — check the code and that your phone's clock is set automatically.`;
 }
 
-/** Sign-out after an action that revoked this session: explain, then go. */
+/**
+ * Sign-out after an action that revoked this session: explain, then go.
+ *
+ * The sign-in carries this page as `next`: the operator was mid-way through
+ * their own security settings (disabling 2FA), so signing in again lands
+ * back on them to check the result or carry on, not on the front page.
+ */
 function leaveForLogin() {
   window.setTimeout(() => {
-    window.location.href = '/admin/login';
+    window.location.href = loginUrlFor(window.location);
   }, 1800);
 }
 
