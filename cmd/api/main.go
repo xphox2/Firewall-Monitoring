@@ -39,7 +39,7 @@ import (
 // on every page load — that lets operators instantly verify whether
 // their redeploy actually shipped (a browser refresh alone won't update
 // embedded JS/HTML, since they're compiled into this binary).
-const ServerVersion = "0.11.481"
+const ServerVersion = "0.11.482"
 
 // runMigrateCmd implements `fwmon-api migrate` (AUDIT-044): connect, apply any
 // pending migrations, print status, exit non-zero on failure.
@@ -792,14 +792,9 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 	router.GET("/.well-known/security.txt", securityTxt)
 	router.GET("/security.txt", securityTxt)
 
-	router.GET("/admin/login", func(c *gin.Context) {
-		// M-4: issue the pre-auth CSRF token cookie before rendering the page.
-		middleware.SetPreauthCSRFCookie(c)
-		// The sign-in page is part of the V2 app: the same shell (and so the
-		// same CSP nonce path), whose entry point sees /admin/login and loads
-		// only the sign-in screen, not the console.
-		middleware.RenderHTML(c, http.StatusOK, "admin-v2.html", nil)
-	})
+	registerLoginPage(router)
+	// Before the /admin group's sign-in check: see registerLegacyRedirects.
+	registerLegacyRedirects(router)
 
 	api := router.Group("/api")
 	api.Use(middleware.RateLimiter(cfg))
@@ -1066,111 +1061,9 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 		},
 	))
 	{
-		admin.GET("", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/v2", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin-v2.html", nil)
-		})
-
-		admin.GET("/v2/*path", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin-v2.html", nil)
-		})
-
-		admin.GET("/dashboard", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/devices", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/settings", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/profile", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/reports", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/audit", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/connections", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		// Probes and Sites are SPA pages (folded into admin.html); the shell
-		// reads the trailing path segment and shows page-probes / page-sites.
-		admin.GET("/probes", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/sites", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/syslog", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/events", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/flows", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/noc", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/alerts", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/threat-intel", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/alerting", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/ipsec", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/alert-policies", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/event-rules", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/maintenance", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/traps", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
-
-		admin.GET("/devices/:id", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "device-detail.html", nil)
-		})
-
-		admin.GET("/connections/:id", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "connection-detail.html", nil)
-		})
+		// The console's pages. The legacy page URLs redirect here before
+		// reaching this group (registerLegacyRedirects).
+		registerConsoleShell(admin)
 
 		admin.GET("/api/csrf-token", handler.GetCSRFToken)
 		admin.GET("/api/dashboard", handler.GetDashboardAll)
@@ -1510,11 +1403,6 @@ func setupRoutes(router *gin.Engine, cfg *config.Config, handler *handlers.Handl
 
 		admin.GET("/api/reports/preview", handler.PreviewReport)
 		admin.POST("/api/reports/send", handler.SendReportNow)
-
-		// IRC is an SPA page (folded into admin.html).
-		admin.GET("/irc", func(c *gin.Context) {
-			middleware.RenderHTML(c, http.StatusOK, "admin.html", nil)
-		})
 
 		admin.GET("/api/irc/servers", handler.GetIRCServer)
 		admin.POST("/api/irc/servers", handler.CreateIRCServer)

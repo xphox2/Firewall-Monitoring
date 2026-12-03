@@ -2258,7 +2258,7 @@ function ArchiveGatePanel({
     try {
       await apiFetch('/admin/api/archive/override', {
         method: 'POST',
-        body: { stream, hours: 0, reason: 're-engaged from V2' },
+        body: { stream, hours: 0, reason: 're-engaged from the archive gate panel' },
       });
       toast.success(`Re-engaged the ${stream} retention gate`);
       refresh();

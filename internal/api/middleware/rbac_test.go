@@ -53,7 +53,7 @@ func TestRequireRole_Matrix(t *testing.T) {
 		r.POST("/admin/api/users", ok)
 		r.PUT("/admin/api/users/:id", ok)
 		r.POST("/admin/api/logout", ok)
-		r.GET("/admin/dashboard", ok) // SPA page load
+		r.GET("/admin/v2/*path", ok) // console page load
 		r.GET("/admin/api/irc/servers", ok)
 		r.POST("/admin/api/irc/servers", ok)
 		r.PUT("/admin/api/irc/servers/:id", ok)
@@ -72,7 +72,7 @@ func TestRequireRole_Matrix(t *testing.T) {
 	}{
 		// viewer: read yes, mutate no, admin-only no (even GET).
 		{auth.RoleViewer, http.MethodGet, "/admin/api/devices", 200},
-		{auth.RoleViewer, http.MethodGet, "/admin/dashboard", 200},
+		{auth.RoleViewer, http.MethodGet, "/admin/v2/overview", 200},
 		{auth.RoleViewer, http.MethodPost, "/admin/api/devices", 403},
 		{auth.RoleViewer, http.MethodDelete, "/admin/api/devices/1", 403},
 		{auth.RoleViewer, http.MethodGet, "/admin/api/settings", 403},

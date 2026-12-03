@@ -1,6 +1,50 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.482] - 2026-12-03
+
+### Changed — the V2 console is the only console
+
+The old console's page URLs now redirect to the V2 console. The old
+console's files stay on disk for one more release, so reverting this
+release alone brings it back.
+
+- **Redirects.** `GET /admin` and the 24 other old page URLs (`/admin/
+  {dashboard,devices,devices/:id,settings,profile,reports,audit,connections,
+  connections/:id,probes,sites,syslog,events,flows,noc,alerts,threat-intel,
+  alerting,ipsec,alert-policies,event-rules,maintenance,traps,irc}`) answer
+  `302` to the same path under `/admin/v2`, query string kept as sent. The
+  console's URL alias table opens the matching page. The move is permanent,
+  but it is a 302 so browsers do not cache it forever.
+- **Bookmarks survive sign-in.** The redirects run before the sign-in check,
+  so a signed-out `/admin/devices/7` goes to `/admin/v2/devices/7`, then to
+  `/admin/login?next=/admin/v2/devices/7`, and sign-in returns to that
+  device. The `#alert/<id>` fragment of old alert e-mails is carried by the
+  browser across each hop and opens the alert.
+- **No more way back to the old console in the UI.** The "Classic V1"
+  header switch, the "Switch to Classic V1" command palette item, the
+  "Preview build" banner (and its dismissed flag in browser storage) and the
+  "V2" and "Preview" badges are gone. The page title is "Firewall Monitor -
+  Operations Console". The error screen's "Back to classic UI" link is now
+  "Go to Overview" and opens `/admin/v2`.
+- The archive gate panel's re-engage action records its reason as
+  "re-engaged from the archive gate panel" (was "re-engaged from V2").
+- README: the admin pages section describes the console URLs and the
+  redirects.
+
+### Tests
+
+- Go: a table over all 25 old page URLs, with and without a query string,
+  signed in (one redirect, then the console) and signed out (console
+  redirect, sign-in redirect carrying `next`, sign-in page). Also: the global
+  security headers apply to a redirect, an encoded id stays encoded, a POST
+  is not redirected, and `/admin/v2`, `/admin/login` and the admin API answer
+  as before.
+- The RBAC test loads a console page under `/admin/v2` instead of
+  `/admin/dashboard`; the auth-redirect cases for `/admin` and
+  `/admin/devices` are kept as "not a console page" checks.
+- ui-v2: the tests of the removed old-console URL mapping are deleted.
+
 ## [0.11.481] - 2026-12-03
 
 ### Changed — sign-in moves into the V2 console app

@@ -8,8 +8,6 @@ import {
   Moon,
   LogOut,
   Menu,
-  X,
-  ArrowLeftRight,
   UserCheck,
   Server,
   Radio,
@@ -37,7 +35,6 @@ import { leaveGuardMessage } from '@/lib/leave-guard';
 import {
   WORKSPACES,
   navItemPath,
-  resolveV1PathForV2Location,
   visibleNavItems,
 } from './navigation';
 import { CommandPalette } from './CommandPalette';
@@ -67,25 +64,6 @@ export function AppShell() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [forcePasswordModal, setForcePasswordModal] = useState(false);
-  // The preview notice is dismissible so it does not eat a row on every page,
-  // but the PREVIEW pill stays in the brand header either way.
-  const [previewNoticeDismissed, setPreviewNoticeDismissed] = useState(() => {
-    try {
-      return localStorage.getItem('fwmon-v2-preview-dismissed') === '1';
-    } catch {
-      return false;
-    }
-  });
-
-  const dismissPreviewNotice = () => {
-    setPreviewNoticeDismissed(true);
-    try {
-      localStorage.setItem('fwmon-v2-preview-dismissed', '1');
-    } catch {
-      // storage blocked: the notice simply returns on the next load
-    }
-  };
-
   const { data: me, isError: meError } = useQuery({
     queryKey: ['me'],
     queryFn: () => apiFetch<MeResponse>('/admin/api/me'),
@@ -271,8 +249,6 @@ export function AppShell() {
   const pendingProbes = vitals?.probesPending ?? 0;
   const syslog24h = vitals?.syslog24h ?? 0;
 
-  const v1EquivalentUrl = resolveV1PathForV2Location(location.pathname, location.search);
-
   return (
     <div className="min-h-screen bg-bg text-text flex flex-col lg:flex-row">
       {/* Keyboard users skip the sidebar: the first Tab stop on every page. */}
@@ -303,12 +279,6 @@ export function AppShell() {
               <div className="flex items-center gap-1.5">
                 <span className="font-display text-sm font-bold tracking-tight text-text">
                   FIREWALL-MON
-                </span>
-                <span className="rounded bg-accent/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
-                  V2
-                </span>
-                <span className="rounded bg-sig-warn/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-sig-warn-text">
-                  Preview
                 </span>
               </div>
               <div className="font-mono text-[10px] text-text-mute">
@@ -452,12 +422,6 @@ export function AppShell() {
             <div className="flex items-center gap-1.5">
               <Shield className="h-4 w-4 text-accent" />
               <span className="font-display text-xs font-bold tracking-tight">FW-MON</span>
-              <span className="rounded bg-accent/20 px-1 py-0.2 font-mono text-[9px] font-semibold text-accent-text">
-                V2
-              </span>
-              <span className="rounded bg-sig-warn/20 px-1 py-0.2 font-mono text-[9px] font-semibold uppercase text-sig-warn-text">
-                Preview
-              </span>
             </div>
           </div>
 
@@ -619,7 +583,7 @@ export function AppShell() {
             )}
           </div>
 
-          {/* Right Header Controls: Search + V1/V2 Side-by-Side Switcher */}
+          {/* Right Header Controls: Search */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -629,17 +593,6 @@ export function AppShell() {
             >
               <Search className="h-4 w-4" />
             </button>
-
-            <a
-              href={v1EquivalentUrl}
-              data-testid="switch-to-v1-link"
-              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-2.5 py-1 text-xs font-medium text-text-dim hover:text-text hover:border-border-strong transition-colors"
-              title="Open the current page in the Classic V1 interface"
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5 text-accent" />
-              <span className="hidden sm:inline">Classic V1</span>
-              <span className="sm:hidden">V1</span>
-            </a>
           </div>
         </header>
 
@@ -649,41 +602,6 @@ export function AppShell() {
           tabIndex={-1}
           className="flex-1 w-full max-w-[1600px] mx-auto px-3 sm:px-6 py-4 sm:py-6 min-w-0"
         >
-          {!previewNoticeDismissed && (
-            <div
-              role="status"
-              className="mb-4 flex items-start gap-2.5 rounded-lg border border-sig-warn/30 bg-sig-warn/[0.06] px-3 py-2"
-            >
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sig-warn-text" aria-hidden="true" />
-              <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-text-dim">
-                <strong className="text-text">Preview build.</strong> This console is still being
-                brought up to the classic one: some classic features are missing or work
-                differently here. Classic remains the default while the preview is evaluated — if
-                something is missing or looks off, switch to{' '}
-                {/* The accent TEXT variant, not the accent: this link sits
-                    on the banner's tinted background, and the accent on a
-                    tint measures 4.4:1 where WCAG AA wants 4.5:1. */}
-                <a href={v1EquivalentUrl} className="font-medium text-accent-text hover:underline">
-                  Classic V1
-                </a>
-                .
-              </p>
-              <a
-                href={v1EquivalentUrl}
-                className="hidden sm:inline-flex shrink-0 items-center rounded-md border border-border bg-bg-panel px-2.5 py-1 text-[11px] font-medium text-text hover:bg-bg-hover"
-              >
-                Open classic
-              </a>
-              <button
-                type="button"
-                onClick={dismissPreviewNotice}
-                aria-label="Dismiss preview notice"
-                className="shrink-0 rounded p-1 text-text-faint hover:text-text"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
           {/*
             The pages wait for the timezone.
 
@@ -756,7 +674,7 @@ export function AppShell() {
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <Dialog.Title className="flex items-center gap-2 font-display text-sm font-bold text-text">
               <Shield className="h-4 w-4 text-accent" />
-              FIREWALL-MON V2
+              FIREWALL-MON
             </Dialog.Title>
             <Dialog.Description className="sr-only">
               Workspace navigation

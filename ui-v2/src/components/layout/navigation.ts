@@ -22,7 +22,6 @@ export interface NavItem {
   id: string;
   label: string;
   path: string;
-  v1Path: string;
   icon: LucideIcon;
   description: string;
   /**
@@ -58,7 +57,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'overview',
         label: 'Overview & Live NOC',
         path: '/overview',
-        v1Path: '/admin/dashboard',
         icon: Activity,
         description: 'System health dashboard, fleet vitals, and real-time NOC wallboard',
         keywords: ['dashboard', 'health', 'noc', 'overview', 'vitals', 'uptime'],
@@ -67,7 +65,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'topology',
         label: 'Topology & Links',
         path: '/topology',
-        v1Path: '/admin/connections',
         icon: Network,
         description: 'Interactive network map, WAN/VPN connections, and IPSec tunnel provisioning',
         keywords: ['map', 'cytoscape', 'connections', 'ipsec', 'vpn', 'tunnels', 'topology'],
@@ -84,7 +81,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'events',
         label: 'Events Explorer',
         path: '/events',
-        v1Path: '/admin/events',
         icon: ListFilter,
         description: 'Normalized network & security events stream, policy analytics, and rollups',
         keywords: ['events', 'normalized', 'security events', 'policy bytes', 'deny', 'analytics'],
@@ -93,7 +89,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'flows',
         label: 'Network Flows',
         path: '/flows',
-        v1Path: '/admin/flows',
         icon: Waves,
         description: 'sFlow top talkers, conversations, bandwidth charts, and anomaly detections',
         keywords: ['flows', 'sflow', 'bandwidth', 'talkers', 'conversations', 'detections'],
@@ -102,7 +97,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'syslog',
         label: 'Raw Syslog',
         path: '/syslog',
-        v1Path: '/admin/syslog',
         icon: Terminal,
         description: 'Full-text raw syslog search, facility/severity filters, and ingest metrics',
         keywords: ['syslog', 'logs', 'raw', 'messages'],
@@ -111,7 +105,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'traps',
         label: 'SNMP Traps',
         path: '/traps',
-        v1Path: '/admin/traps',
         icon: Radio,
         description: 'Real-time SNMP trap receiver events and OID payload inspector',
         keywords: ['snmp', 'traps', 'oid'],
@@ -128,7 +121,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'alerts',
         label: 'Alerts & Incidents',
         path: '/alerts',
-        v1Path: '/admin/alerts',
         icon: BellRing,
         description: 'Active alert queue, storm incidents, bulk ack/snooze, and rule suggestions',
         keywords: ['alerts', 'incidents', 'acknowledge', 'snooze', 'storms'],
@@ -137,7 +129,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'threat-intel',
         label: 'Threat Intelligence',
         path: '/threat-intel',
-        v1Path: '/admin/threat-intel',
         icon: ShieldAlert,
         description: 'IP/CIDR reputation lookup, threat feed management, and storm digest tuning',
         keywords: ['threat', 'intel', 'feeds', 'ioc', 'reputation', 'geoip'],
@@ -154,7 +145,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'devices',
         label: 'Firewalls & Devices',
         path: '/devices',
-        v1Path: '/admin/devices',
         icon: Server,
         description: 'Firewall inventory, SNMP/SSH credentials, interfaces, VPNs, and config diffs',
         keywords: ['devices', 'firewalls', 'fortigate', 'palo alto', 'interfaces', 'config diff'],
@@ -163,7 +153,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'collectors',
         label: 'Collectors & Sites',
         path: '/collectors',
-        v1Path: '/admin/probes',
         icon: Cpu,
         description: 'Remote collector probes, registration approval, and site hierarchy',
         keywords: ['probes', 'collectors', 'sites', 'locations', 'heartbeat'],
@@ -172,7 +161,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'maintenance',
         label: 'Maintenance Windows',
         path: '/maintenance',
-        v1Path: '/admin/maintenance',
         icon: CalendarClock,
         description: 'Scheduled alert suppression windows for devices and sites',
         keywords: ['maintenance', 'windows', 'schedule', 'downtime'],
@@ -189,7 +177,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'config-alerting',
         label: 'Alerting & Detection Rules',
         path: '/configuration/alerting',
-        v1Path: '/admin/alerting',
         icon: Sliders,
         description:
           'Unified global thresholds, sFlow anomaly detection, event rule profiles, and notification policies',
@@ -212,7 +199,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'config-integrations',
         label: 'Integrations & Channels',
         path: '/configuration/integrations',
-        v1Path: '/admin/settings#notifications',
         icon: Plug,
         description: 'SMTP email, Slack/Teams/Discord webhooks, PagerDuty, and IRC bots',
         // An operator manages the IRC bot commands (the command routes are
@@ -229,7 +215,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'config-storage',
         label: 'Storage, Retention & Archive',
         path: '/configuration/storage',
-        v1Path: '/admin/settings#retention',
         icon: HardDrive,
         description: 'Hot retention matrix, S3/B2/Local raw archive health, staging restores, and target config',
         // Every role may read the retention windows (the server serves
@@ -241,7 +226,6 @@ export const WORKSPACES: NavWorkspace[] = [
         id: 'config-system',
         label: 'System, Users & Access',
         path: '/configuration/system',
-        v1Path: '/admin/settings#users',
         icon: UsersRound,
         description: 'Users & RBAC, API tokens, display & timezone, scheduled reports, audit log, and passkeys',
         keywords: ['users', 'rbac', 'tokens', 'timezone', 'display', 'reports', 'audit', 'profile', 'passkeys', '2fa'],
@@ -265,27 +249,4 @@ export function visibleNavItems(workspace: NavWorkspace, role: AdminRole | undef
 /** Where the item leads for the role. */
 export function navItemPath(item: NavItem, role: AdminRole | undefined): string {
   return (role && item.roleLanding?.[role]) || item.path;
-}
-
-export function resolveV1PathForV2Location(pathname: string, search = ''): string {
-  // Check the detail paths BEFORE the generic nav-item prefix scan: '/devices'
-  // matches '/devices/42' first and would drop the device id.
-  if (pathname.startsWith('/devices/')) {
-    return `/admin${pathname}${search}`;
-  }
-  if (pathname.startsWith('/connections/')) {
-    return `/admin${pathname}${search}`;
-  }
-  // Longest path wins so '/configuration/alerting' is not shadowed by a
-  // shorter sibling.
-  const match = [...ALL_NAV_ITEMS]
-    .sort((a, b) => b.path.length - a.path.length)
-    .find((item) => pathname === item.path || pathname.startsWith(`${item.path}/`));
-  if (match) {
-    // Some classic destinations carry a section anchor (settings#users); the
-    // query string has to land before the hash, not after it.
-    const [base, hash] = match.v1Path.split('#');
-    return `${base}${search}${hash ? `#${hash}` : ''}`;
-  }
-  return '/admin/dashboard';
 }

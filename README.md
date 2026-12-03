@@ -10,7 +10,7 @@
 > is a sibling repo, [Firewall-Collector](https://github.com/xphox2/Firewall-Collector).
 
 [![CI](https://github.com/xphox2/Firewall-Monitoring/actions/workflows/ci.yml/badge.svg)](https://github.com/xphox2/Firewall-Monitoring/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.11.481-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.11.482-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.26.11+-00ADD8)](go.mod)
 [![Status](https://img.shields.io/badge/status-alpha-orange)](#project-status)
@@ -524,7 +524,9 @@ The grouped overview below covers every category.
 
 ### Admin UI pages (HTML, auth-gated)
 
-`GET /admin` and `/admin/{dashboard,devices,devices/:id,connections,connections/:id,sites,probes,syslog,flows,noc,traps,alerts,alert-policies,alerting,event-rules,threat-intel,ipsec,maintenance,reports,settings,profile,audit,irc}`
+The console is `GET /admin/v2` and `GET /admin/v2/*` (one HTML shell; the page is picked in the browser). `GET /admin/login` is the sign-in page.
+
+The earlier page URLs `GET /admin` and `/admin/{dashboard,devices,devices/:id,connections,connections/:id,sites,probes,syslog,flows,noc,traps,alerts,alert-policies,alerting,event-rules,threat-intel,ipsec,maintenance,reports,settings,profile,audit,irc}` redirect (`302`, query string kept) to the same path under `/admin/v2`, so old bookmarks and alert links still open the right page. The redirect needs no session; a signed-out visitor then signs in and lands back on that page.
 
 ### Admin API (JSON, auth + CSRF) — base `/admin/api`
 

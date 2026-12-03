@@ -29,7 +29,7 @@ export class ErrorBoundary extends Component<Props, State> {
     // origin). Nothing is shipped to a third party. A render error is caught
     // by React, so it never reaches `window.onerror` - it has to be
     // reported from here.
-    console.error('Admin UI V2 render error', error, info.componentStack);
+    console.error('Console render error', error, info.componentStack);
     installClientErrorReporter().report({
       message: `render: ${error.message}`,
       stack: `${error.stack ?? ''}\n${info.componentStack ?? ''}`,
@@ -67,10 +67,10 @@ export class ErrorBoundary extends Component<Props, State> {
               Reload console
             </button>
             <a
-              href="/admin"
+              href="/admin/v2"
               className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold text-text-dim hover:text-text"
             >
-              Back to classic UI
+              Go to Overview
             </a>
           </div>
         </div>
