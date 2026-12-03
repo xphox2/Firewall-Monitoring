@@ -47,6 +47,7 @@ export const ADMIN_ONLY_ROUTES: readonly string[] = [
   '/admin/api/tokens',
   '/admin/api/tokens/:id',
   '/admin/api/probes/:id/regenerate-key',
+  '/admin/api/uptime/reset',
   '/admin/api/system',
   '/admin/api/devices/:id/reveal-secret',
   '/admin/api/devices/:id/purge',

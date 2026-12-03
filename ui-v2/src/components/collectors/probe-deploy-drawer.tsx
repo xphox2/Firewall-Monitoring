@@ -14,6 +14,7 @@ import {
   type IssuedRegistrationKey,
 } from '@/lib/probe-deploy';
 import { REGENERATE_KEY_WARNING } from '@/lib/probe-list';
+import { ProbeConnectionTest } from './probe-connection-test';
 
 export interface ProbeDeployDrawerProps {
   open: boolean;
@@ -23,6 +24,8 @@ export interface ProbeDeployDrawerProps {
     name?: string;
     site_id?: number | null;
     registration_key?: string;
+    listen_address?: string;
+    listen_port?: number;
   } | null;
   /** The server URL the collector is pointed at. */
   serverUrl: string;
@@ -357,6 +360,8 @@ export function ProbeDeployDrawer({
               Issuing a new key invalidates the one the running collector has.
             </span>
           </div>
+
+          <ProbeConnectionTest probe={probe} />
 
           <div className="rounded-md border border-border bg-bg-panel p-3">
             <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-text">
