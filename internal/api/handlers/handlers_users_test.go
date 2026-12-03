@@ -27,7 +27,6 @@ type userFakeStore struct {
 	deleted     []uint
 	roleSet     map[uint]string
 	disabledSet map[uint]bool
-	pwReset     []uint
 }
 
 func newUserFakeStore() *userFakeStore {
@@ -81,11 +80,6 @@ func (f *userFakeStore) DeleteAdmin(id uint) error {
 }
 func (f *userFakeStore) CountOtherEnabledAdmins(excludeID uint) (int64, error) {
 	return f.otherAdmins, nil
-}
-func (f *userFakeStore) UpdateAdminPassword(id uint, pw string) error { return nil }
-func (f *userFakeStore) SetAdminMustChangePassword(id uint, m bool) error {
-	f.pwReset = append(f.pwReset, id)
-	return nil
 }
 func (f *userFakeStore) IncrementAdminTokenVersion(id uint) error { return nil }
 

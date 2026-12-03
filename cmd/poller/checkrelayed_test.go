@@ -353,7 +353,7 @@ func TestFlowSuppressPass_AcksPolicyDetections(t *testing.T) {
 	rule := &models.EventRule{Name: "mute cleartext", Enabled: true, Source: "flow_security",
 		Action: "suppress", MatchJSON: `{"op":"eq","field":"detector","value":"cleartext"}`, Priority: 50}
 	mustCreate(t, db, rule)
-	p.alertManager.RefreshEventRules(db)
+	p.alertManager.RefreshPolicyCache(db)
 
 	det := &models.FlowDetection{Detector: "cleartext", Category: "policy", Severity: "warning",
 		DeviceID: 1, SrcAddr: "10.0.0.5", DstAddr: "10.0.0.9", DstPort: 23,

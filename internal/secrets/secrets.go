@@ -44,19 +44,6 @@ const (
 	Generated
 )
 
-func (s Source) String() string {
-	switch s {
-	case FromEnv:
-		return "env"
-	case FromFile:
-		return "file"
-	case Generated:
-		return "generated"
-	default:
-		return "unknown"
-	}
-}
-
 // LoadOrGenerate returns the resolved secret value and its source.
 //
 // Resolution order:

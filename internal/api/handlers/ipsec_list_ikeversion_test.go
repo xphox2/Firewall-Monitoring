@@ -28,7 +28,7 @@ func TestListIPSecTunnels_ReportsTheRealIKEVersion(t *testing.T) {
 
 	// One tunnel per version. The row is written directly so the test is about
 	// what the LIST reports, not about what the validator would accept.
-	preset, _ := ipsec.PresetByName(ipsec.ProfileCompatible)
+	preset := ipsec.Presets()[1] // Compatible
 	seed := func(name string, version ipsec.IKEVersion) uint {
 		t.Helper()
 		in := &ipsec.TunnelIntent{

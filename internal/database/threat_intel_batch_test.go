@@ -69,3 +69,13 @@ func TestUpsertThreatIntelBatchAndPrune(t *testing.T) {
 		t.Error("permanent manual entry (NULL expiry) must not be pruned")
 	}
 }
+
+// ListThreatIntel reads back the newest rows (limit <= 0: 500).
+func (d *Database) ListThreatIntel(limit int) ([]models.ThreatIntel, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	var rows []models.ThreatIntel
+	err := d.db.Order("created_at DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}

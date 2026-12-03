@@ -52,7 +52,7 @@ type stateCandidate struct {
 	dampen     dampenParams
 }
 
-// setStateOwnedLocked replaces the owned-types set (called from RefreshEventRules
+// setStateOwnedLocked replaces the owned-types set (installEventRuleStateLocked,
 // under am.mu).
 func (am *AlertManager) setStateOwnedLocked(csv string) {
 	owned := map[string]bool{}

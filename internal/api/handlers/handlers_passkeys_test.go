@@ -624,7 +624,7 @@ func TestPasskey_CeremonyCapEvictsOldest(t *testing.T) {
 	for _, k := range []string{"a", "b", "c", "d"} {
 		st.Put(k, passkey.Ceremony{Kind: passkey.KindLogin})
 	}
-	if l := st.Len(); l != 3 {
+	if l := st.LenForTesting(); l != 3 {
 		t.Fatalf("store holds %d entries, cap 3", l)
 	}
 	if _, ok := st.Take(passkey.KindLogin, "a"); ok {
@@ -1089,7 +1089,7 @@ func TestPasskey_LoginFloodCannotEvictRegistration(t *testing.T) {
 			t.Fatalf("login begin %d: %d", i, rec.Code)
 		}
 	}
-	if n := e.h.passkeys.LoginCeremonies.Len(); n != passkey.DefaultCeremonyCap {
+	if n := e.h.passkeys.LoginCeremonies.LenForTesting(); n != passkey.DefaultCeremonyCap {
 		t.Fatalf("login store holds %d", n)
 	}
 	a := newSoftAuth(t)

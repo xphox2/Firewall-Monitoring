@@ -179,10 +179,6 @@ func mergeVPNWriters(rows []models.VPNStatus) []models.VPNStatus {
 	return out
 }
 
-func (d *Database) SaveSystemStatus(status *models.SystemStatus) error {
-	return d.db.Create(status).Error
-}
-
 // SaveSystemStatuses batch-inserts a slice of system-status rows in a single
 // statement, instead of one Create per row (M4 of the 2026-06-23 audit) — the
 // ingestion handler accepts up to 100 rows per request. Mirrors the other
@@ -199,12 +195,6 @@ func (d *Database) GetSystemStatus(limit int) ([]models.SystemStatus, error) {
 
 func (d *Database) SaveInterfaceStats(stats []models.InterfaceStats) error {
 	return batchInsertWithFallback(d.db, "interface_stats", stats)
-}
-
-func (d *Database) GetInterfaceStats(limit int) ([]models.InterfaceStats, error) {
-	var stats []models.InterfaceStats
-	err := d.db.Order("timestamp DESC").Limit(limit).Find(&stats).Error
-	return stats, err
 }
 
 func (d *Database) SaveInterfaceAddresses(addrs []models.InterfaceAddress) error {

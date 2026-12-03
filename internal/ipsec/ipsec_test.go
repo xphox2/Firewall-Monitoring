@@ -13,7 +13,7 @@ import (
 // WAN → dynamic responder).
 func canonicalIntent() *ipsec.TunnelIntent {
 	_, innerA, innerB := ipsec.AllocateVTI(7)
-	m, _ := ipsec.PresetByName(ipsec.ProfileModern)
+	m := ipsec.Presets()[0] // Modern
 	return &ipsec.TunnelIntent{
 		ID: 7, Name: "fwm-t7", Enabled: true,
 		IKEVersion:      m.IKEVersion,
@@ -57,10 +57,6 @@ func caps(t *testing.T, vendor string) ipsec.CapabilityDescriptor {
 // non-empty steps, checksum matches the steps, and the PSK appears in the apply
 // steps but NEVER in the human preview.
 func TestConformance_AllDriversRenderCanonicalIntent(t *testing.T) {
-	vendors := ipsec.Vendors()
-	if len(vendors) < 2 {
-		t.Fatalf("expected ≥2 registered drivers, got %v", vendors)
-	}
 	in := canonicalIntent()
 	for self, want := range map[int]string{0: "fortigate", 1: "opnsense"} {
 		d, ok := ipsec.Driver(want)
@@ -174,31 +170,6 @@ func TestOPNsense_RendersModernProposal(t *testing.T) {
 	}
 	if !strings.Contains(all, `"dpd_action":"start"`) {
 		t.Errorf("opnsense child should render dpd_action=start; got:\n%s", all)
-	}
-}
-
-func TestResolveProfile_DemotesWhenUnsupported(t *testing.T) {
-	fg := caps(t, "fortigate")
-	// A vendor that can't do GCM / DH-20 forces a demotion to Compatible.
-	weak := ipsec.CapabilityDescriptor{
-		Vendor: "weak", IKEVersions: []ipsec.IKEVersion{ipsec.IKEv2},
-		Encryption: []ipsec.Encryption{ipsec.EncAES256CBC},
-		DHGroups:   []ipsec.DHGroup{ipsec.DHGroup14},
-	}
-	p, demoted, reason, err := ipsec.ResolveProfile(ipsec.ProfileModern, fg, weak)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !demoted || p.Name != ipsec.ProfileCompatible {
-		t.Fatalf("expected demotion to Compatible, got %s demoted=%v", p.Name, demoted)
-	}
-	if reason == "" {
-		t.Error("demotion should carry a human reason")
-	}
-	// Both strong → Modern stays.
-	p2, demoted2, _, _ := ipsec.ResolveProfile(ipsec.ProfileModern, fg, caps(t, "opnsense"))
-	if demoted2 || p2.Name != ipsec.ProfileModern {
-		t.Fatalf("both support Modern; got %s demoted=%v", p2.Name, demoted2)
 	}
 }
 

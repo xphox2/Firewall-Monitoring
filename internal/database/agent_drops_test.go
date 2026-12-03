@@ -80,3 +80,13 @@ func TestAgentDrops_EmptyResultIsCleanNil(t *testing.T) {
 		t.Errorf("GetAgentDropsRecent returned %d rows on empty table, want 0", len(got))
 	}
 }
+
+// GetAgentDropsRecent reads back the rows newer than since, newest first.
+func (d *Database) GetAgentDropsRecent(since time.Time) ([]models.AgentDrops, error) {
+	var rows []models.AgentDrops
+	err := d.db.Where("window_start >= ?", since.UTC()).
+		Order("window_start DESC").
+		Limit(1000).
+		Find(&rows).Error
+	return rows, err
+}

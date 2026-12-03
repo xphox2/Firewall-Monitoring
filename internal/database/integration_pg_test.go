@@ -592,7 +592,7 @@ func TestPostgresIntegration(t *testing.T) {
 				if _, err := time.Parse(c.layout, got); err != nil {
 					t.Fatalf("bucket %s = %q does not parse with app layout %q (v0.10.238 regression): %v", c.unit, got, c.layout, err)
 				}
-				if parseBucketToMillis(got) == BucketMillisUnparseableSentinel() {
+				if parseBucketToMillis(got) == bucketUnparseableMillis {
 					t.Fatalf("parseBucketToMillis(%q) returned the unparseable sentinel; the chart would drop this bucket", got)
 				}
 			})

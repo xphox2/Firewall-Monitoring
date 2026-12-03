@@ -5,6 +5,29 @@ import (
 	"testing"
 )
 
+// Close releases a test resolver's memory-mapped databases, including any a
+// Reload retired. The production resolver lives as long as the process.
+func (g *GeoResolver) Close() error {
+	var err error
+	for _, p := range []*geoDB{g.country.Swap(nil), g.asn.Swap(nil)} {
+		if p != nil {
+			if e := p.closeAll(); e != nil && err == nil {
+				err = e
+			}
+		}
+	}
+	g.retireMu.Lock()
+	toClose := g.retired
+	g.retired = nil
+	g.retireMu.Unlock()
+	for _, r := range toClose {
+		if e := r.Close(); e != nil && err == nil {
+			err = e
+		}
+	}
+	return err
+}
+
 // TestGeoResolver_DisabledIsNilSafe verifies the disabled path: NewGeoResolver
 // returns (nil, nil) and every method on the nil resolver is safe and empty.
 func TestGeoResolver_DisabledIsNilSafe(t *testing.T) {
@@ -21,17 +44,11 @@ func TestGeoResolver_DisabledIsNilSafe(t *testing.T) {
 	if got := g.Country("8.8.8.8"); got != "" {
 		t.Errorf("nil resolver Country = %q, want empty", got)
 	}
-	if got := g.ASN("8.8.8.8"); got != 0 {
-		t.Errorf("nil resolver ASN = %d, want 0", got)
-	}
 	if n, org := g.ASNInfo("8.8.8.8"); n != 0 || org != "" {
 		t.Errorf("nil resolver ASNInfo = (%d,%q), want (0,\"\")", n, org)
 	}
 	if got := g.Source(); got != "disabled" {
 		t.Errorf("nil resolver Source = %q, want \"disabled\"", got)
-	}
-	if err := g.Close(); err != nil {
-		t.Errorf("nil resolver Close = %v, want nil", err)
 	}
 }
 
@@ -62,9 +79,6 @@ func TestGeoResolver_BundleEnabled(t *testing.T) {
 	for _, tc := range cases {
 		if cc := g.Country(tc.ip); cc != tc.wantCC {
 			t.Errorf("Country(%s) = %q, want %q", tc.ip, cc, tc.wantCC)
-		}
-		if n := g.ASN(tc.ip); n != tc.wantASN {
-			t.Errorf("ASN(%s) = %d, want %d", tc.ip, n, tc.wantASN)
 		}
 		if n, org := g.ASNInfo(tc.ip); n != tc.wantASN || org == "" {
 			t.Errorf("ASNInfo(%s) = (%d,%q), want (%d, non-empty)", tc.ip, n, org, tc.wantASN)

@@ -491,13 +491,3 @@ func ParseFortiGateInterfaceConfig(configText string) []FortiGateInterface {
 	}
 	return out
 }
-
-func IsFortiGateVxlanInterface(configText string, ifaceName string) bool {
-	vxlans := ParseFortiGateVxlanConfig(configText)
-	for _, v := range vxlans {
-		if v.Name == ifaceName {
-			return true
-		}
-	}
-	return false
-}

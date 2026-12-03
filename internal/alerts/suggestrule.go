@@ -387,13 +387,6 @@ func boundedSubstring(s string, n int) string {
 	return strings.TrimSpace(string(r[:n]))
 }
 
-// IsSyslogRuleAlertType reports whether an alert type is served by the syslog
-// rule engine — a case where alert.MetricName is a rule NAME (so the
-// handler must not treat a metric/state resource key as a rule name).
-func IsSyslogRuleAlertType(at models.AlertType) bool {
-	return ruleSourceForAlertType(at) == "syslog"
-}
-
 // IsRuleNameAlertType reports whether alert.MetricName carries the NAME of the
 // Event Rule that fired — true for the syslog rule engine AND the flow rule
 // engine (their fireEventAlert stamps the rule name into MetricName). The

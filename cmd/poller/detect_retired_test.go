@@ -36,7 +36,7 @@ func assertNoRetiredLink(t *testing.T, db *database.Database, a, b uint) {
 	if n := rawConnCount(t, db, a, b); n != 0 {
 		t.Errorf("%d connection row(s) link device %d and retired device %d; want none", n, a, b)
 	}
-	if n := db.AutoConnectionSkipCount(); n != 0 {
+	if n := db.AutoConnectionSkipCountForTesting(); n != 0 {
 		t.Errorf("the database backstop refused %d upsert(s): the detector offered a pair with a retired device instead of dropping it", n)
 	}
 }

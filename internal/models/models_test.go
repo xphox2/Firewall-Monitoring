@@ -40,10 +40,7 @@ func allTablers() []tabler {
 		InterfaceAddress{}, SystemSetting{}, Admin{}, Site{}, Probe{}, ProbeApproval{},
 		ProbeHeartbeat{}, PingResult{}, PingStats{}, SyslogMessage{}, SyslogSummary{}, SyslogIngestHourly{},
 		FlowSample{}, FlowRollup{}, FlowSummary{}, FlowSummaryTop{}, FlowSummaryBucket{},
-		SiteDatabase{}, SiteDevice{}, SiteSystemStatus{},
-		SiteInterfaceStats{}, SiteTrapEvent{}, SiteAlert{}, SitePingResult{},
-		SitePingStats{}, IRCServer{}, IRCChannel{}, IRCCommand{}, IRCMessageLog{},
-		SiteSyslogMessage{},
+		SiteDatabase{}, IRCServer{}, IRCChannel{}, IRCCommand{}, IRCMessageLog{},
 		// AUDIT-207: the 20 models the hand-list previously omitted.
 		ServerMetric{}, EventRule{}, EventRuleProfile{}, EventRuleProfileToggle{},
 		Incident{}, DiskUsage{}, LoadAverage{}, TopologyEntry{}, TopologyNeighbor{},

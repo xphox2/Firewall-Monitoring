@@ -41,3 +41,10 @@ func TestFlowSampleBGPColumnsRoundTrip(t *testing.T) {
 		t.Errorf("ASN round-trip = src %d / dst %d, want 64511 / 64496", r.SrcASN, r.DstASN)
 	}
 }
+
+// GetFlowSamples reads back the newest stored samples.
+func (d *Database) GetFlowSamples(limit int) ([]models.FlowSample, error) {
+	var samples []models.FlowSample
+	err := d.db.Order("timestamp DESC").Limit(limit).Find(&samples).Error
+	return samples, err
+}

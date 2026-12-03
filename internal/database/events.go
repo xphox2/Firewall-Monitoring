@@ -11,26 +11,8 @@ func (d *Database) SaveAlert(alert *models.Alert) error {
 	return d.db.Create(alert).Error
 }
 
-func (d *Database) AcknowledgeAlert(id uint) error {
-	return d.db.Model(&models.Alert{}).Where("id = ?", id).Update("acknowledged", true).Error
-}
-
-func (d *Database) SaveTrapEvent(trap *models.TrapEvent) error {
-	if d.trapBatch != nil {
-		d.trapBatch.Add(*trap)
-		return nil
-	}
-	return d.db.Create(trap).Error
-}
-
 func (d *Database) SaveTrapEvents(traps []models.TrapEvent) error {
 	return batchInsertWithFallback(d.db, "trap_events", traps)
-}
-
-func (d *Database) GetTrapEvents(limit int) ([]models.TrapEvent, error) {
-	var traps []models.TrapEvent
-	err := d.db.Order("timestamp DESC").Limit(limit).Find(&traps).Error
-	return traps, err
 }
 
 func (d *Database) SaveUptimeRecord(record *models.UptimeRecord) error {
@@ -68,12 +50,6 @@ func (d *Database) SaveLoginAttempt(attempt *models.LoginAttempt) error {
 	return d.db.Create(attempt).Error
 }
 
-func (d *Database) GetLoginAttempts(since time.Time, limit int) ([]models.LoginAttempt, error) {
-	var attempts []models.LoginAttempt
-	err := d.db.Where("timestamp > ?", since).Order("timestamp DESC").Limit(limit).Find(&attempts).Error
-	return attempts, err
-}
-
 // SaveAuditLog appends one admin-action record (AUDIT-078). Append-only — there
 // is intentionally no Update/Delete counterpart.
 func (d *Database) SaveAuditLog(entry *models.AuditLog) error {
@@ -108,12 +84,4 @@ func (d *Database) GetAuditLogs(actor, action string, since time.Time, limit, of
 		return nil, 0, fmt.Errorf("list audit logs: %w", err)
 	}
 	return logs, total, nil
-}
-
-func (d *Database) SaveProcessStats(stats *models.ProcessStats) error {
-	return d.db.Create(stats).Error
-}
-
-func (d *Database) SaveInterfaceErrors(errs []models.InterfaceErrors) error {
-	return batchInsertWithFallback(d.db, "interface_errors", errs)
 }

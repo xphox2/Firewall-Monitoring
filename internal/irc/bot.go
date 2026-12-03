@@ -1621,10 +1621,6 @@ func (b *Bot) SendMessage(channel, message string) error {
 	return safePrivmsg(conn, channel, message)
 }
 
-func (b *Bot) SendAlert(channel, alertMsg string) error {
-	return b.SendMessage(channel, fmt.Sprintf("[ALERT] %s", alertMsg))
-}
-
 func (m *Manager) GetBot(serverID uint) *Bot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1641,18 +1637,6 @@ func (m *Manager) SendToChannel(serverID uint, channel, message string) error {
 	}
 
 	return bot.SendMessage(channel, message)
-}
-
-func (m *Manager) SendAlertToChannel(serverID uint, channel, alertMsg string) error {
-	m.mu.RLock()
-	bot := m.bots[serverID]
-	m.mu.RUnlock()
-
-	if bot == nil {
-		return fmt.Errorf("bot not found for server %d", serverID)
-	}
-
-	return bot.SendAlert(channel, alertMsg)
 }
 
 func (m *Manager) ReloadCommands() {

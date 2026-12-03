@@ -67,3 +67,8 @@ func TestGetFlowStatsFilters(t *testing.T) {
 		})
 	}
 }
+
+// GetFlowStats is GetFlowStatsOpts with the default options.
+func (d *Database) GetFlowStats(hours int, filter FlowStatsFilter) (*FlowStatsResult, error) {
+	return d.GetFlowStatsOpts(hours, filter, FlowStatsOptions{})
+}

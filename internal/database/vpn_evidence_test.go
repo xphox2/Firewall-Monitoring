@@ -453,7 +453,7 @@ func TestGetLatestVPNStatuses_PeerCrossFillIgnoresEndedPeerTunnel(t *testing.T) 
 // --- tombstones ---------------------------------------------------------------
 
 func tombIntent() *ipsec.TunnelIntent {
-	m, _ := ipsec.PresetByName(ipsec.ProfileModern)
+	m := ipsec.Presets()[0] // Modern
 	return &ipsec.TunnelIntent{
 		Name: "fwm-t14", Enabled: true, IKEVersion: m.IKEVersion, Mode: ipsec.ModeRouteBased,
 		IKE: m.IKE, ESP: m.ESP, IKELifetimeSecs: m.IKELifetimeSecs, PSK: "s3cretPSKvalue012345",

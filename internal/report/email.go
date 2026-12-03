@@ -11,33 +11,6 @@ import (
 	"firewall-mon/internal/notifier"
 )
 
-// BuildDailyReport builds an HTML daily email report. Returns (subject, html,
-// attachments, error) — the email render embeds cid: chart images, so the PNG
-// attachments MUST travel with the html to the send path or the images break
-// (AUDIT-291).
-func BuildDailyReport(devices []models.Device, deviceData []*DeviceReportData, tz string) (string, string, []notifier.Attachment, error) {
-	return buildReport(devices, deviceData, tz, 24, "Daily", "")
-}
-
-// BuildWeeklyReport builds an HTML weekly email report. Returns (subject, html,
-// attachments, error) — see BuildDailyReport re: the cid: chart attachments
-// (AUDIT-291).
-func BuildWeeklyReport(devices []models.Device, deviceData []*DeviceReportData, tz string) (string, string, []notifier.Attachment, error) {
-	return buildReport(devices, deviceData, tz, 168, "Weekly", "")
-}
-
-// BuildReport renders a report HTML body + subject for the given window. The
-// collapsible flag wraps per-device detail in <details> (admin preview); email
-// sends always-open blocks. Returns (subject, html, attachments, error): the
-// email render (collapsible=false) produces cid: chart images whose PNG
-// attachments are returned here so the caller can attach them (AUDIT-291 — they
-// were previously discarded, breaking every cid: image). Renders in the light
-// theme — theme-aware callers use BuildReportWithOps.
-func BuildReport(devices []models.Device, deviceData []*DeviceReportData, tz string, hours int, period, version string, collapsible bool) (string, string, []notifier.Attachment, error) {
-	subject, html, _, attachments, err := BuildReportWithOps(devices, deviceData, tz, hours, period, version, collapsible, nil, ThemeByName(""))
-	return subject, html, attachments, err
-}
-
 // emailDeviceChartSlots bounds the per-device CPU/Mem PNGs riding in one
 // email; emailDeviceCap bounds FULL device sections (overflow renders as
 // compact rows); emailQPBudget is the Gmail clip guard — Gmail clips at
@@ -51,7 +24,9 @@ const (
 	emailQPBudget         = 92 * 1024
 )
 
-// BuildReportWithOps is BuildReport plus the F05/F06 Operations section
+// BuildReportWithOps renders a report's subject and body for the given window.
+// The collapsible flag wraps per-device detail in <details> (admin preview);
+// email sends always-open blocks. It carries the F05/F06 Operations section
 // (nil ops = section omitted) and an explicit theme (v0.11.116 — the web
 // preview follows the SPA Day/Night choice; email follows the
 // report_email_theme setting). Returns (subject, html, text, attachments,
@@ -190,10 +165,6 @@ func qpEncodedLen(s string) int {
 	_, _ = w.Write([]byte(s))
 	_ = w.Close()
 	return buf.Len()
-}
-
-func buildReport(devices []models.Device, deviceData []*DeviceReportData, tz string, hours int, period, version string) (string, string, []notifier.Attachment, error) {
-	return BuildReport(devices, deviceData, tz, hours, period, version, false)
 }
 
 // CriticalAlertData holds data for the critical alert template.

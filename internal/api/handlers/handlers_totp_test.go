@@ -86,9 +86,6 @@ func (f *totpFakeStore) ReplaceRecoveryCodes(id uint, hashes []string) error {
 }
 func (f *totpFakeStore) GetAdminTokenVersion(id uint) (uint, error) { return f.admin.TokenVersion, nil }
 func (f *totpFakeStore) IncrementAdminTokenVersion(id uint) error   { return nil }
-func (f *totpFakeStore) UpdateAdminPassword(id uint, p string) error {
-	return nil
-}
 func (f *totpFakeStore) SaveLoginAttempt(a *models.LoginAttempt) error {
 	f.loginAttempts = append(f.loginAttempts, *a)
 	return nil

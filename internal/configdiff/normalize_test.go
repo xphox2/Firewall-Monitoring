@@ -316,7 +316,7 @@ func TestIdentityNormalizerForUnknownVendor(t *testing.T) {
 	}
 }
 
-func TestRegisteredVendorsLookup(t *testing.T) {
+func TestNormalizeVendorLookup(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		vendor   string

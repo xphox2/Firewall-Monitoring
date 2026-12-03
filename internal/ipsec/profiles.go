@@ -1,7 +1,5 @@
 package ipsec
 
-import "fmt"
-
 // ProfileName is a named best-practice crypto preset. v1 hardcodes these; a
 // user-defined crypto_profile table is post-v1.
 type ProfileName string
@@ -47,59 +45,6 @@ var compatibleProfile = Profile{
 	ChildLifetimeSecs: 3600,
 }
 
-// Presets returns the built-in profiles (Custom is caller-supplied).
+// Presets returns the built-in profiles, Modern first then Compatible (Custom
+// is caller-supplied).
 func Presets() []Profile { return []Profile{modernProfile, compatibleProfile} }
-
-// PresetByName returns a built-in preset by name.
-func PresetByName(n ProfileName) (Profile, bool) {
-	switch n {
-	case ProfileModern:
-		return modernProfile, true
-	case ProfileCompatible:
-		return compatibleProfile, true
-	}
-	return Profile{}, false
-}
-
-// ResolveProfile picks the strongest built-in profile BOTH vendors support,
-// starting from the requested preference. If the preferred profile isn't
-// supported by both ends it demotes (Modern→Compatible) and reports demoted=true
-// with a human reason. Custom is returned as-is (validated separately).
-func ResolveProfile(pref ProfileName, a, b CapabilityDescriptor) (p Profile, demoted bool, reason string, err error) {
-	order := []Profile{modernProfile, compatibleProfile}
-	// Start at the requested preference (or Modern by default).
-	start := 0
-	for i, pr := range order {
-		if pr.Name == pref {
-			start = i
-			break
-		}
-	}
-	for i := start; i < len(order); i++ {
-		pr := order[i]
-		if profileSupported(pr, a) && profileSupported(pr, b) {
-			return pr, i > start, demoteReason(order[start], pr, a, b), nil
-		}
-	}
-	return Profile{}, false, "", fmt.Errorf("no built-in crypto profile is supported by both %s and %s", a.Vendor, b.Vendor)
-}
-
-func profileSupported(p Profile, d CapabilityDescriptor) bool {
-	return d.supportsIKE(p.IKEVersion) &&
-		d.supportsEnc(p.IKE.Enc) && d.supportsEnc(p.ESP.Enc) &&
-		d.supportsDH(p.IKE.DH) &&
-		(p.ESP.PFS == DHGroupNone || d.supportsDH(p.ESP.PFS))
-}
-
-func demoteReason(from, to Profile, a, b CapabilityDescriptor) string {
-	if from.Name == to.Name {
-		return ""
-	}
-	var who string
-	if !profileSupported(from, a) {
-		who = a.Vendor
-	} else {
-		who = b.Vendor
-	}
-	return fmt.Sprintf("%s does not support the %s profile; using %s", who, from.Label, to.Label)
-}

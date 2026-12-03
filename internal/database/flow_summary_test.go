@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -832,4 +833,17 @@ func TestFlowSummary_YieldedDayIsRebuiltHourly(t *testing.T) {
 	if want != 101000 {
 		t.Fatalf("the day's seed total is %d, expected 101000; the test is not measuring what it claims", want)
 	}
+}
+
+// summaryFillMarker reads a tier's contiguous backfill marker (zero when unset).
+func (d *Database) summaryFillMarker(interval string) time.Time {
+	v, ok := d.GetSettingValue(flowSummaryFillKeyPrefix + interval)
+	if !ok || strings.TrimSpace(v) == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(v))
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
 }

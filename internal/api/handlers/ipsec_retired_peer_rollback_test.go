@@ -51,7 +51,7 @@ func deployAndSettle(t *testing.T, h *Handler, db *database.Database, id uint, s
 			t.Fatalf("complete apply: %v", err)
 		}
 	}
-	if err := db.UpdateIPSecTunnelStatus(id, status, ""); err != nil {
+	if err := setTunnelStatus(db, id, status, ""); err != nil {
 		t.Fatalf("set tunnel status: %v", err)
 	}
 }
@@ -357,7 +357,7 @@ func TestRollback_Still409_WhenCommandLive(t *testing.T) {
 	if _, code := deployReq(t, h, id); code != http.StatusOK {
 		t.Fatalf("deploy = %d, want 200", code)
 	}
-	if err := db.UpdateIPSecTunnelStatus(id, "up", ""); err != nil {
+	if err := setTunnelStatus(db, id, "up", ""); err != nil {
 		t.Fatalf("set tunnel status: %v", err)
 	}
 	rec := rollbackReq(t, h, id)
@@ -384,7 +384,7 @@ func TestRollback_RecoversCapturedUUIDsFromTheApplyResult(t *testing.T) {
 	if _, code := deployReq(t, h, id); code != http.StatusOK {
 		t.Fatalf("deploy = %d, want 200", code)
 	}
-	if err := db.UpdateIPSecTunnelStatus(id, "deploying", ""); err != nil {
+	if err := setTunnelStatus(db, id, "deploying", ""); err != nil {
 		t.Fatalf("set tunnel status: %v", err)
 	}
 	// The OPNsense end's apply COMPLETED on the device and the collector
@@ -463,7 +463,7 @@ func TestReconciler_BanksCapturedUUIDsIntoTheDeployRecord(t *testing.T) {
 	if _, code := deployReq(t, h, id); code != http.StatusOK {
 		t.Fatalf("deploy = %d, want 200", code)
 	}
-	if err := db.UpdateIPSecTunnelStatus(id, "deploying", ""); err != nil {
+	if err := setTunnelStatus(db, id, "deploying", ""); err != nil {
 		t.Fatalf("set tunnel status: %v", err)
 	}
 	const capturedConn = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -571,7 +571,7 @@ func TestRollback_LegacyRecordWithLostCommands_FailsHonestly(t *testing.T) {
 		Updates(map[string]any{"deploy_json": string(blob), "deploy_rev": gorm.Expr("deploy_rev + 1")}).Error; err != nil {
 		t.Fatalf("write legacy record: %v", err)
 	}
-	if err := db.UpdateIPSecTunnelStatus(id, "rolling_back", "operator-initiated rollback"); err != nil {
+	if err := setTunnelStatus(db, id, "rolling_back", "operator-initiated rollback"); err != nil {
 		t.Fatalf("set status: %v", err)
 	}
 

@@ -10,7 +10,10 @@ import { useEffect } from 'react';
  *
  *   - the browser asks before a reload or a closed tab (`beforeunload`);
  *   - the command palette refuses to open and says why (it reads
- *     `leaveGuardMessage()`), and so do the shell's navigation links.
+ *     `leaveGuardMessage()`), and so do the shell's navigation links;
+ *   - the browser's Back and Forward buttons stop at a "leave this page?"
+ *     dialog (`LeaveGuardBlocker`, through react-router's `useBlocker` and
+ *     `blocksHistoryNavigation` below).
  *
  * The registry is module state on purpose: the palette and the shell are far
  * from the panel that owns the secret, and a context would have to wrap the
@@ -47,6 +50,20 @@ export function leaveGuardMessage(): string | null {
   let last: string | null = null;
   for (const message of guards.values()) last = message;
   return last;
+}
+
+/**
+ * Whether a router navigation must stop for the leave dialog.
+ *
+ * Only a history traversal is stopped here: the browser's Back and Forward
+ * buttons (react-router's `POP`). The console's own links, tabs and command
+ * palette already refuse to leave while a guard is up, and say why; stopping
+ * their PUSH or REPLACE here as well would ask twice. A traversal that leaves
+ * the console's document altogether never reaches the router — the browser's
+ * `beforeunload` prompt covers that one.
+ */
+export function blocksHistoryNavigation(historyAction: string): boolean {
+  return historyAction === 'POP' && isLeaveGuardActive();
 }
 
 /** Subscribes to guard changes (for `useSyncExternalStore`). */

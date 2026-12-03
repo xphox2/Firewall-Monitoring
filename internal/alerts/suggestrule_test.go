@@ -143,15 +143,6 @@ func TestSuggestRule_SyslogEmptyAndPriorityClamp(t *testing.T) {
 	}
 }
 
-func TestIsSyslogRuleAlertType(t *testing.T) {
-	if !IsSyslogRuleAlertType(models.AlertTypeSyslogCritical) || !IsSyslogRuleAlertType(models.AlertTypeLogRuleMatch) {
-		t.Fatal("syslog types should report true")
-	}
-	if IsSyslogRuleAlertType(models.AlertTypeCPUHigh) || IsSyslogRuleAlertType(models.AlertTypeInterfaceDown) {
-		t.Fatal("non-syslog types must report false (MetricName is a resource key, not a rule name)")
-	}
-}
-
 func TestSuggestRule_FlowSecurity(t *testing.T) {
 	// A per-source sFlow-security alert → a temporary flow_security suppress rule
 	// matching the attacker IP (the unified replacement for Silence Source).

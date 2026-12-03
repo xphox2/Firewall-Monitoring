@@ -8,9 +8,9 @@ import (
 
 // TestOpenTelemetryTracingWired_AUDIT150 pins the OpenTelemetry tracing
 // integration: the tracing package exists with the default-off gate, the api
-// server installs the gin span middleware, the probe relay wraps its HTTP
-// transport for client spans + propagation, and the slog logger stamps
-// trace/span IDs. Guards against any of these seams being torn out.
+// server installs the gin span middleware that continues an inbound W3C trace,
+// and the slog logger stamps trace/span IDs. Guards against any of these seams
+// being torn out.
 func TestOpenTelemetryTracingWired_AUDIT150(t *testing.T) {
 	read := func(path string) string {
 		data, err := os.ReadFile(path)
@@ -28,9 +28,11 @@ func TestOpenTelemetryTracingWired_AUDIT150(t *testing.T) {
 		}
 	}
 
-	// Hand-rolled gin middleware + transport wrapper (no contrib gin upgrade).
+	// Hand-rolled gin middleware (no contrib gin upgrade). The client-side
+	// transport wrapper went with the bundled probe: its caller, the collector,
+	// carries its own.
 	httpFile := read("../../internal/tracing/http.go")
-	for _, kw := range []string{"func GinMiddleware(", "func WrapTransport(", "Extract", "Inject", "SpanKindServer", "SpanKindClient"} {
+	for _, kw := range []string{"func GinMiddleware(", "Extract", "SpanKindServer"} {
 		if !strings.Contains(httpFile, kw) {
 			t.Errorf("tracing/http.go missing %q (AUDIT-150).", kw)
 		}

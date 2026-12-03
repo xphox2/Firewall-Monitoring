@@ -12,9 +12,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// itoa formats a uint for the small string-building helpers in this package.
-func itoa(n uint) string { return strconv.FormatUint(uint64(n), 10) }
-
 // upsertSettingValue writes one system_settings row (create-or-update just the
 // value/label/category), for the bespoke admin-UI toggles that are deliberately
 // NOT part of the general Settings form + allowedKeys whitelist (v0.11.46 config

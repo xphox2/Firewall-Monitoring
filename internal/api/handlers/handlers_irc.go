@@ -69,23 +69,6 @@ func (h *Handler) GetIRCServer(c *gin.Context) {
 	c.JSON(http.StatusOK, response.Success(servers))
 }
 
-func (h *Handler) GetIRCServerByID(c *gin.Context) {
-	db := h.reqDB(c)
-	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, response.Error("Invalid server ID"))
-		return
-	}
-
-	var server models.IRCServer
-	if err := db.Gorm().Preload("Channels").First(&server, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, response.Error("Server not found"))
-		return
-	}
-	httputil.RedactIRCServer(&server)
-	c.JSON(http.StatusOK, response.Success(server))
-}
-
 func (h *Handler) CreateIRCServer(c *gin.Context) {
 	db := h.reqDB(c)
 	var server models.IRCServer

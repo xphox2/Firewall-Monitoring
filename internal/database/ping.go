@@ -11,29 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
-func (d *Database) SavePingResult(result *models.PingResult) error {
-	if d.pingBatch != nil {
-		d.pingBatch.Add(*result)
-		return nil
-	}
-	return d.db.Create(result).Error
-}
-
 func (d *Database) SavePingResults(results []models.PingResult) error {
 	return batchInsertWithFallback(d.db, "ping_results", results)
-}
-
-func (d *Database) GetPingResults(deviceID uint, limit int) ([]models.PingResult, error) {
-	var results []models.PingResult
-	err := d.db.Where("device_id = ?", deviceID).Order("timestamp DESC").Limit(limit).Find(&results).Error
-	return results, err
-}
-
-func (d *Database) SavePingStats(stats *models.PingStats) error {
-	if stats.ID == 0 {
-		return d.db.Create(stats).Error
-	}
-	return d.db.Save(stats).Error
 }
 
 // FoldPingStats atomically folds one batch's aggregate (min/max/sum/count for a
@@ -67,19 +46,6 @@ ON CONFLICT (device_id, target_ip) DO UPDATE SET
   probe_id    = excluded.probe_id,
   updated_at  = excluded.updated_at`, minFn, maxFn)
 	return d.db.Exec(sql, deviceID, probeID, targetIP, minL, maxL, avg, packetLoss, count, now, sum).Error
-}
-
-// GetPingStatsByTarget returns the single ping-stats series for a device+target,
-// independent of which probe collected it. Ping stats are unified per
-// (device_id, target_ip) so reachability history stays continuous across probe
-// replacements (see migration v3). probe_id is last-writer provenance only.
-func (d *Database) GetPingStatsByTarget(deviceID uint, targetIP string) (*models.PingStats, error) {
-	var stats models.PingStats
-	err := d.db.Where("device_id = ? AND target_ip = ?", deviceID, targetIP).First(&stats).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	return &stats, err
 }
 
 // GetLatestInterfaceCountersByDevice returns the most recent sFlow counter
@@ -123,10 +89,6 @@ func (d *Database) GetLatestProcessorStats(deviceID uint) ([]models.ProcessorSta
 	err := d.db.Where("device_id = ? AND timestamp = ?", deviceID, latest.Timestamp).
 		Order(d.dialect.QuoteIdent("index") + " ASC").Find(&stats).Error
 	return stats, err
-}
-
-func (d *Database) SaveHardwareSensors(sensors []models.HardwareSensor) error {
-	return batchInsertWithFallback(d.db, "hardware_sensors", sensors)
 }
 
 func (d *Database) SaveDiskUsage(rows []models.DiskUsage) error {
@@ -188,7 +150,7 @@ func (d *Database) SaveSyslogMessages(msgs []models.SyslogMessage) error {
 }
 
 // SaveDeniedEvents batch-inserts the Tranche 4 Phase 2 deny projection rows
-// (internal/deny.Project output). Volume is tiny (~11 rows/s fleet-wide), so it
+// (internal/deny.ProjectVendor output). Volume is tiny (~11 rows/s fleet-wide), so it
 // mirrors SaveSyslogMessages' batchInsertWithFallback rather than the pgx-COPY
 // SaveFlowSamples path.
 func (d *Database) SaveDeniedEvents(events []models.DeniedEvent) error {
@@ -196,12 +158,6 @@ func (d *Database) SaveDeniedEvents(events []models.DeniedEvent) error {
 		return nil
 	}
 	return batchInsertWithFallback(d.db, "denied_events", events)
-}
-
-func (d *Database) GetSyslogMessages(limit int) ([]models.SyslogMessage, error) {
-	var messages []models.SyslogMessage
-	err := d.db.Order("timestamp DESC").Limit(limit).Find(&messages).Error
-	return messages, err
 }
 
 // SaveFlowSamples persists a batch of sFlow samples. On PostgreSQL it uses
@@ -232,12 +188,6 @@ func (d *Database) SaveFlowSamples(samples []models.FlowSample) error {
 		ctx = context.Background()
 	}
 	return saveFlowSamplesPGX(ctx, d.pgxPool, samples)
-}
-
-func (d *Database) GetFlowSamples(limit int) ([]models.FlowSample, error) {
-	var samples []models.FlowSample
-	err := d.db.Order("timestamp DESC").Limit(limit).Find(&samples).Error
-	return samples, err
 }
 
 // SaveFlowInterfaceCounters persists a batch of sFlow interface counter samples

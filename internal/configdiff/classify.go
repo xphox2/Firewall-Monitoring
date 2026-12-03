@@ -21,9 +21,6 @@ var severityRank = map[string]int{
 	SeverityCritical: 3,
 }
 
-// SeverityAtLeast reports whether severity a ranks >= severity b.
-func SeverityAtLeast(a, b string) bool { return severityRank[a] >= severityRank[b] }
-
 // Risk is the security classification of a single ObjectChange (or of an overall
 // change set). Summary is an operator-facing one-line "security impact"; Category
 // groups the kind of risk; ComplianceTags is reserved for a future framework-

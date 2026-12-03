@@ -44,3 +44,8 @@ func TestBatchedDeleteOlderThan_AUDIT038(t *testing.T) {
 		t.Errorf("total rows = %d, want 3 (recent rows must be kept)", total)
 	}
 }
+
+// batchedDeleteOlderThan is batchedDeleteOlderThanWhere with no extra filter.
+func (d *Database) batchedDeleteOlderThan(model interface{}, table string, cutoff time.Time) error {
+	return d.batchedDeleteOlderThanWhere(model, table, cutoff, "")
+}

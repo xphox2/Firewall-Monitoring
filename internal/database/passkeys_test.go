@@ -31,11 +31,11 @@ func pkCred(t *testing.T, d *Database, adminID uint, id string) *models.WebAuthn
 
 func countCreds(t *testing.T, d *Database, adminID uint) int64 {
 	t.Helper()
-	n, err := d.CountPasskeys(adminID)
+	creds, err := d.ListPasskeys(adminID)
 	if err != nil {
-		t.Fatalf("CountPasskeys: %v", err)
+		t.Fatalf("ListPasskeys: %v", err)
 	}
-	return n
+	return int64(len(creds))
 }
 
 // TestDeleteAdmin_RemovesPasskeys: deleting a user deletes its passkeys in the

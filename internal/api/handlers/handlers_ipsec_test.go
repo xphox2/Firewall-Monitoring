@@ -17,7 +17,7 @@ import (
 )
 
 func ipsecCreateBody() string {
-	m, _ := ipsec.PresetByName(ipsec.ProfileModern)
+	m := ipsec.Presets()[0] // Modern
 	in := ipsec.TunnelIntent{
 		Enabled: true, IKEVersion: m.IKEVersion, Mode: ipsec.ModePolicyBased, // FG⇄OPNsense ⇒ policy-based
 		IKE: m.IKE, ESP: m.ESP, IKELifetimeSecs: m.IKELifetimeSecs,

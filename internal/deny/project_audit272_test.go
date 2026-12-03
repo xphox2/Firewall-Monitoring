@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 )
 
-// AUDIT-272 / AUDIT-312: deny.Project is the only DeniedEvent write path, and
+// AUDIT-272 / AUDIT-312: deny.ProjectVendor is the only DeniedEvent write path, and
 // several of its stored fields are attacker-controlled syslog text. src/dst
 // must parse as real IPs (they land in INDEXED columns — a multi-KB "srcip"
 // can overflow the PG btree row limit and fail the whole insert batch), and

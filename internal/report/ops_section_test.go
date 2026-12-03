@@ -25,9 +25,9 @@ func TestReport_OpsSection_Renders(t *testing.T) {
 		}
 	}
 
-	_, html2, _, err := BuildReport([]models.Device{}, nil, "UTC", 24, "Daily", "test", false)
+	_, html2, _, _, err := BuildReportWithOps([]models.Device{}, nil, "UTC", 24, "Daily", "test", false, nil, ThemeByName(""))
 	if err != nil {
-		t.Fatalf("BuildReport: %v", err)
+		t.Fatalf("BuildReportWithOps: %v", err)
 	}
 	if strings.Contains(html2, "Operations (30 days)") {
 		t.Error("nil ops must omit the section")

@@ -111,11 +111,3 @@ func (d *Database) GetTopologyNeighborsSince(cutoff time.Time) ([]models.Topolog
 	err := d.db.Where("timestamp >= ?", cutoff).Order("device_id, id").Find(&neighbors).Error
 	return neighbors, err
 }
-
-// GetTopologyEntriesByDevice returns one device's current topology snapshot
-// (connection-detail evidence view).
-func (d *Database) GetTopologyEntriesByDevice(deviceID uint) ([]models.TopologyEntry, error) {
-	var entries []models.TopologyEntry
-	err := d.db.Where("device_id = ?", deviceID).Find(&entries).Error
-	return entries, err
-}

@@ -370,7 +370,7 @@ func TestRestore_LocalTarget(t *testing.T) {
 	}
 
 	// A changed object is refused.
-	objs, _ := h.db.ArchiveRestoreObjects(ctx, job.ID)
+	objs := restoreObjects(t, h.db, job.ID)
 	p := h.file(objs[0].ObjectKey)
 	if err := os.Chmod(p, 0o600); err != nil {
 		t.Fatal(err)

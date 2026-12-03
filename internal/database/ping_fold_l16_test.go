@@ -1,9 +1,14 @@
 package database
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
+
+	"firewall-mon/internal/models"
+
+	"gorm.io/gorm"
 )
 
 // TestFoldPingStats_AtomicAccumulation_L16 pins the 2026-07-01 audit L16 fix:
@@ -85,4 +90,15 @@ func TestFoldPingStats_ManyFoldsSumSamples_L16(t *testing.T) {
 	if wantAvg := wantSum / n; math.Abs(s.AvgLatency-wantAvg) > 1e-9 {
 		t.Errorf("avg=%.4f, want %.4f", s.AvgLatency, wantAvg)
 	}
+}
+
+// GetPingStatsByTarget reads the single ping-stats series for a device+target
+// (nil when there is none).
+func (d *Database) GetPingStatsByTarget(deviceID uint, targetIP string) (*models.PingStats, error) {
+	var stats models.PingStats
+	err := d.db.Where("device_id = ? AND target_ip = ?", deviceID, targetIP).First(&stats).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	return &stats, err
 }

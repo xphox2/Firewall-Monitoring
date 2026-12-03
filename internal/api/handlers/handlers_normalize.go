@@ -521,10 +521,3 @@ func (r *recentKeys[K]) mark(key K, now time.Time) {
 	}
 	r.m[key] = r.ll.PushFront(&recentEntry[K]{key: key, at: now, expiry: now.Add(r.ttl)})
 }
-
-// size is the number of keys held (tests).
-func (r *recentKeys[K]) size() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.m)
-}

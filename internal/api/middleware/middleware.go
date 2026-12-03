@@ -57,8 +57,11 @@ type ipRateLimiter struct {
 	rate       rate.Limit
 	burst      int
 	maxEntries int
-	quit       chan struct{}
-	stopOnce   sync.Once
+	// quit ends the cleanup goroutine. The production limiters live as long
+	// as the process, so only the tests close it (their stop helper), which
+	// keeps each test's limiter from leaking a goroutine.
+	quit     chan struct{}
+	stopOnce sync.Once
 }
 
 type rateLimiterEntry struct {
@@ -140,17 +143,6 @@ func (rl *ipRateLimiter) cleanup() {
 			return
 		}
 	}
-}
-
-// Stop terminates the background cleanup goroutine. AUDIT-083: pre-fix this
-// goroutine ran for the lifetime of the process with no shutdown hook. Now
-// it respects quit so tests don't leak goroutines and production can release
-// the limiter resources at graceful shutdown.
-//
-// Idempotent (D-36): a second Stop — e.g. a deferred Stop after an explicit
-// one on a shutdown path — is a no-op, never a close-of-closed-channel panic.
-func (rl *ipRateLimiter) Stop() {
-	rl.stopOnce.Do(func() { close(rl.quit) })
 }
 
 func RateLimiter(cfg *config.Config) gin.HandlerFunc {
@@ -607,16 +599,6 @@ func CSRFProtection(cfg *config.Config) gin.HandlerFunc {
 				c.Abort()
 				return
 			}
-		}
-		c.Next()
-	}
-}
-
-// BodySizeLimit rejects request bodies larger than maxBytes.
-func BodySizeLimit(maxBytes int64) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if c.Request.Body != nil {
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
 		}
 		c.Next()
 	}

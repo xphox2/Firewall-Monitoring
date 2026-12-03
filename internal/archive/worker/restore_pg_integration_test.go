@@ -121,7 +121,7 @@ func TestRestore_PG(t *testing.T) {
 	seedFreeSpace(t, d, 1<<40)
 	queue := func(req database.ArchiveRestoreRequest) *models.ArchiveRestoreJob {
 		req.RequestedBy = "alice"
-		job, _, err := d.QueueArchiveRestore(context.Background(), req, time.Now())
+		job, _, err := d.QueueArchiveRestoreForTesting(context.Background(), req, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s: %v", req.Stream, err)
 		}

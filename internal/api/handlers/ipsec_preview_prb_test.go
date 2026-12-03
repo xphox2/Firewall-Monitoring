@@ -17,7 +17,7 @@ import (
 // validPreviewIntent is a Modern FortiGate⇄OPNsense route-based intent the wizard
 // would POST (no server-hydrated fields: name/vti/inner/reqid omitted).
 func validPreviewIntent(psk string) ipsec.TunnelIntent {
-	m, _ := ipsec.PresetByName(ipsec.ProfileModern)
+	m := ipsec.Presets()[0] // Modern
 	return ipsec.TunnelIntent{
 		Enabled: true, IKEVersion: m.IKEVersion, Mode: ipsec.ModePolicyBased, // FG⇄OPNsense ⇒ policy-based
 		IKE: m.IKE, ESP: m.ESP, IKELifetimeSecs: m.IKELifetimeSecs,

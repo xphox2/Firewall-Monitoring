@@ -124,3 +124,9 @@ func TestGlobMatch(t *testing.T) {
 		}
 	}
 }
+
+// Project is ProjectVendor for a FortiGate message: the fixtures here are
+// FortiOS syslog lines.
+func Project(msg *models.SyslogMessage, tm *threatintel.Holder, cfg PatternConfig) (models.DeniedEvent, bool) {
+	return ProjectVendor("fortigate", msg, tm, cfg)
+}

@@ -210,34 +210,6 @@ func (d *Database) CreateDevice(device *models.Device) error {
 	return nil
 }
 
-// UpdateDevice writes every column of device except `uuid`: the UUID is
-// immutable, and a Save from a struct that was loaded without it (or built
-// by hand) must neither blank nor replace the stored value.
-func (d *Database) UpdateDevice(device *models.Device) error {
-	// Save would fall through to an INSERT for a zero id (and to an upsert
-	// when the row is missing); both would store a NULL uuid. Refuse instead.
-	if device.ID == 0 {
-		return errors.New("update device: id required")
-	}
-	// Save writes every column, so the credential fields must be encrypted
-	// like CreateDevice does (a device loaded via GetDevice carries
-	// plaintext); D-12: an encryption failure aborts the write.
-	if err := d.EncryptDeviceSecrets(device); err != nil {
-		return fmt.Errorf("update device: %w", err)
-	}
-	err := d.db.Omit("uuid").Save(device).Error
-	d.DecryptDeviceSecrets(device)
-	return err
-}
-
-// UpdateDeviceStatus performs a targeted update of only status and last_polled fields.
-func (d *Database) UpdateDeviceStatus(id uint, status string, lastPolled time.Time) error {
-	return d.db.Model(&models.Device{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"status":      status,
-		"last_polled": lastPolled,
-	}).Error
-}
-
 // MarkStaleProbeDevicesOffline marks probe-assigned devices as "offline" if
 // their last_polled timestamp is older than the given threshold, and returns
 // the devices that transitioned online -> offline on this call.
@@ -388,8 +360,8 @@ func closeAlertsForRetiredDevice(tx *gorm.DB, id uint, note string, now time.Tim
 // ErrDeviceNotRetired for an active one.
 //
 // updates (nil/empty = none) is the already-validated, already-encrypted
-// settings map the restore-with-settings handler prepared (the same shape
-// UpdateDevice writes). It is applied in the SAME UPDATE statement as the
+// settings map the restore-with-settings handler prepared (the same shape the
+// device edit handler writes). It is applied in the SAME UPDATE statement as the
 // restore columns: names are unique among active devices only (partial index
 // idx_devices_name_active, v0.11.241), so clearing retired_at first and
 // renaming second could never succeed while an active device holds the old
@@ -772,14 +744,6 @@ func (d *Database) UpsertAutoL2Connection(l L2LinkUpsert) error {
 
 func (d *Database) CreateConnection(conn *models.DeviceConnection) error {
 	return d.db.Create(conn).Error
-}
-
-func (d *Database) UpdateConnection(conn *models.DeviceConnection) error {
-	return d.db.Save(conn).Error
-}
-
-func (d *Database) DeleteConnection(id uint) error {
-	return d.db.Delete(&models.DeviceConnection{}, id).Error
 }
 
 // CleanupStaleAutoConnections removes auto-detected connections with tunnel names

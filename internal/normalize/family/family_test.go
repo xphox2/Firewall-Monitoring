@@ -105,7 +105,7 @@ func TestParseCEF(t *testing.T) {
 	if _, ok := ParseCEF(`CEF:0|too|few|fields`); ok {
 		t.Error("short header accepted")
 	}
-	if HasCEF(`this line mentions x-CEF:0 glued to a word, then far away ` + string(make([]byte, cefSniffLen)) + ` CEF:0|a|b|c|d|e|f|`) {
+	if cefStart(`this line mentions x-CEF:0 glued to a word, then far away `+string(make([]byte, cefSniffLen))+` CEF:0|a|b|c|d|e|f|`) >= 0 {
 		t.Error("marker beyond the sniff window accepted")
 	}
 }

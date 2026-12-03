@@ -121,8 +121,9 @@ func (s *CeremonyStore) Discard(key string) {
 	delete(s.m, key)
 }
 
-// Len reports the number of live entries (tests, diagnostics).
-func (s *CeremonyStore) Len() int {
+// LenForTesting reports the number of live entries, so tests can pin the cap
+// and the expiry sweep.
+func (s *CeremonyStore) LenForTesting() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweepLocked(s.now())

@@ -274,23 +274,6 @@ func (d *Database) UpdateIPSecTunnel(m *models.IPSecTunnel) error {
 	return d.db.Model(&models.IPSecTunnel{}).Where("id = ?", m.ID).Updates(fields).Error
 }
 
-// UpdateIPSecTunnelStatus is the deploy-saga fast path: set status + last_error
-// without touching config or deploy state. Use MarkIPSecTunnelDeployed when a
-// transition to a deployed state must also stamp last_deployed_at.
-func (d *Database) UpdateIPSecTunnelStatus(id uint, status, lastErr string) error {
-	return d.db.Model(&models.IPSecTunnel{}).Where("id = ?", id).
-		Updates(map[string]interface{}{"status": status, "last_error": lastErr}).Error
-}
-
-// MarkIPSecTunnelDeployed sets status + last_error AND stamps last_deployed_at =
-// now — the deploy-succeeded path (fixes the old UpdateIPSecTunnelStatus, whose
-// doc claimed to set last_deployed_at but never did).
-func (d *Database) MarkIPSecTunnelDeployed(id uint, status, lastErr string) error {
-	now := time.Now()
-	return d.db.Model(&models.IPSecTunnel{}).Where("id = ?", id).
-		Updates(map[string]interface{}{"status": status, "last_error": lastErr, "last_deployed_at": now}).Error
-}
-
 // SetIPSecPreflightState records the per-end preflight command IDs on the tunnel
 // (AUDIT-258). Written after the preflight commands are enqueued so the status
 // poll can read each end's OWN command by ID (tunnel-scoped) rather than the
