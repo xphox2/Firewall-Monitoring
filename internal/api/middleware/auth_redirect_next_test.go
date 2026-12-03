@@ -49,8 +49,12 @@ func TestAuthFailure_KeepsTheConsolePageAsNext(t *testing.T) {
 		{"console page", http.MethodGet, "/admin/v2/devices/7", "/admin/v2/devices/7"},
 		{"query round-trips", http.MethodGet, "/admin/v2/x?a=1&b=2", "/admin/v2/x?a=1&b=2"},
 		{"encoded query round-trips", http.MethodGet, "/admin/v2/alerts?alert=5&q=a%26b", "/admin/v2/alerts?alert=5&q=a%26b"},
-		{"legacy console page dropped", http.MethodGet, "/admin/devices", ""},
-		{"legacy console root dropped", http.MethodGet, "/admin", ""},
+		// Not console pages, so not kept. (In production the legacy page URLs
+		// are redirected to /admin/v2 before this check runs; see
+		// cmd/api/console_routes.go. Any other page in the group still lands
+		// here.)
+		{"non-console page dropped", http.MethodGet, "/admin/devices", ""},
+		{"non-console root dropped", http.MethodGet, "/admin", ""},
 		{"lookalike prefix dropped", http.MethodGet, "/admin/v2evil", ""},
 		{"dot segments out of the console dropped", http.MethodGet, "/admin/v2/../login", ""},
 		{"non-GET dropped", http.MethodPost, "/admin/v2/devices", ""},

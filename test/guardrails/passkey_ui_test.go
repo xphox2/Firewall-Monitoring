@@ -171,10 +171,10 @@ func TestPasskeyUI_NoInlineHandlersOrScripts(t *testing.T) {
 			t.Errorf("admin-v2.html has an inline <script> without the CSP nonce: %s", tag)
 		}
 	}
-	main := readRepoFile(t, "cmd/api/main.go")
-	login := section(t, "main.go", main, `router.GET("/admin/login", func(c *gin.Context) {`, "\n\t})")
+	routes := readRepoFile(t, "cmd/api/console_routes.go")
+	login := section(t, "console_routes.go", routes, `router.GET("/admin/login", func(c *gin.Context) {`, "\n\t})")
 	if !strings.Contains(login, `middleware.RenderHTML(c, http.StatusOK, "admin-v2.html", nil)`) {
-		t.Error("main.go: /admin/login must render the console shell through RenderHTML (the CSP nonce path)")
+		t.Error("console_routes.go: /admin/login must render the console shell through RenderHTML (the CSP nonce path)")
 	}
 	admin := readRepoFile(t, "web/admin/admin.html")
 	card := section(t, "admin.html", admin, `id="card-passkeys"`, "</div>\n        </div>")

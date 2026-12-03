@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Command } from 'cmdk';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Search, Server, ArrowRight, Sun, Moon, ExternalLink } from 'lucide-react';
+import { Search, Server, ArrowRight, Sun, Moon } from 'lucide-react';
 import { WORKSPACES, navItemPath, visibleNavItems } from './navigation';
 import type { AdminRole } from '@/lib/api';
 import { useTheme } from '@/lib/theme';
@@ -158,20 +158,6 @@ export function CommandPalette({
                       <Moon className="h-3.5 w-3.5 text-accent" />
                     )}
                     <span>Switch to {theme === 'dark' ? 'Day (Light)' : 'Night (Dark)'} Theme</span>
-                  </div>
-                </Command.Item>
-                <Command.Item
-                  value="switch to classic v1 admin interface"
-                  onSelect={() =>
-                    runAction(() => {
-                      window.location.href = '/admin/dashboard';
-                    })
-                  }
-                  className="flex items-center justify-between gap-3 rounded-md px-2.5 py-2 text-xs text-text cursor-pointer data-[selected=true]:bg-accent/15 data-[selected=true]:text-accent-text"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <ExternalLink className="h-3.5 w-3.5 text-text-faint" />
-                    <span>Switch to Classic V1 Admin UI</span>
                   </div>
                 </Command.Item>
               </Command.Group>
