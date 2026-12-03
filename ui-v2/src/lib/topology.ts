@@ -856,3 +856,33 @@ export function parseMapFocus(raw: string | null | undefined): MapFocus | null {
   if (kind === 'site') return isDigits(id) || id === 'unassigned' ? { kind, id } : null;
   return null;
 }
+
+/** Where a tap on a device node leads. */
+export type DeviceTapTarget = 'alerts' | 'tunnels';
+
+/**
+ * What a tap on a device node opens.
+ *
+ * The classic map gave a device two targets in one click: the VPN line of the
+ * node opened its tunnel panel, and anywhere else on the device went straight
+ * to its open alerts - the same place a NOC card leads, so "click a device"
+ * meant the same thing everywhere. A device with no tunnels has no VPN line,
+ * so every tap on it is an alerts tap.
+ *
+ * `y` is the tap's model coordinate; `labelTop` / `labelBottom` bound the
+ * node's label, whose LAST line is the "VPN up/total" badge.
+ */
+export function deviceTapTarget(
+  y: number,
+  label: { top: number; bottom: number; lines: number } | null,
+  hasTunnels: boolean,
+): DeviceTapTarget {
+  if (!hasTunnels || !label || !(label.lines > 0) || !(label.bottom > label.top)) return 'alerts';
+  const lineHeight = (label.bottom - label.top) / label.lines;
+  return y >= label.bottom - lineHeight && y <= label.bottom ? 'tunnels' : 'alerts';
+}
+
+/** The open alerts of one device on the alerts page. */
+export function deviceOpenAlertsPath(deviceId: number): string {
+  return `/alerts?device_id=${deviceId}&acknowledged=false`;
+}

@@ -1776,8 +1776,15 @@ func (h *Handler) DeployIPSecTunnel(c *gin.Context) {
 	// deploy renders each end — this is what fixes a tunnel stored with keyid
 	// (which OPNsense can't encode) on redeploy, with no manual field edit.
 	ipsec.NormalizeIdentities(intent, caps)
-	if ipsec.HasBlock(ipsec.Validate(intent, caps)) {
-		c.JSON(http.StatusConflict, response.Error("tunnel has blocking validation findings — resolve them before deploying"))
+	if findings := ipsec.Validate(intent, caps); ipsec.HasBlock(findings) {
+		// The refusal carries the findings it was decided on. A client reading
+		// GET /tunnels/:id instead sees them BEFORE the identity coercion above,
+		// so it could name a finding this deploy fixes itself, or miss one the
+		// coercion creates; only this list matches what was refused. Same element
+		// shape as the preview's `validation`.
+		c.JSON(http.StatusConflict, response.ErrorWithData(
+			"tunnel has blocking validation findings — resolve them before deploying",
+			gin.H{"validation": findings}))
 		return
 	}
 

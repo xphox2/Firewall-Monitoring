@@ -87,6 +87,24 @@ export function setFamilyMode(
   return next;
 }
 
+/**
+ * The hint under a matrix row: where the row's state comes from. In the
+ * Default profile (the root) a type with no stored row is On, and says so;
+ * anywhere else it falls through to the next layer.
+ */
+export function matrixRowHint(isRoot: boolean, mode: ToggleMode): string {
+  if (mode === 'inherit') return isRoot ? 'On (root default)' : 'Inherits from the next layer';
+  return `Overridden here — ${mode === 'on' ? 'On' : 'Off'}`;
+}
+
+/** Flip one family's collapsed state (a new set, for React state). */
+export function toggleCollapsedFamily(collapsed: ReadonlySet<string>, family: string): Set<string> {
+  const next = new Set(collapsed);
+  if (next.has(family)) next.delete(family);
+  else next.add(family);
+  return next;
+}
+
 export function dirtyToggleCount(
   types: AlertTypeInfo[],
   matrix: Map<string, ToggleMode>,
@@ -99,4 +117,37 @@ export function dirtyToggleCount(
     }
   }
   return dirty;
+}
+
+export type AssignableKind = 'site' | 'device';
+
+export interface ProfileRef {
+  id: number;
+  name: string;
+}
+
+/** Where a site's or device's current event profile is read from. */
+export function entityAlertConfigPath(kind: AssignableKind, id: number): string {
+  return `/admin/api/${kind === 'site' ? 'sites' : 'devices'}/${id}/alert-config`;
+}
+
+/**
+ * The question to ask before an assignment moves a site or device off the
+ * profile it already carries, or null when there is nothing to take away (no
+ * profile yet, or already this one). An assignment is a move, never a silent
+ * steal, so the operator is told which profile the entity leaves.
+ */
+export function assignmentMoveQuestion(
+  kind: AssignableKind,
+  currentProfileId: number | null | undefined,
+  target: ProfileRef,
+  profiles: ReadonlyArray<ProfileRef> | null | undefined,
+): { title: string; description: string } | null {
+  if (!currentProfileId || currentProfileId === target.id) return null;
+  const from = (profiles ?? []).find((profile) => profile.id === currentProfileId);
+  const fromName = from ? from.name : `#${currentProfileId}`;
+  return {
+    title: `Move ${kind}?`,
+    description: `This ${kind} currently uses profile “${fromName}”. Move it to “${target.name}”?`,
+  };
 }

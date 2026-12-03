@@ -164,25 +164,30 @@ V2:
   storage, profile and system. The table above predates the re-audit.
 - **v0.11.477** — Second re-audit batch: workflow gaps (URL-kept filters, NOC links, chart
   timezone, confirmations, role gating, restores, backfill resume/cancel) and most cosmetic ones.
+- **v0.11.478** — Row-by-row verification of every audited unit; closes the remaining partial
+  and open rows (shared loading/cancel behaviour on every list and chart, role gating everywhere,
+  IPsec wizard field findings and link diagram, config-diff grouping and word highlights).
 
 ## Remaining gaps
 
 A unit-by-unit re-audit of the classic console at v0.11.475 found that the
 "at parity" entries in the current-state table above were wrong. v0.11.476
 closed the gaps that cost an operator an ability, lost data or showed false
-information; v0.11.477 closed the workflow gaps and most cosmetic ones (see the
-CHANGELOG). What remains is cosmetic:
+information; v0.11.477 closed the workflow gaps; v0.11.478 closed what an
+independent row-by-row verification of every audited unit still found partial
+or open (see the CHANGELOG). The remaining differences are deliberate:
 
 - Map: edges are coloured by status, not by connection type; tunnel labels do
   not carry phase-2 counts or a dial-up tag; overlay links are not drawn inside
   their carrier; no flash on a status change.
-- Alerts and events: no per-filter chips; no "acknowledged = all" view;
-  analytics cards are not hidden by device capability; a list load cannot be
-  cancelled.
+- Alerts and events: no "acknowledged = all" view; analytics cards are not
+  hidden by device capability.
 - Event rules: no one-time migration banner; no deep links to a profile's
   drawers; rules are sortable by source rather than grouped.
 - Shell: timestamps are always 24-hour; no debug-logging switch.
 - Threat intel: indicators carry no flag or ASN chip.
+- Connection detail: there is no separate full-page view; the drawer is the
+  full detail and has its own link (`/admin/v2/connections/<id>`).
 - A one-time secret on screen (a collector key, 2FA recovery codes) is
   protected against reload, the command palette and the console's own links,
   but not against the browser's Back button.

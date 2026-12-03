@@ -86,6 +86,7 @@ import {
   feedDeviceLabel,
   feedRowHref,
   feedRowKey,
+  freshFeedKeys,
   isStillFiring,
   mergeFeed,
   nocDeviceOnline,
@@ -445,30 +446,30 @@ function HealthDashboard() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          {/* Storage is admin-only on the server, so it is offered to admins only. */}
-          {isAdmin && (
-            <Link
-              to="/configuration/storage"
-              className={cn(
-                'rounded-lg border border-accent/40 bg-accent/5 p-4 hover:bg-accent/10 transition-colors flex flex-col justify-between gap-3',
-                LINK_FOCUS,
-              )}
-            >
-              <div>
-                <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-accent-text">
-                  <HardDrive className="h-4 w-4" />
-                  Storage, Retention & Archive
-                </span>
-                <p className="text-xs text-text-dim mt-1.5">
-                  Hot retention matrix, live volume projections, raw archive health and restores.
-                </p>
-              </div>
-              <div className="inline-flex items-center gap-1 text-xs font-semibold text-accent-text">
-                <span>Open Storage & Archive</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </div>
-            </Link>
-          )}
+          {/* Every role may read the retention windows; the archive is admin-only. */}
+          <Link
+            to="/configuration/storage"
+            className={cn(
+              'rounded-lg border border-accent/40 bg-accent/5 p-4 hover:bg-accent/10 transition-colors flex flex-col justify-between gap-3',
+              LINK_FOCUS,
+            )}
+          >
+            <div>
+              <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-accent-text">
+                <HardDrive className="h-4 w-4" />
+                Storage, Retention & Archive
+              </span>
+              <p className="text-xs text-text-dim mt-1.5">
+                {isAdmin
+                  ? 'Hot retention matrix, live volume projections, raw archive health and restores.'
+                  : 'Retention windows and live volume projections (read-only for your role).'}
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1 text-xs font-semibold text-accent-text">
+              <span>Open Storage & Archive</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </div>
+          </Link>
 
           <Link
             to="/configuration/alerting"
@@ -1575,10 +1576,13 @@ function FeedRow({
   row,
   generatedAt,
   geo,
+  arrived = false,
 }: {
   row: NocFeedRow;
   generatedAt: string | undefined;
   geo: GeoMap;
+  /** Arrived since the last refresh: it slides in once. */
+  arrived?: boolean;
 }) {
   const { item, list } = row;
   const severity = item.severity && severityBadge[item.severity] ? item.severity : 'info';
@@ -1596,7 +1600,9 @@ function FeedRow({
       className={cn(
         'flex items-start gap-2 border-b border-border/50 px-2 py-1.5 last:border-0 hover:bg-bg-hover',
         'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
+        arrived && 'fwmon-noc-feed-new',
       )}
+      data-arrived={arrived || undefined}
     >
       <span
         className={cn(
@@ -1894,6 +1900,15 @@ function LiveNocWallboard() {
     [feed, feedKind, feedCount, showSilenced],
   );
   const shownKeys = useMemo(() => new Set(feedItems.map(feedRowKey)), [feedItems]);
+  // The rows that arrived since the list last changed slide in (V1's
+  // `fwmon-noc-feed-new`). Worked out during render, so a new row is drawn
+  // with its entrance from the first frame; the first list animates nothing.
+  const [feedKeysSeen, setFeedKeysSeen] = useState<Set<string> | null>(null);
+  const [arrivedKeys, setArrivedKeys] = useState<Set<string>>(() => new Set());
+  if (feedKeysSeen !== shownKeys) {
+    setArrivedKeys(feedKeysSeen ? freshFeedKeys(feedKeysSeen, shownKeys) : new Set());
+    setFeedKeysSeen(shownKeys);
+  }
   // What arrived while the list was held, counted against what is on screen.
   const heldNew = useMemo(
     () =>
@@ -2368,6 +2383,7 @@ function LiveNocWallboard() {
                 row={row}
                 generatedAt={feed?.generated_at}
                 geo={geo}
+                arrived={arrivedKeys.has(feedRowKey(row))}
               />
             ))}
           </div>

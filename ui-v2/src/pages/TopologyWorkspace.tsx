@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Network,
@@ -16,7 +16,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '@/lib/api';
-import { useRoleGate, useSession } from '@/lib/role-gate';
+import { roleRequirement, useRoleGate, useSession } from '@/lib/role-gate';
 import { cn, formatRelativeTime } from '@/lib/utils';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { SlideOverDrawer, DrawerTab } from '@/components/ui/slide-over-drawer';
@@ -42,6 +42,7 @@ import {
   activeTopologyDevices,
   buildOffnetEdges,
   buildTunnelEdges,
+  deviceOpenAlertsPath,
   deviceVpnBadge,
   isStaleLink,
   linkState,
@@ -57,6 +58,7 @@ import {
   resolveDetailTab,
   type ConnectionDetailTab,
   type ConnectionListRow,
+  connectionTypeBadge,
 } from '@/lib/connections';
 import { MapVpnPanel, type MapPanelMode } from '@/components/topology/map-vpn-panel';
 import { IpsecWizard, type WizardDevice } from '@/components/topology/ipsec-wizard';
@@ -66,12 +68,17 @@ import {
   canRecheck,
   canReset,
   canViewProgress,
+  deployBlockingFindings,
   deployRefusalBlockers,
+  deployRefusalFindings,
+  findingOwner,
   matchRun,
   viewProgressOp,
   type DeployBlocker,
+  type DeployCheck,
   type IpsecOp,
 } from '@/lib/ipsec-ops';
+import type { Finding } from '@/lib/ipsec';
 import {
   ConnectionEditor,
   type ConnectionDevice,
@@ -359,11 +366,17 @@ function NetworkMapSubTab({
     return { severityByDevice: map, severitySignature: signature };
   }, [statusSummary]);
 
-  // The tunnel panel under the map. Selecting a device or an "N connected"
-  // line opens it IN PLACE: navigating away would throw away the zoom, the
-  // expanded bundles and the positions the operator arranged. The device page
-  // and its open alerts are one click further, from the panel.
+  // The tunnel panel under the map. A device's "VPN" line or an "N
+  // connected" line opens it IN PLACE: navigating away would throw away the
+  // zoom, the expanded bundles and the positions the operator arranged.
   const [panel, setPanel] = useState<{ deviceId: number; mode: MapPanelMode } | null>(null);
+  // The device itself leads to its open alerts in one click, as on the
+  // classic map and on a NOC card.
+  const navigate = useNavigate();
+  const openDeviceAlerts = useCallback(
+    (deviceId: number) => navigate(deviceOpenAlertsPath(deviceId)),
+    [navigate],
+  );
   const openDevice = useCallback(
     (deviceId: number) => setPanel({ deviceId, mode: 'device' }),
     [],
@@ -572,6 +585,7 @@ function NetworkMapSubTab({
             severityByDevice={severityByDevice}
             severitySignature={severitySignature}
             onSelectDevice={openDevice}
+            onOpenDeviceAlerts={openDeviceAlerts}
             onSelectConnection={onOpenConnection}
             onSelectOffnet={openOffnet}
             focus={focus}
@@ -758,11 +772,26 @@ function ConnectionsSubTab({
       {
         accessorKey: 'connection_type',
         header: 'Type',
-        cell: ({ row }) => (
-          <span className="rounded bg-bg-panel px-2 py-0.5 font-mono text-[10px] uppercase text-text-dim">
-            {row.original.connection_type || 'ipsec'}
-          </span>
-        ),
+        cell: ({ row }) => {
+          // V1's type badge: the type's name on a chip in the type's colour.
+          const badge = connectionTypeBadge(row.original.connection_type || 'ipsec');
+          return (
+            <span
+              className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold text-text"
+              style={{
+                borderColor: badge.colour,
+                backgroundColor: `color-mix(in srgb, ${badge.colour} 16%, transparent)`,
+              }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: badge.colour }}
+                aria-hidden="true"
+              />
+              {badge.label}
+            </span>
+          );
+        },
       },
       {
         accessorKey: 'status',
@@ -1134,7 +1163,6 @@ function ConnectionDetailDrawer({ rawId, onClose }: { rawId: string; onClose: ()
               deviceName={sourceName}
               vendor={connection?.source_device?.vendor}
               agreed={agreed.source}
-              carrier={family === 'overlay'}
             />
           )}
           {activeTab === 'dest' && (
@@ -1145,11 +1173,10 @@ function ConnectionDetailDrawer({ rawId, onClose }: { rawId: string; onClose: ()
               deviceName={destName}
               vendor={connection?.dest_device?.vendor}
               agreed={agreed.dest}
-              carrier={family === 'overlay'}
             />
           )}
           {activeTab === 'interfaces' && <ConnectionInterfaces detail={connDetail} />}
-          {activeTab === 'overlay' && <ConnectionOverlays detail={connDetail} />}
+          {activeTab === 'overlay' && <ConnectionOverlays detail={connDetail} agreed={agreed} />}
           {activeTab === 'evidence' && <ConnectionEvidence detail={connDetail} />}
           {activeTab === 'traffic' && (
             <ConnectionTraffic
@@ -1225,6 +1252,7 @@ interface IpsecOpPanelState {
   polling: boolean;
   startError?: string;
   startBlockers?: DeployBlocker[];
+  startFindings?: Finding[];
 }
 
 // IPSEC_DELETABLE mirrors the legacy console's delete rule (admin-ipsec.js
@@ -1377,6 +1405,27 @@ function IpsecTunnelsSubTab() {
 
   const [selectedTunnel, setSelectedTunnel] = useState<IPSecTunnelIntent | null>(null);
   const [tunnelToDeploy, setTunnelToDeploy] = useState<IPSecTunnelIntent | null>(null);
+  // The Deploy confirmation reads the tunnel again and lists its blocking
+  // findings, as the classic console's startDeploy did - but as information,
+  // not as a gate. The stored tunnel is validated without the identity-type
+  // coercion the deploy applies first, so this list can name a finding the
+  // deploy fixes itself (or miss one it raises); the server decides, and its
+  // 409 lists the findings it refused on (shown in the progress panel). Each
+  // opening reads afresh so the list is never a minute old.
+  const [deployCheckSeq, setDeployCheckSeq] = useState(0);
+  const deployCheck = useQuery({
+    queryKey: ['ipsec-deploy-check', tunnelToDeploy?.id ?? 0, deployCheckSeq],
+    queryFn: ({ signal }) =>
+      apiFetch<DeployCheck>(`/admin/api/ipsec/tunnels/${tunnelToDeploy?.id}`, { signal }),
+    enabled: Boolean(tunnelToDeploy),
+    gcTime: 0,
+    retry: false,
+  });
+  const deployBlockers = deployBlockingFindings(deployCheck.data);
+  const askDeploy = useCallback((tunnel: IPSecTunnelIntent) => {
+    setDeployCheckSeq((n) => n + 1);
+    setTunnelToDeploy(tunnel);
+  }, []);
   const [tunnelToRollback, setTunnelToRollback] = useState<IPSecTunnelIntent | null>(null);
   const [tunnelToReset, setTunnelToReset] = useState<IPSecTunnelIntent | null>(null);
   const [tunnelToDelete, setTunnelToDelete] = useState<IPSecTunnelIntent | null>(null);
@@ -1404,7 +1453,12 @@ function IpsecTunnelsSubTab() {
     },
     onError: (err: Error, vars) => {
       setOpPanel((p) =>
-        matchRun(p, vars.runId, (cur) => ({ ...cur, startError: err.message, startBlockers: deployRefusalBlockers(err) })),
+        matchRun(p, vars.runId, (cur) => ({
+          ...cur,
+          startError: err.message,
+          startBlockers: deployRefusalBlockers(err),
+          startFindings: deployRefusalFindings(err),
+        })),
       );
       // The panel shows the error itself; a toast is only needed when the
       // operator already closed it.
@@ -1728,7 +1782,7 @@ function IpsecTunnelsSubTab() {
             )}
             <button
               type="button"
-              onClick={() => setTunnelToDeploy(row.original)}
+              onClick={() => askDeploy(row.original)}
               disabled={!isAdmin || !canDeploy(ipsecTunnelStatus(row.original))}
               title={
                 !isAdmin
@@ -1762,8 +1816,13 @@ function IpsecTunnelsSubTab() {
               <button
                 type="button"
                 onClick={() => discoverMutation.mutate(row.original)}
-                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text"
-                title="Ask the device where this tunnel's objects are (read-only)"
+                disabled={!isAdmin}
+                className="flex items-center gap-1 rounded border border-border bg-bg-panel px-2 py-1 text-[11px] text-text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                title={
+                  isAdmin
+                    ? "Ask the device where this tunnel's objects are (read-only)"
+                    : roleRequirement('admin')
+                }
               >
                 <Search className="h-3 w-3" /> Find on device
               </button>
@@ -1772,8 +1831,13 @@ function IpsecTunnelsSubTab() {
               <button
                 type="button"
                 onClick={() => setTunnelToRollback(row.original)}
-                className="flex items-center gap-1 rounded border border-sig-warn/40 bg-sig-warn/10 px-2 py-1 text-[11px] font-semibold text-sig-warn-text"
-                title="Remove the deployed configuration from the devices"
+                disabled={!isAdmin}
+                className="flex items-center gap-1 rounded border border-sig-warn/40 bg-sig-warn/10 px-2 py-1 text-[11px] font-semibold text-sig-warn-text disabled:cursor-not-allowed disabled:opacity-50"
+                title={
+                  isAdmin
+                    ? 'Remove the deployed configuration from the devices'
+                    : roleRequirement('admin')
+                }
               >
                 <Undo2 className="h-3 w-3" /> Rollback
               </button>
@@ -1822,7 +1886,7 @@ function IpsecTunnelsSubTab() {
         ),
       },
     ],
-    [isAdmin, discoverMutation.mutate, loadPreview, openRun, deviceName, wizardDevices]
+    [isAdmin, discoverMutation.mutate, loadPreview, openRun, askDeploy, deviceName, wizardDevices]
   );
 
   return (
@@ -2002,11 +2066,63 @@ function IpsecTunnelsSubTab() {
         description="Deploy pushes the validated Phase 1/Phase 2 configuration and can interrupt traffic on the tunnel."
         confirmLabel="Deploy tunnel"
         onConfirm={() => {
+          // The server validates again (after its identity coercion) and
+          // refuses with the findings it decided on; nothing is written then.
           if (!tunnelToDeploy) return;
           openRun(tunnelToDeploy, 'deploy', true);
           setTunnelToDeploy(null);
         }}
-      />
+      >
+        {deployCheck.isPending && deployCheck.fetchStatus !== 'idle' ? (
+          <p role="status" className="text-[11px] text-text-dim">
+            Reading the tunnel&apos;s validation findings…
+          </p>
+        ) : deployCheck.isError ? (
+          <div
+            role="status"
+            className="space-y-1.5 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text"
+          >
+            <p>
+              The tunnel&apos;s findings could not be read (
+              {deployCheck.error instanceof Error ? deployCheck.error.message : 'unknown error'}). The
+              server checks them again when you deploy and refuses, writing nothing, if one blocks.
+            </p>
+            <button
+              type="button"
+              onClick={() => void deployCheck.refetch()}
+              className="rounded border border-sig-warn/40 px-2 py-0.5 font-semibold hover:bg-sig-warn/10"
+            >
+              Retry
+            </button>
+          </div>
+        ) : deployBlockers.length > 0 ? (
+          <div
+            role="status"
+            data-testid="ipsec-deploy-precheck"
+            className="space-y-1.5 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-2 text-[11px] text-sig-warn-text"
+          >
+            <p className="font-semibold">
+              The stored tunnel has{' '}
+              {deployBlockers.length === 1
+                ? 'a blocking finding'
+                : `${deployBlockers.length} blocking findings`}
+              :
+            </p>
+            <ul className="space-y-1">
+              {deployBlockers.map((finding, index) => (
+                <li key={`${finding.code}-${index}`}>
+                  <span className="font-semibold">{findingOwner(finding)}</span> — {finding.message}
+                </li>
+              ))}
+            </ul>
+            <p className="text-text-dim">
+              The deploy first sets each IKE identity type to one both ends can use and then checks
+              again, so it may clear an identity finding itself. If anything still blocks, it
+              refuses, lists why and writes nothing; Edit the tunnel to fix it.
+            </p>
+          </div>
+        ) : null}
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={!!tunnelToRollback}
@@ -2034,6 +2150,7 @@ function IpsecTunnelsSubTab() {
           polling={opPanel.polling}
           startError={opPanel.startError}
           startBlockers={opPanel.startBlockers}
+          startFindings={opPanel.startFindings}
           onPreflight={() => openRun({ id: opPanel.tunnelId, name: opPanel.tunnelName }, 'preflight', true)}
           onClose={closeOpPanel}
           onRollback={() =>

@@ -76,6 +76,30 @@ describe('syslog field presentation', () => {
     }
   });
 
+  it('shows the same 37 labelled fields as the classic console, in its order', () => {
+    expect(SYSLOG_KEY_FIELDS).toEqual([
+      'srcip', 'srcport', 'dstip', 'dstport', 'proto', 'action', 'sentbyte', 'rcvdbyte',
+      'duration', 'iface', 'policyid', 'vd', 'sessionid', 'srcintf', 'dstintf', 'hostname',
+      'logid', 'app', 'appid', 'apprisk', 'virus', 'file', 'sig_name', 'signature',
+      'quarantined', 'url', 'method', 'user', 'srcuser', 'dstuser', 'ha_role',
+      'cluster_state', 'change_reason', 'service', 'transport', 'srcname', 'dstname',
+    ]);
+    expect(new Set(SYSLOG_KEY_FIELDS).size).toBe(37);
+  });
+
+  it('labels the user, URL and HA fields of a parsed line', () => {
+    const parsed = parseSyslogKeyValues(
+      'type=utm subtype=webfilter url="/login" method=POST srcuser=alice dstuser=bob ' +
+        'cluster_state=1 change_reason="peer lost" transport=udp srcname=pc-1 dstname=srv-1 signature=12345',
+    );
+    const shown = SYSLOG_KEY_FIELDS.filter((key) => parsed.fields[key]);
+    expect(shown.map((key) => SYSLOG_FIELD_LABELS[key])).toEqual([
+      'Signature ID', 'URL', 'Method', 'Src User', 'Dst User', 'Cluster State',
+      'Change Reason', 'Transport', 'Src Name', 'Dst Name',
+    ]);
+    expect(parsed.fields.change_reason).toBe('peer lost');
+  });
+
   it('maps severity words to tones', () => {
     expect(syslogSeverityTone('critical')).toBe('crit');
     expect(syslogSeverityTone('major')).toBe('crit');

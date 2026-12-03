@@ -29,17 +29,25 @@ import {
   type ProfileName,
 } from '@/lib/ipsec';
 import {
+  anchorFindings,
   capabilitySummary,
+  designBadge,
   fallbackHints,
   groupLanes,
   laneFlagFor,
   laneFlags,
+  linkNode,
+  linkSpanLabel,
+  pathsBadge,
+  phaseBadgeLabel,
   toggleLaneGroup,
   trafficMatrix,
 } from '@/lib/ipsec-wizard';
-import { IpsecEndForm, type WizardDevice } from './ipsec-end-form';
+import { FieldFindings, IpsecEndForm, type WizardDevice } from './ipsec-end-form';
+import { IpsecLinkDiagram } from './ipsec-link-diagram';
 import { Input, Select } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { useRouteGate } from '@/lib/role-gate';
 
 export type { WizardDevice };
 
@@ -99,6 +107,8 @@ export function IpsecWizard({
 }: IpsecWizardProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  // The preview and the save carry PSK material: admin-only on the server.
+  const ipsecGate = useRouteGate('POST', '/admin/api/ipsec/tunnels');
 
   const [phase, setPhase] = useState<Phase>('design');
   const [form, setForm] = useState<IntentForm>(emptyForm);
@@ -496,23 +506,25 @@ export function IpsecWizard({
   };
 
   const blocking = (preview?.validation ?? []).filter((f) => f.severity === 'block');
-  const currentIntent = useMemo(() => JSON.stringify(buildIntent(form)), [form]);
+  const builtIntent = useMemo(() => buildIntent(form), [form]);
+  const currentIntent = useMemo(() => JSON.stringify(builtIntent), [builtIntent]);
   const previewIsCurrent = preview !== null && previewedIntent === currentIntent;
 
-  // The findings of the CURRENT preview, placed where they apply: on the end
-  // they are about, and on the path whose subnet they name. A preview of an
-  // earlier design says nothing about this one, so it places nothing.
-  const liveFindings = previewIsCurrent ? (preview?.validation ?? []) : [];
-  const endFindings: [Finding[], Finding[]] = [
-    liveFindings.filter((f) => findingScope(f) === 'A'),
-    liveFindings.filter((f) => findingScope(f) === 'B'),
-  ];
+  // The findings of the CURRENT preview, placed where they apply: on the
+  // field they are about (the classic wizard's anchors), on the end or the
+  // tunnel card when they belong to no one field, and on the path whose
+  // subnet they name. A preview of an earlier design says nothing about this
+  // one, so it places nothing.
+  const liveFindings = useMemo(
+    () => (previewIsCurrent ? (preview?.validation ?? []) : []),
+    [previewIsCurrent, preview],
+  );
+  const anchored = useMemo(() => anchorFindings(liveFindings), [liveFindings]);
   const flags = useMemo(() => laneFlags(liveFindings), [liveFindings]);
-  // Route-based draws no per-path rows, so a marker on that tab would send
-  // the operator to a screen with nothing on it.
-  const flaggedLanes = matrix.routed
-    ? 0
-    : matrix.lanes.filter((lane) => laneFlagFor(flags, lane) !== null).length;
+  // Each tab says whether what it holds blocks (red) or only warns (amber).
+  // Route-based draws no per-path rows, so Paths gets no badge there.
+  const designMark = designBadge(liveFindings);
+  const pathsMark = pathsBadge(matrix, flags);
 
   const deviceNameOf = (index: 0 | 1) =>
     devices.find((d) => d.id === form.ends[index].deviceId)?.name ?? `End ${index === 0 ? 'A' : 'B'}`;
@@ -614,10 +626,17 @@ export function IpsecWizard({
         {
           id: 'design',
           label: '1 · Design',
-          // How many findings sit on the two ends' fields.
-          badge: endFindings[0].length + endFindings[1].length || undefined,
+          badge: designMark?.count,
+          badgeTone: designMark?.tone,
+          badgeLabel: designMark ? phaseBadgeLabel(designMark, 'finding') : undefined,
         },
-        { id: 'paths', label: '2 · Paths', badge: flaggedLanes || undefined },
+        {
+          id: 'paths',
+          label: '2 · Paths',
+          badge: pathsMark?.count,
+          badgeTone: pathsMark?.tone,
+          badgeLabel: pathsMark ? phaseBadgeLabel(pathsMark, 'flagged path') : undefined,
+        },
         { id: 'verify', label: '3 · Verify' },
       ]}
       activeTab={phase}
@@ -645,7 +664,8 @@ export function IpsecWizard({
             <button
               type="button"
               onClick={runPreview}
-              disabled={!canPreview || previewing}
+              disabled={!canPreview || previewing || !ipsecGate.allowed}
+              title={ipsecGate.reason}
               className="rounded-md border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent-text disabled:opacity-50"
             >
               {previewing ? 'Rendering…' : 'Preview the config'}
@@ -659,7 +679,8 @@ export function IpsecWizard({
               // findings, so nothing would stand between an invalid intent
               // and the database - and a preview of an earlier design says
               // nothing about this one.
-              disabled={saving || !previewIsCurrent || blocking.length > 0}
+              disabled={saving || !previewIsCurrent || blocking.length > 0 || !ipsecGate.allowed}
+              title={ipsecGate.reason}
             >
               {saving ? 'Saving…' : isEdit ? 'Save changes' : 'Create tunnel'}
             </Button>
@@ -720,7 +741,7 @@ export function IpsecWizard({
               idTypes={caps?.allowed?.id_types ?? []}
               otherDeviceId={form.ends[1].deviceId || null}
               usesLanIface={usesLan[0]}
-              findings={endFindings[0]}
+              findings={anchored.ends[0]}
             />
             <IpsecEndForm
               label="B"
@@ -731,12 +752,25 @@ export function IpsecWizard({
               idTypes={caps?.allowed?.id_types ?? []}
               otherDeviceId={form.ends[0].deviceId || null}
               usesLanIface={usesLan[1]}
-              findings={endFindings[1]}
+              findings={anchored.ends[1]}
             />
           </div>
 
           <div className="rounded-lg border border-border bg-bg-panel p-3 space-y-3">
             <h3 className="text-xs font-semibold text-text">Tunnel</h3>
+            {/* Tunnel-wide findings that belong to no one field. */}
+            {anchored.tunnel.length > 0 ? (
+              <ul className="space-y-1">
+                {anchored.tunnel.map((f, i) => (
+                  <li
+                    key={`${f.code}-${i}`}
+                    className={cn('rounded border px-2 py-1 text-[10px]', findingTone(f))}
+                  >
+                    <span className="font-semibold">{f.code}</span> — {f.message}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block">
@@ -823,7 +857,8 @@ export function IpsecWizard({
                     : 'Leave blank and the server generates one'
                 }
                 autoComplete="new-password"
-                
+                aria-invalid={anchored.psk.some((f) => f.severity === 'block') ? true : undefined}
+                aria-describedby={anchored.psk.length > 0 ? 'ipsec-psk-findings' : undefined}
               />
               {form.psk && form.psk !== PSK_MASK && form.psk.length < 20 ? (
                 <span className="mt-1 block text-[10px] text-sig-warn-text">
@@ -831,12 +866,21 @@ export function IpsecWizard({
                 </span>
               ) : null}
             </label>
+            <FieldFindings id="ipsec-psk-findings" findings={anchored.psk} />
           </div>
         </div>
       )}
 
       {phase === 'paths' && (
         <div className="space-y-3">
+          {/* The link itself: who talks to whom, from where, and how. */}
+          {bothPicked ? (
+            <IpsecLinkDiagram
+              a={linkNode(form.ends[0], devices.find((d) => d.id === form.ends[0].deviceId))}
+              b={linkNode(form.ends[1], devices.find((d) => d.id === form.ends[1].deviceId))}
+              spanLabel={linkSpanLabel(builtIntent.ike_version, form.mode)}
+            />
+          ) : null}
           {matrix.lanes.length === 0 ? (
             <p className="text-xs text-text-faint">
               Add the networks each site shares (the protected subnets of both ends) to see what
@@ -1148,7 +1192,8 @@ export function IpsecWizard({
           <button
             type="button"
             onClick={runPreview}
-            disabled={previewing}
+            disabled={previewing || !ipsecGate.allowed}
+            title={ipsecGate.reason}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-panel px-3 py-1.5 text-xs font-medium text-text-dim hover:text-text disabled:opacity-50"
           >
             {previewing ? 'Rendering…' : 'Preview again'}

@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { identityError, type DeviceIface, type Finding, type IpsecHints } from './ipsec';
 import {
+  CUSTOM_CHOICE,
   addressOptions,
+  anchorFindings,
   autoTickLan,
   capabilitySummary,
+  designBadge,
+  findingSlot,
+  linkNode,
+  linkSpanLabel,
+  pathsBadge,
+  phaseBadgeLabel,
+  selectChoice,
+  worstSeverity,
   egressPeerAddress,
   fallbackHints,
   groupLanes,
@@ -269,5 +279,138 @@ describe('identityError: the server\'s type rules', () => {
     expect(identityError({ type: 'ip', value: ' 2001:db8::1' })).toBeTruthy();
     expect(identityError({ type: 'ip', value: '203.0.113.9 ' })).toBeTruthy();
     expect(identityError({ type: 'fqdn', value: '   ' })).toMatch(/required/);
+  });
+});
+
+describe('findings on the field they are about', () => {
+  const f = (code: string, severity: string, end?: number, subject?: string): Finding => ({
+    code,
+    severity,
+    message: `${code} message`,
+    ...(end === undefined ? {} : { end }),
+    ...(subject ? { subject } : {}),
+  });
+
+  it('maps each code to its field, and end A (0) is an end, not "no end"', () => {
+    expect(findingSlot(f('peer_unroutable', 'block', 0))).toBe('peer');
+    expect(findingSlot(f('egress_missing', 'block', 1))).toBe('egress');
+    expect(findingSlot(f('lan_subnet_mismatch', 'warn', 0))).toBe('inside');
+    expect(findingSlot(f('id_fqdn_is_ip', 'block', 0))).toBe('id');
+    expect(findingSlot(f('self_lockout', 'warn', 1, '192.0.2.0/24'))).toBe('subnets');
+    expect(findingSlot(f('gateway_invalid', 'block', 0))).toBe('gateway');
+    expect(findingSlot(f('psk_invalid', 'block'))).toBe('psk');
+  });
+
+  it('puts reserved_token on the identity when it names an end, on the PSK when it does not', () => {
+    expect(findingSlot(f('reserved_token', 'block', 0))).toBe('id');
+    expect(findingSlot(f('reserved_token', 'block'))).toBe('psk');
+  });
+
+  it('leaves an unmapped code, or an end field code with no end, to the lists', () => {
+    expect(findingSlot(f('weak_dhgroup', 'warn'))).toBeNull();
+    expect(findingSlot(f('mode_unsupported', 'block', 1))).toBeNull();
+    expect(findingSlot(f('peer_private', 'warn'))).toBeNull();
+  });
+
+  it('sorts every finding onto a field, its end, the PSK or the tunnel, and drops none', () => {
+    const findings = [
+      f('peer_unroutable', 'block', 0),
+      f('peer_private', 'warn', 0),
+      f('mode_unsupported', 'block', 1),
+      f('psk_invalid', 'block'),
+      f('subnet_overlap', 'block'),
+      f('id_missing', 'block', 1),
+      f('note', 'info', 0),
+    ];
+    const anchored = anchorFindings(findings);
+    expect(anchored.ends[0].fields.peer?.map((x) => x.code)).toEqual(['peer_unroutable', 'peer_private']);
+    expect(anchored.ends[0].other).toEqual([]);
+    expect(anchored.ends[1].fields.id?.map((x) => x.code)).toEqual(['id_missing']);
+    expect(anchored.ends[1].other.map((x) => x.code)).toEqual(['mode_unsupported']);
+    expect(anchored.psk.map((x) => x.code)).toEqual(['psk_invalid']);
+    expect(anchored.tunnel.map((x) => x.code)).toEqual(['subnet_overlap']);
+    expect(anchorFindings(null).tunnel).toEqual([]);
+  });
+});
+
+describe('tab badges tell blocking from warning', () => {
+  it('rates a list by its worst finding', () => {
+    expect(worstSeverity([{ severity: 'warn' }, { severity: 'block' }])).toBe('block');
+    expect(worstSeverity([{ severity: 'warn' }])).toBe('warn');
+    expect(worstSeverity([{ severity: 'info' }])).toBeNull();
+    expect(worstSeverity(null)).toBeNull();
+  });
+
+  it('badges Design with every finding, red when one blocks', () => {
+    expect(designBadge([])).toBeNull();
+    expect(
+      designBadge([
+        { severity: 'warn', code: 'a', message: '' },
+        { severity: 'block', code: 'b', message: '' },
+      ]),
+    ).toEqual({ count: 2, tone: 'block' });
+    expect(designBadge([{ severity: 'warn', code: 'a', message: '' }])).toEqual({ count: 1, tone: 'warn' });
+  });
+
+  it('says what a badge means', () => {
+    expect(phaseBadgeLabel({ count: 2, tone: 'block' }, 'finding')).toBe('2 findings, at least one blocking');
+    expect(phaseBadgeLabel({ count: 1, tone: 'warn' }, 'flagged path')).toBe('1 flagged path, warnings only');
+  });
+
+  it('badges Paths with the flagged paths, and never in route-based mode', () => {
+    const block: Finding = { severity: 'block', code: 'default_route_over_vti', message: '', end: 1, subject: '0.0.0.0/0' };
+    const warn: Finding = { severity: 'warn', code: 'self_lockout', message: '', end: 0, subject: '192.0.2.0/25' };
+    const flags = laneFlags([block, warn]);
+    const policy = trafficMatrix(['192.0.2.0/25', '192.0.2.128/25'], ['0.0.0.0/0'], 'policy-based', {});
+    expect(pathsBadge(policy, flags)).toEqual({ count: 2, tone: 'block' });
+    const onlyWarn = laneFlags([warn]);
+    expect(pathsBadge(policy, onlyWarn)).toEqual({ count: 1, tone: 'warn' });
+    const routed = trafficMatrix(['192.0.2.0/25'], ['0.0.0.0/0'], 'route-based', {});
+    expect(pathsBadge(routed, flags)).toBeNull();
+  });
+});
+
+describe('selectChoice', () => {
+  const listed = ['203.0.113.9', '192.0.2.1'];
+
+  it('selects a listed value as itself', () => {
+    expect(selectChoice('203.0.113.9', listed, false)).toBe('203.0.113.9');
+  });
+
+  it('keeps a stored value the device no longer reports, as Custom…', () => {
+    expect(selectChoice('198.51.100.7', listed, false)).toBe(CUSTOM_CHOICE);
+  });
+
+  it('asks for a choice when nothing is chosen, and goes to Custom… when nothing is listed', () => {
+    expect(selectChoice('', listed, false)).toBe('');
+    expect(selectChoice('', [], false)).toBe(CUSTOM_CHOICE);
+  });
+
+  it('stays on Custom… once the operator picked it, even on a listed value', () => {
+    expect(selectChoice('203.0.113.9', listed, true)).toBe(CUSTOM_CHOICE);
+  });
+});
+
+describe('the link diagram', () => {
+  it('shows the address and how the end leaves', () => {
+    expect(
+      linkNode(
+        { peerIp: '203.0.113.9', egressIface: 'wan1', dynamic: false },
+        { name: 'FW-A', vendor: 'fortigate' },
+      ),
+    ).toEqual({ vendor: 'fortigate', name: 'FW-A', address: '203.0.113.9', meta: ['out via wan1'] });
+  });
+
+  it('says a dynamic end has no fixed address and dials out', () => {
+    const node = linkNode({ peerIp: '', egressIface: '', dynamic: true, vendor: 'opnsense' }, null);
+    expect(node.address).toBe('no fixed address');
+    expect(node.meta).toEqual(['behind NAT · dials out']);
+    expect(node.vendor).toBe('opnsense');
+    expect(linkNode({ peerIp: ' ', egressIface: '', dynamic: false }, { name: 'B' }).address).toBe('—');
+  });
+
+  it('labels the span with the IKE version and the mode', () => {
+    expect(linkSpanLabel('ikev1', 'policy-based')).toBe('ikev1 · policy-based');
+    expect(linkSpanLabel('', 'route-based')).toBe('ikev2 · route-based');
   });
 });

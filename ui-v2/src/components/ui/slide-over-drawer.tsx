@@ -7,6 +7,17 @@ export interface DrawerTab {
   id: string;
   label: string;
   badge?: string | number;
+  /**
+   * What the badge counts, when it counts problems: red for something that
+   * blocks, amber for a warning. Without it the badge is neutral.
+   */
+  badgeTone?: 'block' | 'warn';
+  /** The badge's meaning for a screen reader ("2 findings, 1 blocking"). */
+  badgeLabel?: string;
+  /** A tab with nothing to show: not selectable, and skipped by the arrow keys. */
+  disabled?: boolean;
+  /** Why the tab is disabled, for its tooltip. */
+  disabledReason?: string;
 }
 
 export interface SlideOverDrawerProps {
@@ -120,11 +131,20 @@ export function SlideOverDrawer({
                   if (!tabs.length) return;
                   const index = tabs.findIndex((tab) => tab.id === activeTab);
                   if (index < 0) return;
+                  // A disabled tab is passed over, in the direction of travel.
+                  const step = (from: number, dir: 1 | -1) => {
+                    let at = from;
+                    for (let n = 0; n < tabs.length; n += 1) {
+                      at = (at + dir + tabs.length) % tabs.length;
+                      if (!tabs[at]!.disabled) return at;
+                    }
+                    return from;
+                  };
                   let next = index;
-                  if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-                  else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
-                  else if (event.key === 'Home') next = 0;
-                  else if (event.key === 'End') next = tabs.length - 1;
+                  if (event.key === 'ArrowRight') next = step(index, 1);
+                  else if (event.key === 'ArrowLeft') next = step(index, -1);
+                  else if (event.key === 'Home') next = step(tabs.length - 1, 1);
+                  else if (event.key === 'End') next = step(0, -1);
                   else return;
                   event.preventDefault();
                   onTabChange?.(tabs[next].id);
@@ -152,9 +172,12 @@ export function SlideOverDrawer({
                       // Roving tabindex: only the selected tab is in the tab order, so
                       // Tab moves past the strip instead of through every tab.
                       tabIndex={isActive ? 0 : -1}
+                      disabled={tab.disabled}
+                      title={tab.disabled ? tab.disabledReason : undefined}
                       onClick={() => onTabChange?.(tab.id)}
                       className={cn(
                         'inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors',
+                        'disabled:cursor-not-allowed disabled:opacity-50',
                         'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
                         isActive
                           ? 'border-accent text-accent font-semibold'
@@ -164,14 +187,20 @@ export function SlideOverDrawer({
                       <span>{tab.label}</span>
                       {tab.badge !== undefined && (
                         <span
+                          title={tab.badgeLabel}
                           className={cn(
                             'rounded-full px-1.5 py-0.2 font-mono text-[10px]',
-                            isActive
-                              ? 'bg-accent/15 text-accent-text'
-                              : 'bg-bg-panel text-text-faint',
+                            tab.badgeTone === 'block'
+                              ? 'bg-sig-crit/15 font-semibold text-sig-crit-text'
+                              : tab.badgeTone === 'warn'
+                                ? 'bg-sig-warn/15 font-semibold text-sig-warn-text'
+                                : isActive
+                                  ? 'bg-accent/15 text-accent-text'
+                                  : 'bg-bg-panel text-text-faint',
                           )}
                         >
-                          {tab.badge}
+                          <span aria-hidden={tab.badgeLabel ? true : undefined}>{tab.badge}</span>
+                          {tab.badgeLabel ? <span className="sr-only">, {tab.badgeLabel}</span> : null}
                         </span>
                       )}
                     </button>

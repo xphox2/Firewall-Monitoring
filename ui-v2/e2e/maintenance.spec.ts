@@ -63,3 +63,51 @@ test('schedules a weekly recurring maintenance window', async ({ page }) => {
   expect(String(posted[0].start_time)).toMatch(/Z$/);
   expect(String(posted[0].end_time)).toMatch(/Z$/);
 });
+
+// Four states, as the classic console: a series that has started and is
+// between occurrences reads "Recurring", not "Scheduled".
+test('labels each window active, scheduled, recurring or expired', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-02T15:00:00Z'));
+  const windows = [
+    // Running now (one-off).
+    { id: 1, name: 'Core swap', start_time: '2026-12-02T14:00:00Z', end_time: '2026-12-02T16:00:00Z' },
+    // Not started yet.
+    { id: 2, name: 'Firmware day', start_time: '2026-12-09T14:00:00Z', end_time: '2026-12-09T16:00:00Z' },
+    // A daily series that started last week, not running at 15:00 UTC.
+    {
+      id: 3,
+      name: 'Nightly backup',
+      start_time: '2026-11-25T03:00:00Z',
+      end_time: '2026-11-25T04:00:00Z',
+      recurring: true,
+      recur_rule: 'daily',
+    },
+    // Over.
+    { id: 4, name: 'Old cutover', start_time: '2026-11-01T10:00:00Z', end_time: '2026-11-01T11:00:00Z' },
+  ];
+  await installApiMocks(page, [
+    {
+      match: (url) => url.pathname === '/admin/api/maintenance-windows',
+      method: 'GET',
+      body: windows,
+    },
+    { match: (url) => url.pathname === '/admin/api/maintenance-windows/active', body: [windows[0]] },
+    { match: (url) => url.pathname === '/admin/api/devices', body: [] },
+    { match: (url) => url.pathname === '/admin/api/sites', body: [] },
+    { match: (url) => url.pathname === '/admin/api/alert-types', body: [] },
+  ]);
+
+  await page.goto('/admin/v2/maintenance');
+  const view = dataView(page);
+  await expect(view.getByText('Nightly backup')).toBeVisible();
+  for (const [name, status] of [
+    ['Core swap', 'Active'],
+    ['Firmware day', 'Scheduled'],
+    ['Nightly backup', 'Recurring'],
+    ['Old cutover', 'Expired'],
+  ] as const) {
+    // A table row on desktop, a card (a direct child of the card list) on a phone.
+    const row = view.locator('tr, :scope > div').filter({ hasText: name });
+    await expect(row.getByText(status, { exact: true })).toBeVisible();
+  }
+});

@@ -19,7 +19,13 @@ export interface FlowUrlState {
 
 export const DEFAULT_FLOW_HOURS = 24;
 export const DEFAULT_FLOW_TAB: FlowDataTab = 'conversations';
-export const MAX_FLOW_HOURS = 2160;
+/**
+ * The longest window, in hours: the server's own limit. The flows handlers
+ * read `hours` with `httputil.ParseHours` — a whole number (strconv.Atoi)
+ * from 1 to 8760 — and silently use 24 for anything else, so the page
+ * accepts exactly that and nothing narrower.
+ */
+export const MAX_FLOW_HOURS = 8760;
 
 /**
  * Every query-string key v1 (`admin-flows.js` `URL_KEYS`) reads and writes,
@@ -125,7 +131,9 @@ export function sanitizeFlowFilterField(field: keyof FlowFilters, raw: string | 
 
 export function sanitizeFlowHours(raw: string | number | null | undefined): number {
   const text = String(raw ?? '').trim();
-  if (!/^\d+$/.test(text)) return DEFAULT_FLOW_HOURS;
+  // Atoi's syntax: optional sign, decimal digits. A fraction ("0.5") is not
+  // a window the server can use, so it is the default here too.
+  if (!/^\+?\d+$/.test(text)) return DEFAULT_FLOW_HOURS;
   const n = Number(text);
   if (!Number.isInteger(n) || n < 1 || n > MAX_FLOW_HOURS) return DEFAULT_FLOW_HOURS;
   return n;

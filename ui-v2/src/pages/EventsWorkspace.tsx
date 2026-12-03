@@ -1,12 +1,17 @@
-import { useState, useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   Activity,
   BarChart3,
   ShieldAlert,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '@/lib/api';
+import { useFilterLoad } from '@/lib/use-filter-load';
+import { useChartLoad } from '@/lib/use-chart-load';
+import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { LoadNotice } from '@/components/ui/load-notice';
+import type { FilterChip } from '@/components/ui/filter-chips';
 import {
   cn,
   formatBytes,
@@ -506,20 +511,45 @@ function EventStreamSubTab({ hours, urlFilters, updateFilters }: SubTabProps) {
     setPage(0);
   }
 
-  const {
-    data: eventsRes,
-    isLoading,
-    isError: listError,
-    error: listErrorValue,
-    refetch: refetchList,
-  } = useQuery({
-    queryKey: ['net-events', hours, netFilters, page],
-    queryFn: () => {
+  const listKey = ['net-events', hours, netFilters, page] as const;
+  const listQuery = useQuery({
+    queryKey: listKey,
+    queryFn: ({ signal }) => {
       const params = buildNetEventQuery(netFilters, hours, EVENT_PAGE_SIZE, offset);
-      return apiFetch<NetEventsResponse | null>(`/admin/api/events?${params.toString()}`);
+      return apiFetch<NetEventsResponse | null>(`/admin/api/events?${params.toString()}`, {
+        signal,
+      });
     },
     refetchInterval: 15_000,
+    // A filter change keeps the previous rows under the loading overlay.
+    placeholderData: keepPreviousData,
   });
+  const { isLoading, error: listErrorValue, refetch: refetchList } = listQuery;
+  const listLoad = useFilterLoad({
+    query: listQuery,
+    queryKey: listKey,
+    filters: { hours, netFilters, page },
+    restore: (f) => {
+      setSeenFilterKey(`${f.hours}|${JSON.stringify(f.netFilters)}`);
+      setPage(f.page);
+      updateFilters({
+        hours: f.hours,
+        deviceId: f.netFilters.deviceId ?? '',
+        probeId: f.netFilters.probeId ?? '',
+        siteId: f.netFilters.siteId ?? '',
+        activity: f.netFilters.activity ?? '',
+        action: f.netFilters.action ?? '',
+        srcIp: f.netFilters.srcIp ?? '',
+        dstIp: f.netFilters.dstIp ?? '',
+        ruleKey: f.netFilters.ruleKey ?? '',
+      });
+    },
+    what: 'events',
+    label: 'Loading events…',
+  });
+  const eventsRes = listLoad.data;
+  const listError = listLoad.showError;
+  const listHostRef = useRef<HTMLDivElement | null>(null);
 
   const {
     data: eventDetail,
@@ -716,6 +746,29 @@ function EventStreamSubTab({ hours, urlFilters, updateFilters }: SubTabProps) {
         extraActiveCount={
           (urlFilters.action !== '' ? 1 : 0) + (srcBox.draft.trim() !== '' ? 1 : 0)
         }
+        extraChips={[
+          ...(urlFilters.action !== ''
+            ? [
+                {
+                  key: 'action',
+                  label: `Action: ${actionLabel(Number(urlFilters.action))}`,
+                  onRemove: () => updateFilters({ action: '' }),
+                },
+              ]
+            : []),
+          ...(urlFilters.srcIp !== ''
+            ? [
+                {
+                  key: 'srcIp',
+                  label: `Source: ${urlFilters.srcIp}`,
+                  onRemove: () => {
+                    srcBox.setDraft('');
+                    updateFilters({ srcIp: '' });
+                  },
+                },
+              ]
+            : []),
+        ] satisfies FilterChip[]}
         search={
           // A real box, sized like the search it holds: an element without one
           // (display: contents) measures as a line of its own at the top of the page.
@@ -764,42 +817,47 @@ function EventStreamSubTab({ hours, urlFilters, updateFilters }: SubTabProps) {
         </p>
       )}
 
-      <ResponsiveDataView
-        data={events}
-        columns={columns}
-        isLoading={isLoading}
-        // A failed list must not read as "no events".
-        isError={listError}
-        error={listErrorValue}
-        onRetry={() => void refetchList()}
-        onRowClick={(row) => setSelectedEventId(row.id)}
-        emptyTitle={
-          page > 0
-            ? 'No more events in this window.'
-            : 'No normalized firewall events in this window.'
-        }
-        renderMobileCard={(ev) => {
-          const { label, tone } = formatNetAction(ev.action);
-          return (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <span className={cn('rounded px-2 py-0.5 text-[10px] font-semibold uppercase', tone)}>
-                  {label}
-                </span>
-                <span className="font-mono text-[11px] text-text-dim">
-                  {formatShortDateTime(ev.ts || ev.timestamp)}
-                </span>
+      <LoadNotice notice={listLoad.notice} />
+
+      <div className="fwmon-load-host" ref={listHostRef}>
+        <ResponsiveDataView
+          data={events}
+          columns={columns}
+          isLoading={isLoading}
+          // A failed list must not read as "no events".
+          isError={listError}
+          error={listErrorValue}
+          onRetry={() => void refetchList()}
+          onRowClick={(row) => setSelectedEventId(row.id)}
+          emptyTitle={
+            page > 0
+              ? 'No more events in this window.'
+              : 'No normalized firewall events in this window.'
+          }
+          renderMobileCard={(ev) => {
+            const { label, tone } = formatNetAction(ev.action);
+            return (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className={cn('rounded px-2 py-0.5 text-[10px] font-semibold uppercase', tone)}>
+                    {label}
+                  </span>
+                  <span className="font-mono text-[11px] text-text-dim">
+                    {formatShortDateTime(ev.ts || ev.timestamp)}
+                  </span>
+                </div>
+                <div className="font-mono text-xs text-text">
+                  {ev.src_ip}:{ev.src_port} → {ev.dst_ip}:{ev.dst_port} ({formatProto(ev.proto)})
+                </div>
+                <div className="font-mono text-[10px] text-text-faint">
+                  {ev.device_name || `DEV-${ev.device_id}`}
+                </div>
               </div>
-              <div className="font-mono text-xs text-text">
-                {ev.src_ip}:{ev.src_port} → {ev.dst_ip}:{ev.dst_port} ({formatProto(ev.proto)})
-              </div>
-              <div className="font-mono text-[10px] text-text-faint">
-                {ev.device_name || `DEV-${ev.device_id}`}
-              </div>
-            </div>
-          );
-        }}
-      />
+            );
+          }}
+        />
+        <LoadingOverlay {...listLoad.overlay} hostRef={listHostRef} />
+      </div>
 
       <EventPager
         page={page}
@@ -835,6 +893,23 @@ function EventStreamSubTab({ hours, urlFilters, updateFilters }: SubTabProps) {
 // ============================================================================
 // SUB-TAB 2: POLICY & GEO ANALYTICS (SEPARATED FROM STREAM!)
 // ============================================================================
+/**
+ * The first load of a panel whose charts are not drawn yet: the text, with
+ * Cancel (Escape too) so a slow request can be stopped.
+ */
+function FirstLoad({ label, onCancel }: { label: string; onCancel?: () => void }) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  return (
+    <div
+      ref={hostRef}
+      className="fwmon-load-host rounded-xl border border-border bg-bg-card p-6 text-center text-sm text-text-dim"
+    >
+      {label}
+      <LoadingOverlay active label={label} dim={false} hostRef={hostRef} onCancel={onCancel} />
+    </div>
+  );
+}
+
 function hoursToDays(hours: number): number {
   // GetNetEventRollups only reads `days` (1..365, default 30), so the hour
   // ranges have to be expressed as whole days or the pills did nothing.
@@ -1019,28 +1094,39 @@ function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: 
   const analyticsQuery = buildAnalyticsQuery(scope, { hours });
   const rollupsQuery = buildAnalyticsQuery(scope, { days });
 
-  const {
-    data: analytics,
-    isLoading,
-    isError,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ['net-event-analytics', hours, scope.deviceId, scope.siteId],
-    queryFn: () => apiFetch<any>(`/admin/api/events/analytics?${analyticsQuery.toString()}`),
+  const analyticsKey = ['net-event-analytics', hours, scope.deviceId, scope.siteId] as const;
+  const analyticsQ = useQuery({
+    queryKey: analyticsKey,
+    queryFn: ({ signal }) =>
+      apiFetch<any>(`/admin/api/events/analytics?${analyticsQuery.toString()}`, { signal }),
+    enabled: rawAvailable,
+    // A new window or scope keeps the previous charts under the overlay.
+    placeholderData: keepPreviousData,
+  });
+  const analyticsLoad = useChartLoad({
+    query: analyticsQ,
+    queryKey: analyticsKey,
+    what: 'event analytics',
     enabled: rawAvailable,
   });
+  const analytics = rawAvailable ? analyticsLoad.data : undefined;
+  const { error, refetch } = analyticsQ;
+  const isLoading = analyticsQ.isLoading;
+  // Nothing to show and the request failed: the page says so, with Retry.
+  const isError = analyticsQ.isError && analytics === undefined;
 
-  const {
-    data: rollups,
-    isLoading: rollupsLoading,
-    isError: rollupsError,
-    error: rollupsErrorValue,
-    refetch: refetchRollups,
-  } = useQuery({
-    queryKey: ['net-event-rollups', days, scope.deviceId, scope.siteId],
-    queryFn: () => apiFetch<any>(`/admin/api/events/rollups?${rollupsQuery.toString()}`),
+  const rollupsKey = ['net-event-rollups', days, scope.deviceId, scope.siteId] as const;
+  const rollupsQ = useQuery({
+    queryKey: rollupsKey,
+    queryFn: ({ signal }) =>
+      apiFetch<any>(`/admin/api/events/rollups?${rollupsQuery.toString()}`, { signal }),
+    placeholderData: keepPreviousData,
   });
+  const rollupsLoad = useChartLoad({ query: rollupsQ, queryKey: rollupsKey, what: 'event rollups' });
+  const rollups = rollupsLoad.data;
+  const { error: rollupsErrorValue, refetch: refetchRollups } = rollupsQ;
+  const rollupsLoading = rollupsQ.isLoading;
+  const rollupsError = rollupsQ.isError && rollups === undefined;
 
   const { data: scopeDevices } = useQuery({
     queryKey: ['devices'],
@@ -1061,8 +1147,10 @@ function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: 
   // The first day the daily byte figures were rebuilt from corrected data.
   const repairedFrom: string = rollups?.policy_bytes_from || '';
 
-  const rawReady = rawAvailable && !isLoading && !isError;
-  const rollupsReady = !rollupsLoading && !rollupsError;
+  // A chart is drawn once there is data for it — the previous window's
+  // while a new one loads (under the overlay, with Cancel).
+  const rawReady = rawAvailable && analytics !== undefined;
+  const rollupsReady = rollups !== undefined;
 
   const keyRows = (rows: Array<{ key: string; count: number }> | null | undefined) =>
     (rows ?? []).map((row) => ({ key: row.key, value: row.count ?? 0 }));
@@ -1119,9 +1207,10 @@ function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: 
       </p>
 
       {rawAvailable && isLoading && (
-        <div className="rounded-xl border border-border bg-bg-card p-6 text-center text-sm text-text-dim">
-          Loading event analytics…
-        </div>
+        <FirstLoad label="Loading event analytics…" onCancel={analyticsLoad.chartProps.onCancelLoad} />
+      )}
+      {rawAvailable && analytics === undefined && !isLoading && !isError && (
+        <LoadNotice notice={analyticsLoad.chartProps.notice} />
       )}
       {rawAvailable && isError && (
         <LoadError what="the event analytics" error={error} onRetry={() => void refetch()} />
@@ -1136,6 +1225,7 @@ function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: 
               series={bytesSeries(hourlyBytes)}
               kind="bytes"
               emptyMessage="No policy byte telemetry in this window."
+              {...analyticsLoad.chartProps}
             />
             <p className="mt-1 text-[10px] text-text-faint">per hour · bytes at session close</p>
           </div>
@@ -1148,6 +1238,8 @@ function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: 
               series={[{ label: 'Denies', color: 'var(--fwmon-series-2)', values: hourlyDeny.values }]}
               kind="count"
               emptyMessage="No denied events in this window."
+              {...analyticsLoad.chartProps}
+              notice={null}
             />
           </div>
         )}
@@ -1160,6 +1252,7 @@ function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: 
                 series={bytesSeries(dailyBytes)}
                 kind="bytes"
                 emptyMessage="No rolled-up policy bytes in this window."
+                {...rollupsLoad.chartProps}
               />
               <p className="mt-1 text-[10px] text-text-faint">
                 per day · bytes at session close
@@ -1173,6 +1266,8 @@ function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: 
                 series={[{ label: 'Denies', color: 'var(--fwmon-series-2)', values: dailyDeny.values }]}
                 kind="count"
                 emptyMessage="No rolled-up denies in this window."
+                {...rollupsLoad.chartProps}
+                notice={null}
               />
             </div>
           </>
@@ -1180,9 +1275,10 @@ function EventAnalyticsSubTab({ hours, rangeLabel, urlFilters, updateFilters }: 
       </div>
 
       {rollupsLoading && (
-        <div className="rounded-xl border border-border bg-bg-card p-6 text-center text-sm text-text-dim">
-          Loading event rollups…
-        </div>
+        <FirstLoad label="Loading event rollups…" onCancel={rollupsLoad.chartProps.onCancelLoad} />
+      )}
+      {rollups === undefined && !rollupsLoading && !rollupsError && (
+        <LoadNotice notice={rollupsLoad.chartProps.notice} />
       )}
       {/*
         A failed rollup request must not read as "no rollup data": the cards
@@ -1473,10 +1569,26 @@ function SecurityAnalyticsSubTab({ hours, urlFilters, updateFilters }: SubTabPro
   // asked for the fleet-wide numbers only.
   const query = buildAnalyticsQuery(scope, windowParams);
 
-  const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['sec-event-analytics', query.toString()],
-    queryFn: () => apiFetch<any>(`/admin/api/security-events/analytics?${query.toString()}`),
+  const analyticsKey = ['sec-event-analytics', query.toString()] as const;
+  const analyticsQuery = useQuery({
+    queryKey: analyticsKey,
+    queryFn: ({ signal }) =>
+      apiFetch<any>(`/admin/api/security-events/analytics?${query.toString()}`, { signal }),
+    // A new window or scope keeps the previous charts under the overlay.
+    placeholderData: keepPreviousData,
   });
+  const analyticsLoad = useChartLoad({
+    query: analyticsQuery,
+    queryKey: analyticsKey,
+    what: 'security analytics',
+  });
+  const data = analyticsLoad.data;
+  const { error, refetch } = analyticsQuery;
+  // Nothing to show and the request failed: the page says so, with Retry.
+  const isError = analyticsQuery.isError && data === undefined;
+  // One notice for the four charts (they are one request), on the first.
+  const chartProps = analyticsLoad.chartProps;
+  const quietChartProps = { ...chartProps, notice: null };
 
   const { data: scopeDevices } = useQuery({
     queryKey: ['devices'],
@@ -1513,17 +1625,6 @@ function SecurityAnalyticsSubTab({ hours, urlFilters, updateFilters }: SubTabPro
       </p>
     </>
   );
-
-  if (isLoading) {
-    return (
-      <div className="space-y-4">
-        {scopeBar}
-        <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
-          Loading security analytics…
-        </div>
-      </div>
-    );
-  }
 
   if (isError) {
     return (
@@ -1575,6 +1676,7 @@ function SecurityAnalyticsSubTab({ hours, urlFilters, updateFilters }: SubTabPro
           timestamps={findings.timestamps}
           series={[{ label: 'Findings', color: 'var(--fwmon-series-2)', values: findings.values }]}
           emptyMessage="No security findings in this window."
+          {...chartProps}
         />
         <TimeSeriesChart
           title="Admin logins over time"
@@ -1582,6 +1684,7 @@ function SecurityAnalyticsSubTab({ hours, urlFilters, updateFilters }: SubTabPro
           timestamps={adminLogins.timestamps}
           series={[{ label: 'Admin logins', color: 'var(--fwmon-series-1)', values: adminLogins.values }]}
           emptyMessage="No admin logins in this window."
+          {...quietChartProps}
         />
         <TimeSeriesChart
           title="Configuration changes over time"
@@ -1589,6 +1692,7 @@ function SecurityAnalyticsSubTab({ hours, urlFilters, updateFilters }: SubTabPro
           timestamps={configChanges.timestamps}
           series={[{ label: 'Config changes', color: 'var(--fwmon-series-3)', values: configChanges.values }]}
           emptyMessage="No configuration changes in this window."
+          {...quietChartProps}
         />
         <TimeSeriesChart
           title="VPN sessions over time"
@@ -1596,49 +1700,56 @@ function SecurityAnalyticsSubTab({ hours, urlFilters, updateFilters }: SubTabPro
           timestamps={vpnSessions.timestamps}
           series={[{ label: 'VPN sessions', color: 'var(--fwmon-series-4)', values: vpnSessions.values }]}
           emptyMessage="No VPN sessions in this window."
+          {...quietChartProps}
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <BarList
-          title="Top signatures"
-          rows={(data?.top_signatures ?? []).map((r: any) => ({
-            key: r.sig_name || 'Unknown',
-            value: Number(r.count) || 0,
-          }))}
-          empty="No signatures in this window."
-        />
-        <BarList
-          title="Top admin users"
-          rows={keyRows(data?.top_admin_users)}
-          empty="No admin activity in this window."
-        />
-        <BarList
-          title="Top admin source addresses"
-          rows={keyRows(data?.top_admin_src_ips)}
-          empty="No admin activity in this window."
-        />
-        <BarList
-          title="Top configuration paths"
-          rows={keyRows(data?.top_config_paths)}
-          empty="No configuration changes in this window."
-        />
-        <BarList
-          title="Top configuration admins"
-          rows={keyRows(data?.top_config_admins)}
-          empty="No configuration changes in this window."
-        />
-        <BarList
-          title="Top tunnels"
-          rows={keyRows(data?.top_tunnels)}
-          empty="No tunnel activity in this window."
-        />
-        <BarList
-          title="Top tunnel peers"
-          rows={keyRows(data?.top_tunnel_peers)}
-          empty="No tunnel activity in this window."
-        />
-      </div>
+      {data === undefined ? (
+        <div className="rounded-xl border border-border bg-bg-card p-8 text-center text-sm text-text-dim">
+          {analyticsQuery.isFetching ? 'Loading security analytics…' : 'Security analytics not loaded.'}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <BarList
+            title="Top signatures"
+            rows={(data?.top_signatures ?? []).map((r: any) => ({
+              key: r.sig_name || 'Unknown',
+              value: Number(r.count) || 0,
+            }))}
+            empty="No signatures in this window."
+          />
+          <BarList
+            title="Top admin users"
+            rows={keyRows(data?.top_admin_users)}
+            empty="No admin activity in this window."
+          />
+          <BarList
+            title="Top admin source addresses"
+            rows={keyRows(data?.top_admin_src_ips)}
+            empty="No admin activity in this window."
+          />
+          <BarList
+            title="Top configuration paths"
+            rows={keyRows(data?.top_config_paths)}
+            empty="No configuration changes in this window."
+          />
+          <BarList
+            title="Top configuration admins"
+            rows={keyRows(data?.top_config_admins)}
+            empty="No configuration changes in this window."
+          />
+          <BarList
+            title="Top tunnels"
+            rows={keyRows(data?.top_tunnels)}
+            empty="No tunnel activity in this window."
+          />
+          <BarList
+            title="Top tunnel peers"
+            rows={keyRows(data?.top_tunnel_peers)}
+            empty="No tunnel activity in this window."
+          />
+        </div>
+      )}
 
       <div className="rounded-xl border border-border bg-bg-card p-4">
         <h3 className="mb-2 text-xs font-semibold text-text">WAN health</h3>
@@ -1759,19 +1870,44 @@ function SecurityEventsSubTab({ hours, urlFilters, updateFilters }: SubTabProps)
     setPage(0);
   }
 
-  const {
-    data: secRes,
-    isLoading,
-    isError,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ['sec-events', hours, secFilters, page],
-    queryFn: () => {
+  const listKey = ['sec-events', hours, secFilters, page] as const;
+  const listQuery = useQuery({
+    queryKey: listKey,
+    queryFn: ({ signal }) => {
       const params = buildSecEventQuery(secFilters, hours, SEC_PAGE_SIZE, offset);
-      return apiFetch<SecEventsResponse | null>(`/admin/api/security-events?${params.toString()}`);
+      return apiFetch<SecEventsResponse | null>(`/admin/api/security-events?${params.toString()}`, {
+        signal,
+      });
     },
+    // A filter change keeps the previous rows under the loading overlay.
+    placeholderData: keepPreviousData,
   });
+  const { isLoading, error, refetch } = listQuery;
+  const listLoad = useFilterLoad({
+    query: listQuery,
+    queryKey: listKey,
+    filters: { hours, secFilters, page },
+    restore: (f) => {
+      setSeenFilterKey(`${f.hours}|${JSON.stringify(f.secFilters)}`);
+      setPage(f.page);
+      setLocal({ probeId: f.secFilters.probeId ?? '', activity: f.secFilters.activity ?? '' });
+      updateFilters({
+        hours: f.hours,
+        secDevice: f.secFilters.deviceId ?? '',
+        secClass: f.secFilters.class ?? '',
+        secSeverity: f.secFilters.severity ?? '',
+        secAdminUser: f.secFilters.adminUser ?? '',
+        secSigName: f.secFilters.sigName ?? '',
+        secTunnelName: f.secFilters.tunnelName ?? '',
+        secWanName: f.secFilters.wanName ?? '',
+      });
+    },
+    what: 'security events',
+    label: 'Loading security events…',
+  });
+  const secRes = listLoad.data;
+  const isError = listLoad.showError;
+  const listHostRef = useRef<HTMLDivElement | null>(null);
 
   const {
     data: secDetail,
@@ -1899,6 +2035,31 @@ function SecurityEventsSubTab({ hours, urlFilters, updateFilters }: SubTabProps)
         extraActiveCount={
           (urlFilters.secClass !== '' ? 1 : 0) + (urlFilters.secSeverity !== '' ? 1 : 0)
         }
+        extraChips={[
+          ...(urlFilters.secClass !== ''
+            ? [
+                {
+                  key: 'class',
+                  label: `Class: ${
+                    SEC_CLASSES.find((c) => c.value === urlFilters.secClass)?.label ?? urlFilters.secClass
+                  }`,
+                  onRemove: () => updateFilters({ secClass: '' }),
+                },
+              ]
+            : []),
+          ...(urlFilters.secSeverity !== ''
+            ? [
+                {
+                  key: 'severity',
+                  label: `Severity: ${
+                    SEC_SEVERITIES.find((v) => v.value === urlFilters.secSeverity)?.label ??
+                    urlFilters.secSeverity
+                  }`,
+                  onRemove: () => updateFilters({ secSeverity: '' }),
+                },
+              ]
+            : []),
+        ] satisfies FilterChip[]}
         trailing={
           <RefreshButton
             queryKeys={[['sec-events'], ['sec-event-analytics']]}
@@ -1936,38 +2097,43 @@ function SecurityEventsSubTab({ hours, urlFilters, updateFilters }: SubTabProps)
         }
       />
 
-      <ResponsiveDataView
-        data={secEvents}
-        columns={columns}
-        isLoading={isLoading}
-        // A failed list must not read as "no security events".
-        isError={isError}
-        error={error}
-        onRetry={() => void refetch()}
-        onRowClick={(row) => setSelectedSecId(row.id)}
-        emptyTitle={
-          page > 0 ? 'No more security events in this window.' : 'No security events in this window.'
-        }
-        emptyDescription="Adjust the class/severity filters or widen the window."
-        renderMobileCard={(ev) => (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-xs uppercase text-accent">
-                {classLabel(ev.class)}
-              </span>
-              <span className="font-mono text-[11px] text-text-dim">
-                {formatShortDateTime(ev.ts || ev.timestamp)}
-              </span>
+      <LoadNotice notice={listLoad.notice} />
+
+      <div className="fwmon-load-host" ref={listHostRef}>
+        <ResponsiveDataView
+          data={secEvents}
+          columns={columns}
+          isLoading={isLoading}
+          // A failed list must not read as "no security events".
+          isError={isError}
+          error={error}
+          onRetry={() => void refetch()}
+          onRowClick={(row) => setSelectedSecId(row.id)}
+          emptyTitle={
+            page > 0 ? 'No more security events in this window.' : 'No security events in this window.'
+          }
+          emptyDescription="Adjust the class/severity filters or widen the window."
+          renderMobileCard={(ev) => (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-xs uppercase text-accent">
+                  {classLabel(ev.class)}
+                </span>
+                <span className="font-mono text-[11px] text-text-dim">
+                  {formatShortDateTime(ev.ts || ev.timestamp)}
+                </span>
+              </div>
+              <div className="text-xs text-text">
+                {ev.sig_name || ev.signature || ev.message}
+              </div>
+              <div className="font-mono text-[10px] text-text-faint">
+                {ev.device_name || `DEV-${ev.device_id}`}
+              </div>
             </div>
-            <div className="text-xs text-text">
-              {ev.sig_name || ev.signature || ev.message}
-            </div>
-            <div className="font-mono text-[10px] text-text-faint">
-              {ev.device_name || `DEV-${ev.device_id}`}
-            </div>
-          </div>
-        )}
-      />
+          )}
+        />
+        <LoadingOverlay {...listLoad.overlay} hostRef={listHostRef} />
+      </div>
 
       <EventPager
         page={page}

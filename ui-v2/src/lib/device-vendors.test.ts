@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { DEVICE_VENDORS, DEFAULT_VENDOR, isSupportedVendor, vendorLabel } from './device-vendors';
+import {
+  DEVICE_VENDORS,
+  DEFAULT_VENDOR,
+  apiSetupHint,
+  apiVendor,
+  isSupportedVendor,
+  vendorLabel,
+  wanSpeedOptions,
+} from './device-vendors';
 // The Go allow-list, read as text. The `?raw` import keeps the test typed
 // without pulling @types/node into the console's dependency tree.
 import handlersGo from '../../../internal/api/handlers/handlers.go?raw';
@@ -66,5 +74,33 @@ describe('vendorLabel', () => {
   it('names the default vendor', () => {
     expect(vendorLabel(DEFAULT_VENDOR)).toMatch(/Generic/i);
     expect(vendorLabel(null)).toBe('Generic');
+  });
+});
+
+describe('apiVendor / apiSetupHint', () => {
+  it('offers the REST API only for the vendors the collector drives', () => {
+    expect(apiVendor('fortigate')).toBe(true);
+    expect(apiVendor('opnsense')).toBe(true);
+    expect(apiVendor('paloalto')).toBe(false);
+    expect(apiVendor(undefined)).toBe(false);
+  });
+
+  it('says where the credential is made', () => {
+    expect(apiSetupHint('fortigate')).toMatch(/REST API Admin/);
+    expect(apiSetupHint('opnsense')).toMatch(/key and secret/);
+  });
+});
+
+describe('wanSpeedOptions', () => {
+  it("lists V1's speeds with auto-detect last", () => {
+    const options = wanSpeedOptions(1000);
+    expect(options[0]).toEqual({ value: '10', label: '10 Mbps' });
+    expect(options.at(-1)).toEqual({ value: '0', label: 'Auto-detect' });
+    expect(options).toHaveLength(10);
+  });
+
+  it('keeps a stored speed that is not in the list', () => {
+    expect(wanSpeedOptions(300)[0]).toEqual({ value: '300', label: '300 Mbps' });
+    expect(wanSpeedOptions(0)).toHaveLength(10);
   });
 });

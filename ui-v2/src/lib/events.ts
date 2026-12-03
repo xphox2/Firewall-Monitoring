@@ -12,6 +12,9 @@ export const CLASS_NAMES: Record<number, string> = {
 };
 
 export const ACTIVITY_NAMES: Record<number, string> = {
+  // The model's own "unknown" value (enums.go): a row whose activity the
+  // parser could not tell reads "Unknown", not a bare "0".
+  0: 'Unknown',
   1: 'Open',
   2: 'Close',
   3: 'Traffic',

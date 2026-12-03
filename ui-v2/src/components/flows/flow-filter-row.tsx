@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Select } from '@/components/ui/input';
 
 import type { FlowFieldResetSeq } from './use-flow-url-state';
+import { deviceOptionLabel } from '@/lib/device-label';
 
 type DraftField = 'src' | 'dst' | 'dstPort' | 'servicePort';
 
@@ -248,8 +249,7 @@ export function FlowFilterRow({
           <option value="">All devices</option>
           {(lookups.devices ?? []).map((dev) => (
             <option key={dev.id} value={String(dev.id)}>
-              {dev.name}
-              {dev.retired_at ? ' (retired)' : ''}
+              {deviceOptionLabel(dev)}
             </option>
           ))}
         </Select>

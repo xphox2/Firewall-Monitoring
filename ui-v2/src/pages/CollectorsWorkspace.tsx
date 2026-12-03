@@ -538,51 +538,12 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
         id: 'data',
         header: 'Data',
         meta: { hideUntil: 'lg' },
-        cell: ({ row }) => {
-          const stats = statsById.get(row.original.id);
-          if (!stats) {
-            /*
-             * No counts for this collector.
-             *
-             * When the STATS REQUEST failed, that is not the same as "this
-             * collector collected nothing": a dash read as "no data" while
-             * the truth was "the server could not be reached". The cell says
-             * which it is.
-             */
-            if (probeStatsError) {
-              return (
-                <span
-                  className="font-mono text-[11px] font-semibold text-sig-warn-text"
-                  aria-label="The per-collector data counts could not be read"
-                  title={
-                    probeStatsErrorDetail instanceof Error
-                      ? probeStatsErrorDetail.message
-                      : 'The per-collector data counts could not be read.'
-                  }
-                >
-                  !
-                </span>
-              );
-            }
-            return <span className="font-mono text-[11px] text-text-faint">—</span>;
-          }
-          const figure = (key: 'syslog' | 'traps' | 'flows' | 'pings', value: number) => (
-            <span
-              title={isApprox(stats, key) ? 'Approximate — from table statistics' : undefined}
-            >
-              {isApprox(stats, key) ? '~' : ''}
-              {formatNumber(value)}
-            </span>
-          );
-          return (
-            <div className="font-mono text-[10px] text-text-dim">
-              <div>{figure('syslog', stats.syslog)} logs</div>
-              <div>
-                {figure('traps', stats.traps)} traps · {figure('flows', stats.flows)} flows
-              </div>
-            </div>
-          );
-        },
+        cell: ({ row }) => (
+          <ProbeDataCounts
+            stats={statsById.get(row.original.id)}
+            error={probeStatsError ? probeStatsErrorDetail : null}
+          />
+        ),
       },
       {
         accessorKey: 'last_seen',
@@ -883,6 +844,12 @@ function ProbesSubTab({ onKeyBusyChange }: { onKeyBusyChange: (busy: boolean) =>
             <div className="text-[11px] font-mono text-text-faint">
               {probeSiteName(p) || 'No site'} • {agentVersion(p)}
             </div>
+            {/* The Data column is hidden below lg; the card carries it. */}
+            <ProbeDataCounts
+              stats={statsById.get(p.id)}
+              error={probeStatsError ? probeStatsErrorDetail : null}
+              inline
+            />
           </div>
         )}
       />
@@ -1536,5 +1503,63 @@ function SiteChoiceSelect({
         </optgroup>
       ))}
     </Select>
+  );
+}
+
+/**
+ * What a collector has stored: logs, traps, flows and pings (V1's Data
+ * cell). An approximate figure (from table statistics) carries a "~". A
+ * failed stats request is said as such, never shown as "no data".
+ */
+function ProbeDataCounts({
+  stats,
+  error,
+  inline = false,
+}: {
+  stats: ProbeStats | undefined;
+  /** The stats request failed (null when it did not). */
+  error: unknown;
+  /** One line, for the phone-width card. */
+  inline?: boolean;
+}) {
+  if (!stats) {
+    if (error) {
+      const detail =
+        error instanceof Error ? error.message : 'The per-collector data counts could not be read.';
+      return (
+        <span
+          className="font-mono text-[11px] font-semibold text-sig-warn-text"
+          aria-label="The per-collector data counts could not be read"
+          title={detail}
+        >
+          {inline ? 'Data counts could not be read' : '!'}
+        </span>
+      );
+    }
+    return inline ? null : <span className="font-mono text-[11px] text-text-faint">—</span>;
+  }
+  const figure = (key: 'syslog' | 'traps' | 'flows' | 'pings', value: number) => (
+    <span title={isApprox(stats, key) ? 'Approximate — from table statistics' : undefined}>
+      {isApprox(stats, key) ? '~' : ''}
+      {formatNumber(value)}
+    </span>
+  );
+  if (inline) {
+    return (
+      <div className="font-mono text-[11px] text-text-dim">
+        {figure('syslog', stats.syslog)} logs · {figure('traps', stats.traps)} traps ·{' '}
+        {figure('flows', stats.flows)} flows · {figure('pings', stats.pings)} pings
+      </div>
+    );
+  }
+  return (
+    <div className="font-mono text-[10px] text-text-dim">
+      <div>
+        {figure('syslog', stats.syslog)} logs · {figure('pings', stats.pings)} pings
+      </div>
+      <div>
+        {figure('traps', stats.traps)} traps · {figure('flows', stats.flows)} flows
+      </div>
+    </div>
   );
 }

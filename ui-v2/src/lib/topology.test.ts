@@ -3,6 +3,8 @@ import {
   activeTopologyDevices,
   buildOffnetEdges,
   buildTunnelEdges,
+  deviceOpenAlertsPath,
+  deviceTapTarget,
   isConnectedOffnetTunnel,
   logicalTunnelStatus,
   mapTypeFilterFor,
@@ -534,5 +536,31 @@ describe('tunnelCountersObserved', () => {
   });
   it('non-zero counters are always an observation', () => {
     expect(tunnelCountersObserved({ status: 'unknown', bytes_in: 5 })).toBe(true);
+  });
+});
+
+describe('deviceTapTarget', () => {
+  // A three-line label (name, address, "VPN 2/3") from y=20 to y=50.
+  const label = { top: 20, bottom: 50, lines: 3 };
+
+  it('opens the tunnel panel from the VPN line, the last line of the label', () => {
+    expect(deviceTapTarget(45, label, true)).toBe('tunnels');
+    expect(deviceTapTarget(40, label, true)).toBe('tunnels');
+  });
+
+  it('goes to the open alerts from the device itself, its name or its address', () => {
+    expect(deviceTapTarget(0, label, true)).toBe('alerts');
+    expect(deviceTapTarget(25, label, true)).toBe('alerts');
+    expect(deviceTapTarget(39, label, true)).toBe('alerts');
+  });
+
+  it('always goes to the alerts for a device with no tunnels or no label', () => {
+    expect(deviceTapTarget(45, label, false)).toBe('alerts');
+    expect(deviceTapTarget(45, null, true)).toBe('alerts');
+    expect(deviceTapTarget(45, { top: 50, bottom: 50, lines: 3 }, true)).toBe('alerts');
+  });
+
+  it('links to the device\'s unacknowledged alerts', () => {
+    expect(deviceOpenAlertsPath(7)).toBe('/alerts?device_id=7&acknowledged=false');
   });
 });

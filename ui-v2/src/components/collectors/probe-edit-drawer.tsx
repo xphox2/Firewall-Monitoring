@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
+import { useRouteGate } from '@/lib/role-gate';
 import {
   TFTP_HELP,
   probeDraft,
@@ -38,6 +39,7 @@ export interface ProbeEditDrawerProps {
 export function ProbeEditDrawer({ open, onOpenChange, probe }: ProbeEditDrawerProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const saveGate = useRouteGate('PUT', '/admin/api/probes/:id');
   const [draft, setDraft] = useState<ProbeDraft>({
     name: '',
     site_id: 0,
@@ -91,7 +93,10 @@ export function ProbeEditDrawer({ open, onOpenChange, probe }: ProbeEditDrawerPr
           </Button>
           <Button
             type="button"
-            disabled={!probe || !probeDraftValid(draft) || saveMutation.isPending}
+            disabled={
+              !probe || !probeDraftValid(draft) || saveMutation.isPending || !saveGate.allowed
+            }
+            title={saveGate.reason}
             onClick={() => saveMutation.mutate()}
           >
             {saveMutation.isPending ? 'Saving…' : 'Save collector'}

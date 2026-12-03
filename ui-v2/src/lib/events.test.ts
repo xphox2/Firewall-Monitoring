@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  activityLabel,
   actionTone,
   eventBytesInOutSeries,
   secColumnsForClass,
@@ -86,5 +87,17 @@ describe('secColumnsForClass', () => {
     expect(secColumnsForClass('').map(([key]) => key)).toEqual(generic);
     expect(secColumnsForClass('4001').map(([key]) => key)).toEqual(generic);
     expect(secColumnsForClass(undefined).map(([key]) => key)).toEqual(generic);
+  });
+});
+
+describe('activityLabel', () => {
+  it('renders the model\'s unknown activity (0) as Unknown, not "0"', () => {
+    expect(activityLabel(0)).toBe('Unknown');
+  });
+
+  it('keeps a dash for a missing activity and the number for an unmapped one', () => {
+    expect(activityLabel(null)).toBe('—');
+    expect(activityLabel(9999)).toBe('9999');
+    expect(activityLabel(40)).toBe('Tunnel up');
   });
 });

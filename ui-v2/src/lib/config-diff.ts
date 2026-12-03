@@ -460,3 +460,223 @@ export function defaultCompareSelection(
   if (list.length < 2) return null;
   return { from: list[1]!.id, to: list[0]!.id };
 }
+
+// ---------------------------------------------------------------------------
+// Object list: grouping
+// ---------------------------------------------------------------------------
+
+export type ChangeGrouping = 'kind' | 'severity';
+
+export interface ChangeGroup {
+  key: string;
+  /** The header: the severity, or the dotted kind as a breadcrumb. */
+  label: string;
+  /** The worst severity in the group, which tints its header. */
+  worst: DiffSeverity;
+  changes: ObjectChange[];
+}
+
+/**
+ * The object changes grouped by kind or by severity, as V1 grouped them.
+ * The groups keep the order the changes arrive in (sorted by severity first),
+ * so the group holding the worst change comes first. A kind is shown as a
+ * breadcrumb with its case kept: a kind like
+ * `OPNsense.Swanctl.Connections.Connection` must stay readable.
+ */
+export function groupObjectChanges(changes: ObjectChange[], by: ChangeGrouping): ChangeGroup[] {
+  const groups = new Map<string, ChangeGroup>();
+  for (const change of changes) {
+    const severity = changeSeverity(change);
+    const key = by === 'severity' ? severity : change.kind || '';
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        label: by === 'severity' ? severity : (change.kind || 'Other').split('.').join(' › '),
+        worst: 'info',
+        changes: [],
+      };
+      groups.set(key, group);
+    }
+    group.changes.push(change);
+    if (severityRank(severity) < severityRank(group.worst)) {
+      group.worst = (severity in SEVERITY_ORDER ? severity : 'info') as DiffSeverity;
+    }
+  }
+  return [...groups.values()];
+}
+
+// ---------------------------------------------------------------------------
+// Line diff: word highlights, unchanged-line folds, volatile chips
+// ---------------------------------------------------------------------------
+
+export interface WordToken {
+  text: string;
+  /** True for a token the other side does not have. */
+  changed: boolean;
+}
+
+/** Lines longer than this are not word-diffed: the alignment is quadratic. */
+const WORD_DIFF_MAX_CHARS = 500;
+
+/**
+ * The changed words of a modified line, both sides (V1's wordDiffPair).
+ *
+ * The two lines are split into words, whitespace and quotes, and aligned by
+ * their longest common subsequence; a token outside it is "changed". When
+ * less than half the tokens line up the two lines are different lines, and
+ * highlighting would only paint everything, so null is returned and the
+ * lines are drawn plain. Very long lines are not aligned either.
+ */
+export function wordDiff(
+  oldText: string | null | undefined,
+  newText: string | null | undefined,
+): { old: WordToken[]; new: WordToken[] } | null {
+  const before = oldText ?? '';
+  const after = newText ?? '';
+  if (!before || !after) return null;
+  if (before.length > WORD_DIFF_MAX_CHARS || after.length > WORD_DIFF_MAX_CHARS) return null;
+  const a = before.split(/(\s+|")/).filter((s) => s !== '');
+  const b = after.split(/(\s+|")/).filter((s) => s !== '');
+  const n = a.length;
+  const m = b.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i]![j] = a[i] === b[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const aKept = new Set<number>();
+  const bKept = new Set<number>();
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      aKept.add(i);
+      bKept.add(j);
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  if (aKept.size / (Math.max(n, m) || 1) < 0.5) return null;
+  // Nothing changed at the word level (only whitespace runs differ in
+  // length, say): no highlight to draw.
+  if (aKept.size === n && bKept.size === m) return null;
+  return {
+    old: a.map((text, idx) => ({ text, changed: !aKept.has(idx) })),
+    new: b.map((text, idx) => ({ text, changed: !bKept.has(idx) })),
+  };
+}
+
+/**
+ * The word highlights of a unified diff, by row index: each run of deleted
+ * lines followed by a run of inserted lines is paired line by line (the
+ * pairing the split view draws side by side).
+ */
+export function unifiedWordHighlights(rows: LineRow[]): Map<number, WordToken[]> {
+  const out = new Map<number, WordToken[]>();
+  let i = 0;
+  while (i < rows.length) {
+    if (rows[i]!.op !== 'delete') {
+      i += 1;
+      continue;
+    }
+    const deletes: number[] = [];
+    while (i < rows.length && rows[i]!.op === 'delete') deletes.push(i++);
+    const inserts: number[] = [];
+    while (i < rows.length && rows[i]!.op === 'insert') inserts.push(i++);
+    const count = Math.min(deletes.length, inserts.length);
+    for (let k = 0; k < count; k += 1) {
+      const pair = wordDiff(rows[deletes[k]!]!.text, rows[inserts[k]!]!.text);
+      if (!pair) continue;
+      out.set(deletes[k]!, pair.old);
+      out.set(inserts[k]!, pair.new);
+    }
+  }
+  return out;
+}
+
+/** What a diff row is, for folding. */
+export type FoldKind = 'equal' | 'volatile' | 'change';
+
+/** One drawn item of a folded diff. */
+export type FoldedItem<T> =
+  | { type: 'item'; item: T }
+  /** Unchanged lines hidden behind "⋯ N unchanged lines". */
+  | { type: 'fold'; id: string; items: T[] }
+  /** A run of volatile-only lines, drawn as one chip naming the patterns. */
+  | { type: 'volatile'; id: string; items: T[]; names: string[] };
+
+/** Lines kept on each side of a folded unchanged run. */
+export const FOLD_CONTEXT = 2;
+
+/**
+ * The line diff as drawn (V1's renderUnified).
+ *
+ * - A run of volatile-only lines (content the vendor rewrites on every
+ *   backup) is one chip naming the patterns, not N rows to read past.
+ * - With `hideEqual`, a run of unchanged lines keeps `FOLD_CONTEXT` lines
+ *   on each side of the change and folds the middle into an expandable
+ *   "N unchanged lines"; a short run is drawn whole. Without it every line
+ *   is drawn.
+ */
+export function foldDiff<T>(
+  items: T[],
+  kindOf: (item: T) => FoldKind,
+  vnameOf: (item: T) => string | undefined,
+  hideEqual: boolean,
+): FoldedItem<T>[] {
+  const out: FoldedItem<T>[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const kind = kindOf(items[i]!);
+    if (kind === 'change') {
+      out.push({ type: 'item', item: items[i]! });
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < items.length && kindOf(items[j]!) !== 'change') j += 1;
+    const run = items.slice(i, j);
+    const start = i;
+    i = j;
+    if (run.every((item) => kindOf(item) === 'volatile')) {
+      const names = [...new Set(run.map(vnameOf).filter((n): n is string => Boolean(n)))];
+      out.push({ type: 'volatile', id: `v${start}`, items: run, names });
+      continue;
+    }
+    if (!hideEqual || run.length <= FOLD_CONTEXT * 2) {
+      for (const item of run) out.push({ type: 'item', item });
+      continue;
+    }
+    // The context lines next to a change; a run at the very start or end of
+    // the file has a change on one side only.
+    const head = start === 0 ? 0 : FOLD_CONTEXT;
+    const tail = j === items.length ? 0 : FOLD_CONTEXT;
+    for (const item of run.slice(0, head)) out.push({ type: 'item', item });
+    const hidden = run.slice(head, run.length - tail);
+    if (hidden.length > 0) out.push({ type: 'fold', id: `f${start + head}`, items: hidden });
+    for (const item of run.slice(run.length - tail)) out.push({ type: 'item', item });
+  }
+  return out;
+}
+
+/** The kind of a unified-diff row, for `foldDiff`. */
+export function lineFoldKind(row: LineRow): FoldKind {
+  return row.op === 'equal' ? 'equal' : row.op === 'volatile' ? 'volatile' : 'change';
+}
+
+/** The kind of a split-view pair, for `foldDiff`. */
+export function pairFoldKind(pair: SplitPair): FoldKind {
+  if (pair.right?.op === 'volatile') return 'volatile';
+  return pair.left?.op === 'equal' && pair.right?.op === 'equal' ? 'equal' : 'change';
+}
+
+/** "3 volatile lines suppressed (fortigate-iv, saved-at)". */
+export function volatileChipText(count: number, names: string[]): string {
+  return `${count} volatile line${count === 1 ? '' : 's'} suppressed${names.length ? ` (${names.join(', ')})` : ''}`;
+}

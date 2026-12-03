@@ -40,6 +40,7 @@ import {
   type AlertOverrideRow,
 } from '@/lib/alert-overrides';
 import { roleGate, roleRequirement, useSession } from '@/lib/role-gate';
+import { retiredSuffix } from '@/lib/device-label';
 import { AlertConfigDrawer } from '@/components/devices/alert-config-drawer';
 import {
   REDACTED_MASK,
@@ -90,6 +91,12 @@ import {
   type RuleTestResult,
 } from '@/components/alerting/rule-test-result';
 import type { AlertTypeInfo } from '@/lib/event-profiles';
+import {
+  detectorToggleOptions,
+  detectorToggleState,
+  detectorToggleValue,
+  type DetectorToggleState,
+} from '@/lib/detector-toggle';
 import { Input, Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -1270,8 +1277,10 @@ export function AlertingWorkspace() {
 
   // --- The scoped overrides table ---
   const sortedOverrides = useMemo(() => sortOverrides(overview?.overrides), [overview]);
+  // id → retirement time, so a label can name the day (two retirements of
+  // the same name are told apart).
   const retiredDeviceIds = useMemo(
-    () => new Set(devices.filter((d) => d.retired_at).map((d) => d.id)),
+    () => new Map(devices.filter((d) => d.retired_at).map((d) => [d.id, d.retired_at ?? null])),
     [devices],
   );
   // The device or site whose alert-config drawer is open (the place a
@@ -1286,7 +1295,7 @@ export function AlertingWorkspace() {
     (row: AlertOverrideRow) => {
       const name = row.scope_name || `#${row.scope_id}`;
       return row.scope === 'device' && retiredDeviceIds.has(row.scope_id)
-        ? `${name} (retired)`
+        ? `${name}${retiredSuffix(retiredDeviceIds.get(row.scope_id))}`
         : name;
     },
     [retiredDeviceIds],
@@ -1785,7 +1794,10 @@ export function AlertingWorkspace() {
                   Network Flow (sFlow/NetFlow) & Firewall Deny Anomaly Detectors
                 </h2>
                 <p className="text-xs text-text-faint mt-0.5">
-                  Leave any numeric threshold blank to inherit the built-in default. Toggle switches control detector activation live.
+                  Tune the sFlow detection engine. Leave a field blank to use the built-in default
+                  (or the <code className="font-mono">DETECT_*</code> env value). Changes apply
+                  within ~5 minutes — no restart. A port scan from a known-bad source (threat feed)
+                  always escalates to critical.
                 </p>
               </div>
               <label className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-card px-2.5 py-1.5 text-xs text-text-dim cursor-pointer select-none self-start sm:self-auto">
@@ -1831,36 +1843,46 @@ export function AlertingWorkspace() {
                         const isEdited = (rawVal ?? '') !== (baseline[k.key] ?? '');
 
                         if (k.kind === 'toggle') {
-                          // In DB: "" or "1" = enabled (when defaultVal is '1'), "0" = disabled
-                          const isChecked = rawVal === '' ? k.defaultVal === '1' : rawVal !== '0';
+                          // Three-state, as the server stores it: blank keeps the
+                          // DETECT_* environment value or the built-in default.
                           return (
                             <div
                               key={k.key}
-                              className="flex items-start justify-between gap-3 rounded-md border border-border/70 bg-bg-card p-2.5"
+                              className="flex flex-col gap-2 rounded-md border border-border/70 bg-bg-card p-2.5 sm:flex-row sm:items-start sm:justify-between"
                             >
                               <div>
                                 <label
                                   htmlFor={`det-${k.key}`}
-                                  className="text-xs font-semibold text-text cursor-pointer"
+                                  className="text-xs font-semibold text-text"
                                 >
                                   {k.label}
                                 </label>
                                 <div className="text-[11px] text-text-faint mt-0.5">{k.hint}</div>
                               </div>
-                              <input
+                              <select
                                 id={`det-${k.key}`}
-                                type="checkbox"
                                 disabled={!isAdmin || !settingsQuery.data}
                                 title={adminGate.reason}
-                                checked={isChecked}
+                                value={detectorToggleState(rawVal)}
                                 onChange={(e) =>
                                   setEdits((prev) => ({
                                     ...prev,
-                                    [k.key]: e.target.checked ? '1' : '0',
+                                    [k.key]: detectorToggleValue(
+                                      e.target.value as DetectorToggleState,
+                                    ),
                                   }))
                                 }
-                                className="mt-1 h-4 w-4 rounded border-border text-accent"
-                              />
+                                className={cn(
+                                  'shrink-0 rounded-md border bg-bg-card px-2 py-1 text-xs text-text focus:border-accent focus:outline-hidden sm:max-w-[16rem]',
+                                  isEdited ? 'border-accent' : 'border-border',
+                                )}
+                              >
+                                {detectorToggleOptions(k.defaultVal).map((o) => (
+                                  <option key={o.value} value={o.value}>
+                                    {o.label}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
                           );
                         }
@@ -2571,7 +2593,8 @@ export function AlertingWorkspace() {
                 <button
                   type="button"
                   onClick={handleSavePolicy}
-                  disabled={savingPolicy}
+                  disabled={savingPolicy || !canEditPolicies}
+                  title={operatorGate.reason}
                   data-testid="save-policy-drawer-btn"
                   className="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-1.5 text-xs font-semibold text-on-accent hover:bg-accent-hover disabled:opacity-50"
                 >
@@ -3097,9 +3120,9 @@ export function AlertingWorkspace() {
             </Button>
             <Button
               type="button"
-              disabled={!profileForm.name.trim() || profileBusy}
+              disabled={!profileForm.name.trim() || profileBusy || !isAdmin}
+              title={adminGate.reason}
               onClick={saveProfile}
-              
             >
               {profileForm.id ? 'Save profile' : 'Create profile'}
             </Button>
@@ -3156,9 +3179,9 @@ export function AlertingWorkspace() {
             </Button>
             <Button
               type="button"
-              disabled={!cloneName.trim() || profileBusy}
+              disabled={!cloneName.trim() || profileBusy || !isAdmin}
+              title={adminGate.reason}
               onClick={cloneProfile}
-              
             >
               Clone profile
             </Button>

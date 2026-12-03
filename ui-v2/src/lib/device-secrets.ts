@@ -40,3 +40,47 @@ export function hasStoredCredential(stored: unknown): boolean {
 export function isMaskedSecret(stored: unknown, revealed: boolean): boolean {
   return !revealed && stored === SECRET_MASK;
 }
+
+/** The two halves of an OPNsense API credential. */
+export interface OpnsenseCredential {
+  key: string;
+  secret: string;
+}
+
+/**
+ * Splits a stored OPNsense credential into its key and secret.
+ *
+ * OPNsense authenticates with HTTP basic auth (an API key and its secret).
+ * The device holds them in its ONE `api_token` field as "key:secret", and
+ * the collector splits on the FIRST colon, so a secret may contain a colon
+ * and a key may not.
+ */
+export function splitOpnsenseCredential(token: string | null | undefined): OpnsenseCredential {
+  const value = token ?? '';
+  const sep = value.indexOf(':');
+  return sep >= 0 ? { key: value.slice(0, sep), secret: value.slice(sep + 1) } : { key: value, secret: '' };
+}
+
+/**
+ * The `api_token` value two OPNsense inputs stand for, and what stops the
+ * save. Both empty means "keep the stored credential" (an empty value leaves
+ * it alone on the server). Only one of the two would store a broken "key:"
+ * or ":secret" credential, so it is refused, as V1 refused it. The mask is
+ * never a value: it means the stored credential, which is not known here.
+ */
+export function opnsenseCredentialValue(input: OpnsenseCredential): { value: string; problem: string | null } {
+  const key = input.key === SECRET_MASK ? '' : input.key.trim();
+  const secret = input.secret === SECRET_MASK ? '' : input.secret.trim();
+  if (!key && !secret) return { value: '', problem: null };
+  if (!key || !secret) {
+    return {
+      value: `${key}:${secret}`,
+      problem:
+        'OPNsense API access needs BOTH the key and the secret (or leave both blank to keep the current credential).',
+    };
+  }
+  if (key.includes(':')) {
+    return { value: `${key}:${secret}`, problem: 'The OPNsense API key cannot contain a colon.' };
+  }
+  return { value: `${key}:${secret}`, problem: null };
+}

@@ -37,7 +37,9 @@ describe('role-filtered navigation', () => {
     expect(navItemVisible(item('config-alerting'), 'viewer')).toBe(true);
     expect(navItemVisible(item('config-integrations'), 'viewer')).toBe(false);
     expect(navItemVisible(item('config-integrations'), 'operator')).toBe(true);
-    expect(navItemVisible(item('config-storage'), 'operator')).toBe(false);
+    // Retention is readable by every role; the page gates the archive.
+    expect(navItemVisible(item('config-storage'), 'viewer')).toBe(true);
+    expect(navItemVisible(item('config-storage'), 'operator')).toBe(true);
     expect(navItemVisible(item('config-storage'), 'admin')).toBe(true);
   });
 

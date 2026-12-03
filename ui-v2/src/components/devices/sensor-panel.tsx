@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils';
+import { PANEL_EMPTY_HINTS } from '@/components/devices/device-ops-panels';
 import {
   groupSensors,
   sensorInAlarm,
@@ -18,7 +19,15 @@ import {
  */
 export function SensorPanel({ sensors }: { sensors: DeviceSensor[] }) {
   const list = sensors ?? [];
-  if (list.length === 0) return null;
+  if (list.length === 0) {
+    // V1 said what to turn on rather than leaving a gap.
+    return (
+      <div className="rounded-xl border border-border bg-bg-card p-4">
+        <h2 className="text-sm font-semibold text-text">Environmental sensors</h2>
+        <p className="py-3 text-center text-xs text-text-dim">{PANEL_EMPTY_HINTS.sensors}</p>
+      </div>
+    );
+  }
 
   const groups = groupSensors(list);
   const alarms = list.filter(sensorInAlarm).length;

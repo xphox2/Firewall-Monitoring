@@ -23,6 +23,7 @@ import { IpRef } from '@/components/ui/ip-ref';
 import { ResponsiveDataView } from '@/components/ui/responsive-data-view';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { useToast } from '@/components/ui/toast';
+import { useRouteGate } from '@/lib/role-gate';
 
 export interface UseFlowDetectionsResult {
   rows: FlowDetection[];
@@ -140,6 +141,7 @@ export interface FlowDetectionsProps {
 export function FlowDetections({ hours, detections }: FlowDetectionsProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const ackGate = useRouteGate('POST', '/admin/api/flows/detections/:id/ack');
   const [selected, setSelected] = useState<FlowDetection | null>(null);
 
   const sampleQueryUrl = useMemo(() => {
@@ -385,7 +387,8 @@ export function FlowDetections({ hours, detections }: FlowDetectionsProps) {
           selected ? (
             <button
               type="button"
-              disabled={ackMutation.isPending}
+              disabled={ackMutation.isPending || !ackGate.allowed}
+              title={ackGate.reason}
               onClick={() => ackMutation.mutate(selected.id)}
               className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
             >

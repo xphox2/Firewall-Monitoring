@@ -5,6 +5,7 @@ import { ThemeProvider } from '@/lib/theme';
 import { getDisplayTimezoneVersion, subscribeDisplayTimezone } from '@/lib/utils';
 import { ToastProvider } from '@/components/ui/toast';
 import { AppShell } from '@/components/layout/AppShell';
+import { RoleRoute } from '@/components/layout/role-route';
 import { OverviewWorkspace } from '@/pages/OverviewWorkspace';
 import { StorageWorkspace } from '@/pages/StorageWorkspace';
 import { AlertingWorkspace } from '@/pages/AlertingWorkspace';
@@ -114,11 +115,20 @@ export function App() {
                 <Route path="maintenance" element={<MaintenanceWorkspace />} />
 
                 {/* 5. Configuration */}
+                {/* Every role may read the retention windows; the page itself
+                    keeps the admin-only archive tabs and writes to admins. */}
                 <Route path="configuration/storage" element={<StorageWorkspace />} />
                 <Route path="config/storage" element={<Alias to="/configuration/storage" />} />
                 <Route path="configuration/alerting" element={<AlertingWorkspace />} />
                 <Route path="config/alerting" element={<Alias to="/configuration/alerting" />} />
-                <Route path="configuration/integrations" element={<IntegrationsWorkspace />} />
+                <Route
+                  path="configuration/integrations"
+                  element={
+                    <RoleRoute minRole="operator">
+                      <IntegrationsWorkspace />
+                    </RoleRoute>
+                  }
+                />
                 <Route path="config/integrations" element={<Alias to="/configuration/integrations" />} />
                 <Route path="configuration/system" element={<SystemWorkspace />} />
                 <Route path="config/system" element={<Alias to="/configuration/system" />} />

@@ -71,19 +71,16 @@ func TestV2DeviceEditorSendsOnlyAcceptedFields(t *testing.T) {
 	// never reappear in the console's view of a device. Each of these was
 	// either named by the design review or was a live trap:
 	//
-	//   - wan_speed_mbps: the column EXISTS but is outside the update
-	//     allow-list, so the server silently drops it — the value would be
-	//     accepted by the UI and discarded by the server;
-	//   - api_key / api_secret: no such columns at all;
+	//   - api_key / api_secret: no such columns at all (the OPNsense key and
+	//     secret are combined into api_token);
 	//   - snmpv3_security_level: never a field of models.Device.
 	for _, phantom := range []string{
-		"wan_speed_mbps",
 		"api_key",
 		"api_secret",
 		"snmpv3_security_level",
 	} {
 		if fields[phantom] {
-			t.Errorf("the console's DeviceRecord has %q — it is not a field the server can store (api_key and api_secret have no column; wan_speed_mbps is outside the update allow-list, so the server drops it silently; snmpv3_security_level was never a field)", phantom)
+			t.Errorf("the console's DeviceRecord has %q — it is not a field the server can store (api_key and api_secret have no column; snmpv3_security_level was never a field)", phantom)
 		}
 	}
 
@@ -99,6 +96,9 @@ func TestV2DeviceEditorSendsOnlyAcceptedFields(t *testing.T) {
 		"ssh_poll_interval",
 		"api_token", "api_port", "api_insecure_tls",
 		"location", "public_visible",
+		// The update allow-list now carries it (it used to be dropped
+		// silently, which is why the editor did not offer it).
+		"wan_speed_mbps",
 	}
 	for _, field := range edited {
 		if !allowed[field] {

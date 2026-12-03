@@ -92,9 +92,10 @@ describe('connectionDetailTabs', () => {
     expect(ids('direct')).toEqual(['overview', 'interfaces', 'evidence', 'traffic', 'events']);
   });
 
-  it('gives an overlay its overlay tab and the carrier on each end', () => {
-    expect(ids('overlay')).toEqual(['overview', 'overlay', 'source', 'dest', 'traffic', 'events']);
-    expect(connectionDetailTabs('overlay').find((tab) => tab.id === 'source')?.label).toBe('Source carrier');
+  it('gives an overlay one tab for the overlays and their carrier tunnels', () => {
+    expect(ids('overlay')).toEqual(['overview', 'overlay', 'traffic', 'events']);
+    // A link to the old per-side carrier tab falls back instead of opening an empty one.
+    expect(resolveDetailTab('source', 'overlay')).toBe('overview');
   });
 
   it('gives an off-net link its peers only: nothing reports the far side', () => {

@@ -1,6 +1,78 @@
 # Changelog
 All notable changes to this project are documented in this file.
 
+## [0.11.478] - 2026-12-02
+
+### Changed — V2 console: the rows an independent verification still found partial or open
+
+Every audited unit (552 rows) was re-checked against the code by reading both
+consoles: 471 were closed, 52 partial, 15 open and 14 accepted differences.
+This release closes the partial and open rows. The deliberate differences that
+remain are listed in `docs/V2-PARITY.md`. The classic console is unchanged and
+still the default at `/admin`.
+
+**Server changes**
+
+- **Device WAN speed is saved on edit.** The field was missing from the
+  update allow-list, so edits were silently dropped (in both consoles). It is
+  now accepted, from 0 to 1,000,000.
+- **An IPsec deploy refused by validation returns its findings** in the 409
+  body (`data.validation`), computed after the deploy's own identity
+  correction. Status, message, the success path and anything sent to devices
+  are unchanged.
+
+**Behaviour changes to know about**
+
+- **IPsec Deploy is no longer blocked by a check in the browser.** The tunnel's
+  findings are listed before the click for information; when the server
+  refuses, the progress panel lists the server's exact findings. Nothing is
+  written on a refusal.
+- **Requests that failed with 502, 503 or 504** are tried up to three times in
+  all, with backoff, for read requests and idempotent writes only; a POST is
+  never repeated.
+- **Clicking a device on the topology map opens its open alerts**, as in the
+  classic console; its VPN and tunnel lines open the tunnel panel.
+- **The device page stays open after a purge is queued** and announces when
+  the device is permanently deleted.
+- **Storage is in the navigation for every role**: viewers and operators see
+  retention settings read-only; the archive tabs stay admin-only.
+- **Detector switches have a third state, Default**, which falls back to the
+  `DETECT_*` environment value or the built-in default.
+
+**Added to V2**
+
+- On every list (Alerts, Syslog, Traps, Events, Audit, Threat Intel search) and
+  every chart: a filter or range change keeps the previous results under an
+  overlay with Cancel (Esc); Cancel really aborts the request and puts the
+  previous filters back; a failure shows the previous results with Retry; filter
+  chips.
+- Role gating on every control the server refuses for the current role, with a
+  guardrail test that fails when a page sends an operator or admin request
+  without a role check.
+- Device charts share one hover cursor; percent charts start at 0; clicking a
+  legend entry isolates a series; Throughput / Transfer / Combined on connection
+  and tunnel charts.
+- Device list rows: purge status, Retire, Restore, Delete permanently, Cancel
+  purge, alert settings and the Public switch. Device editor: separate OPNsense
+  API key and secret, REST API setup hints, WAN speed. Empty panels show what
+  to enable.
+- Config diff: group by kind or severity, changed words highlighted, context
+  lines kept when unchanged lines are hidden, volatile runs collapsed.
+- IPsec wizard: findings under the field they concern, red and amber tab
+  badges, address and interface selects with a "Custom…" entry, the link
+  diagram.
+- Smaller items: the 2FA wizard's intro and step indicator, NOC feed rows that
+  slide in, all 37 parsed FortiGate syslog fields, flag and ASN on alert
+  detection addresses, a confirmation before moving a site or device to another
+  event-rule profile, collapsible families in the toggle matrix, the "Recurring"
+  maintenance state, an inline cancellable report preview, a pings count per
+  collector, retirement dates in device pickers, bidi control characters
+  stripped from names drawn on the map.
+
+**Tests:** Go tests for the WAN speed update and the deploy refusal findings;
+a role-gating guardrail; vitest for every new rule and parser; new end-to-end
+specs for shared behaviour, devices, event profiles and the system page.
+
 ## [0.11.477] - 2026-12-02
 
 ### Changed — V2 console: the remaining workflow gaps against the classic console

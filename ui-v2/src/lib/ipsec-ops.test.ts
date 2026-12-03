@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  deployBlockingFindings,
   deployRefusalBlockers,
+  deployRefusalFindings,
+  findingOwner,
   applyFailureText,
   applyPhase,
   canDeploy,
@@ -660,5 +663,61 @@ describe('deployRefusalBlockers', () => {
     expect(deployRefusalBlockers({ status: 409 })).toEqual([]);
     expect(deployRefusalBlockers({ status: 409, details: { data: { blockers: null } } })).toEqual([]);
     expect(deployRefusalBlockers(null)).toEqual([]);
+  });
+});
+
+describe('deployRefusalFindings', () => {
+  it('reads the blocking findings of a refused deploy (409 data.validation)', () => {
+    const err = {
+      status: 409,
+      details: {
+        success: false,
+        error: 'tunnel has blocking validation findings — resolve them before deploying',
+        data: {
+          validation: [
+            { severity: 'block', code: 'id_fqdn_charset', message: 'must not contain :', end: 0 },
+            { severity: 'warn', code: 'dpd_off', message: 'dpd is off' },
+            null,
+          ],
+        },
+      },
+    };
+    expect(deployRefusalFindings(err)).toEqual([
+      { severity: 'block', code: 'id_fqdn_charset', message: 'must not contain :', end: 0 },
+    ]);
+  });
+  it('yields [] for another status, the lockout blockers, no body, or a null list', () => {
+    expect(deployRefusalFindings({ status: 400, details: { data: { validation: [{ severity: 'block', code: 'x', message: 'm' }] } } })).toEqual([]);
+    expect(deployRefusalFindings({ status: 409, details: { data: { blockers: [{ end: 0, code: 'preflight_required' }] } } })).toEqual([]);
+    expect(deployRefusalFindings({ status: 409 })).toEqual([]);
+    expect(deployRefusalFindings({ status: 409, details: { data: { validation: null } } })).toEqual([]);
+    expect(deployRefusalFindings(undefined)).toEqual([]);
+  });
+});
+
+describe('deployBlockingFindings', () => {
+  it('lists only the blocking findings of the stored tunnel', () => {
+    const findings = deployBlockingFindings({
+      status: 'pending',
+      validation: [
+        { severity: 'block', code: 'peer_unroutable', message: 'peer is private', end: 0 },
+        { severity: 'warn', code: 'dpd_off', message: 'dpd is off' },
+        { severity: 'block', code: 'subnet_overlap', message: 'networks overlap' },
+      ],
+    });
+    expect(findings.map((f) => f.code)).toEqual(['peer_unroutable', 'subnet_overlap']);
+  });
+
+  it('reads a clean tunnel (validation omitted or null) as nothing blocking', () => {
+    expect(deployBlockingFindings({ status: 'pending' })).toEqual([]);
+    expect(deployBlockingFindings({ validation: null })).toEqual([]);
+    expect(deployBlockingFindings(undefined)).toEqual([]);
+  });
+
+  it('names end A for end 0 and the tunnel for no end', () => {
+    expect(findingOwner({ end: 0 })).toBe('End A');
+    expect(findingOwner({ end: 1 })).toBe('End B');
+    expect(findingOwner({})).toBe('Tunnel');
+    expect(findingOwner({ end: null })).toBe('Tunnel');
   });
 });

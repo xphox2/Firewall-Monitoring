@@ -29,6 +29,8 @@ import { Input, Select } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { deviceOptionLabel } from '@/lib/device-label';
+import { useRouteGate } from '@/lib/role-gate';
 
 /** Re-exported so pages can type their lists from one place. */
 export type { EventRuleRecord } from '@/lib/event-rule';
@@ -119,6 +121,9 @@ export function EventRuleDrawer({
   alertTypes,
 }: Props) {
   const { toast } = useToast();
+  // Rule CRUD and the tester are admin-only on the server.
+  const saveGate = useRouteGate('POST', '/admin/api/event-rules');
+  const previewGate = useRouteGate('POST', '/admin/api/event-rules/test');
   const [tab, setTab] = useState<Tab>('basics');
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [saving, setSaving] = useState(false);
@@ -317,7 +322,8 @@ export function EventRuleDrawer({
             </Button>
             <Button  className="px-4"
               type="button"
-              disabled={saving}
+              disabled={saving || !saveGate.allowed}
+              title={saveGate.reason}
               onClick={save}
               
             >
@@ -505,8 +511,7 @@ export function EventRuleDrawer({
                     )
                     .map((d) => (
                       <option key={d.id} value={d.id}>
-                        {d.name}
-                        {d.retired_at ? ' (retired)' : ''}
+                        {deviceOptionLabel(d)}
                       </option>
                     ))}
                 </Select>
@@ -1002,7 +1007,8 @@ export function EventRuleDrawer({
               )}
               <button
                 type="button"
-                disabled={previewing || !matchJson.trim()}
+                disabled={previewing || !matchJson.trim() || !previewGate.allowed}
+                title={previewGate.reason}
                 onClick={runPreview}
                 className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-on-accent hover:opacity-90 disabled:opacity-50"
               >

@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, Cable, ChevronDown, ChevronRight, ShieldCheck } from 'lucide-react';
@@ -24,16 +24,20 @@ import {
   headlineBytes,
   pairLinkInterfaces,
   tunnelClaim,
-  type TrafficChartMode,
   type TunnelClaim,
   type TunnelRowLike,
   type TunnelTraffic,
 } from '@/lib/connections';
 import { TimeSeriesChart } from '@/components/charts/time-series-chart';
 import { DetailSection } from '@/components/ui/detail-section';
+import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { LoadNotice } from '@/components/ui/load-notice';
+import { useFilterLoad } from '@/lib/use-filter-load';
 import { ConnectionBridge } from '@/components/topology/connection-bridge';
 import { ConnectionFlowAnalysis } from '@/components/topology/connection-flow-analysis';
 import { LinkTelemetryChart } from '@/components/topology/link-telemetry-chart';
+import { BandwidthViewToggle } from '@/components/devices/bandwidth-chart';
+import { bandwidthSeries, type BandwidthView } from '@/lib/device-charts';
 
 /**
  * How often the open detail re-reads itself. The classic detail page did the
@@ -649,20 +653,45 @@ export function ConnectionEvents({
   deviceNames?: Map<number, string>;
 }) {
   const [hours, setHours] = useState(24);
+  const hostRef = useRef<HTMLDivElement | null>(null);
 
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['connection-events', connectionId, hours],
-    queryFn: () =>
-      apiFetch<unknown>(`/admin/api/connections/${connectionId}/events?hours=${hours}`),
+  const queryKey = ['connection-events', connectionId, hours];
+  const query = useQuery({
+    queryKey,
+    // The signal goes to the request, so Cancel really aborts it.
+    queryFn: ({ signal }) =>
+      apiFetch<unknown>(`/admin/api/connections/${connectionId}/events?hours=${hours}`, {
+        signal,
+      }),
+    // A range switch keeps the previous rows under the overlay (Cancel).
+    placeholderData: keepPreviousData,
     refetchInterval: CONNECTION_REFRESH_MS,
   });
+  // V1's panel load: the previous rows stay under an overlay with Cancel; a
+  // cancelled or failed switch puts the range back to the rows on screen and
+  // says so, with Retry.
+  const load = useFilterLoad({
+    query,
+    queryKey,
+    filters: hours,
+    restore: setHours,
+    what: 'events',
+    label: 'Loading events…',
+  });
+  const data = load.data;
+  // The first load has no rows to keep, but it is cancellable too.
+  const firstLoad = data === undefined && query.isFetching;
 
   const rows: ConnectionEventRow[] = Array.isArray(data) ? (data as ConnectionEventRow[]) : [];
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1">
+        <div
+          className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1"
+          role="group"
+          aria-label="Events window"
+        >
           {EVENT_RANGES.map((option) => (
             <button
               key={option.hours}
@@ -682,64 +711,75 @@ export function ConnectionEvents({
         </div>
       </div>
 
-      {isError ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
-        >
-          <p>Could not load the events for this connection.</p>
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            className="mt-1.5 rounded border border-sig-crit/40 px-2 py-1 text-[11px] font-semibold text-sig-crit-text hover:bg-sig-crit/10"
+      <LoadNotice notice={load.notice} />
+
+      <div className="fwmon-load-host" ref={hostRef}>
+        {load.showError ? (
+          <div
+            role="alert"
+            className="rounded-lg border border-sig-crit/40 bg-sig-crit/10 px-3 py-2 text-xs text-sig-crit-text"
           >
-            Retry
-          </button>
-        </div>
-      ) : isLoading ? (
-        <p className="p-6 text-center text-xs text-text-dim">Loading events…</p>
-      ) : rows.length === 0 ? (
-        <p className="p-6 text-center text-xs text-text-faint">
-          No alerts, traps or syslog entries from either endpoint in this window.
-        </p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-border text-[10px] uppercase tracking-wider text-text-faint">
-                <th scope="col" className="px-2 py-1.5">Time</th>
-                <th scope="col" className="px-2 py-1.5">Device</th>
-                <th scope="col" className="px-2 py-1.5">Source</th>
-                <th scope="col" className="px-2 py-1.5">Severity</th>
-                <th scope="col" className="px-2 py-1.5">Type</th>
-                <th scope="col" className="px-2 py-1.5">Message</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/60">
-              {rows.map((row, idx) => (
-                <tr key={`${row.timestamp}-${row.device_id}-${idx}`}>
-                  <td className="px-2 py-1.5 font-mono text-[10px] text-text-faint">
-                    {row.timestamp ? formatDateTime(row.timestamp) : '—'}
-                  </td>
-                  <td className="px-2 py-1.5 text-[11px] text-text">
-                    {deviceNames?.get(row.device_id ?? -1) ?? `Device #${row.device_id ?? '?'}`}
-                  </td>
-                  <td className="px-2 py-1.5 font-mono text-[10px] uppercase text-text-faint">
-                    {row.source || '—'}
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <SeverityChip severity={row.severity} />
-                  </td>
-                  <td className="px-2 py-1.5 font-mono text-[10px] text-text-dim">
-                    {row.type || '—'}
-                  </td>
-                  <td className="px-2 py-1.5 text-[11px] text-text-dim">{row.message || '—'}</td>
+            <p>Could not load the events for this connection.</p>
+            <button
+              type="button"
+              onClick={() => void query.refetch()}
+              className="mt-1.5 rounded border border-sig-crit/40 px-2 py-1 text-[11px] font-semibold text-sig-crit-text hover:bg-sig-crit/10"
+            >
+              Retry
+            </button>
+          </div>
+        ) : data === undefined ? (
+          <p className="p-6 text-center text-xs text-text-dim">
+            {firstLoad ? 'Loading events…' : 'Load cancelled.'}
+          </p>
+        ) : rows.length === 0 ? (
+          <p className="p-6 text-center text-xs text-text-faint">
+            No alerts, traps or syslog entries from either endpoint in this window.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-border text-[10px] uppercase tracking-wider text-text-faint">
+                  <th scope="col" className="px-2 py-1.5">Time</th>
+                  <th scope="col" className="px-2 py-1.5">Device</th>
+                  <th scope="col" className="px-2 py-1.5">Source</th>
+                  <th scope="col" className="px-2 py-1.5">Severity</th>
+                  <th scope="col" className="px-2 py-1.5">Type</th>
+                  <th scope="col" className="px-2 py-1.5">Message</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {rows.map((row, idx) => (
+                  <tr key={`${row.timestamp}-${row.device_id}-${idx}`}>
+                    <td className="px-2 py-1.5 font-mono text-[10px] text-text-faint">
+                      {row.timestamp ? formatDateTime(row.timestamp) : '—'}
+                    </td>
+                    <td className="px-2 py-1.5 text-[11px] text-text">
+                      {deviceNames?.get(row.device_id ?? -1) ?? `Device #${row.device_id ?? '?'}`}
+                    </td>
+                    <td className="px-2 py-1.5 font-mono text-[10px] uppercase text-text-faint">
+                      {row.source || '—'}
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <SeverityChip severity={row.severity} />
+                    </td>
+                    <td className="px-2 py-1.5 font-mono text-[10px] text-text-dim">
+                      {row.type || '—'}
+                    </td>
+                    <td className="px-2 py-1.5 text-[11px] text-text-dim">{row.message || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <LoadingOverlay
+          {...load.overlay}
+          active={load.overlay.active || firstLoad}
+          hostRef={hostRef}
+        />
+      </div>
     </div>
   );
 }
@@ -1190,16 +1230,74 @@ export function ConnectionInterfaces({ detail }: { detail: ConnectionDetail | un
   );
 }
 
-/** An overlay link's interfaces: VNI, carrier, VTEPs, counters and a chart. */
-export function ConnectionOverlays({ detail }: { detail: ConnectionDetail | undefined }) {
-  const [expanded, setExpanded] = useState<string | null>(null);
+/**
+ * An overlay link: its overlay interfaces (VNI, carrier, VTEPs, counters and
+ * a chart), then the carrier tunnel each end rides on - in the same tab, as
+ * the classic panel had it, because the carrier's state is what explains an
+ * overlay that is down.
+ */
+export function ConnectionOverlays({
+  detail,
+  agreed,
+}: {
+  detail: ConnectionDetail | undefined;
+  /** The carrier row names the server paired with the other end, per side. */
+  agreed?: { source: Set<string>; dest: Set<string> };
+}) {
   if (!detail) return <p className="p-6 text-center text-xs text-text-dim">Loading overlays…</p>;
-  const overlays = detail.overlays ?? [];
+  const connection = detail.connection;
+  return (
+    <div className="space-y-4">
+      <OverlayCards overlays={detail.overlays ?? []} />
+      <section aria-label="Carrier tunnel" className="space-y-2">
+        <h3 className="text-xs font-semibold text-text">
+          Carrier tunnel{' '}
+          <span className="font-normal text-text-faint">
+            — the encrypted path the overlay rides on
+          </span>
+        </h3>
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <div className="min-w-0 space-y-1">
+            <div className="text-[11px] text-text-faint">
+              {connection?.source_device?.name || 'Source device'}
+            </div>
+            <ConnectionTunnels
+              tunnels={detail.source_tunnels}
+              side="source"
+              deviceId={connection?.source_device_id}
+              deviceName={connection?.source_device?.name}
+              vendor={connection?.source_device?.vendor}
+              agreed={agreed?.source}
+              carrier
+            />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <div className="text-[11px] text-text-faint">
+              {connection?.dest_device?.name || 'Destination device'}
+            </div>
+            <ConnectionTunnels
+              tunnels={detail.dest_tunnels}
+              side="destination"
+              deviceId={connection?.dest_device_id}
+              deviceName={connection?.dest_device?.name}
+              vendor={connection?.dest_device?.vendor}
+              agreed={agreed?.dest}
+              carrier
+            />
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function OverlayCards({ overlays }: { overlays: OverlayRow[] }) {
+  const [expanded, setExpanded] = useState<string | null>(null);
   if (overlays.length === 0) {
     return (
-      <p className="p-6 text-center text-xs text-text-faint">
-        No overlay interface was found in either device's configuration. The carrier tunnels are on
-        the carrier tabs.
+      <p className="px-1 py-2 text-xs text-text-faint">
+        No overlay interface detail available — the configuration was not captured for these
+        devices. The carrier tunnel is shown below.
       </p>
     );
   }
@@ -1418,6 +1516,12 @@ export function ConnectionEvidence({ detail }: { detail: ConnectionDetail | unde
   );
 }
 
+const TRAFFIC_VIEW_TITLE: Record<BandwidthView, string> = {
+  rate: 'throughput',
+  total: 'transfer per bucket',
+  mix: 'throughput and transfer',
+};
+
 // The ranges the traffic endpoint honours.
 //
 // `parseTrafficRangeHours` (internal/api/handlers/handlers_connections.go)
@@ -1434,9 +1538,9 @@ export function ConnectionTraffic({
 }) {
   const queryClient = useQueryClient();
   const [rangeHours, setRangeHours] = useState(24);
-  // Rate answers "how busy is it", transfer "how much moved": the same
-  // buckets, read two ways.
-  const [mode, setMode] = useState<TrafficChartMode>('rate');
+  // Rate answers "how busy is it", transfer "how much moved", combined both
+  // at once: the same buckets read three ways, with the device page's views.
+  const [view, setView] = useState<BandwidthView>('rate');
   const range =
     CONNECTION_TRAFFIC_RANGES.find((option) => option.hours === rangeHours)?.value ??
     CONNECTION_TRAFFIC_RANGES[5].value;
@@ -1471,6 +1575,20 @@ export function ConnectionTraffic({
       totalOut: outBytes.reduce((sum, bytes) => sum + bytes, 0),
     };
   }, [points]);
+  const drawn = useMemo(
+    () =>
+      bandwidthSeries(
+        {
+          timestamps: chart.timestamps,
+          inRate: chart.inbound,
+          outRate: chart.outbound,
+          inBytes: chart.inBytes,
+          outBytes: chart.outBytes,
+        },
+        view,
+      ),
+    [chart, view],
+  );
 
   const rangeLabel =
     CONNECTION_TRAFFIC_RANGES.find((option) => option.hours === rangeHours)?.label ?? range;
@@ -1501,31 +1619,7 @@ export function ConnectionTraffic({
               </button>
             ))}
           </div>
-          <div
-            className="flex items-center gap-0.5 rounded-lg border border-border bg-bg-panel p-1"
-            role="group"
-            aria-label="Chart reading"
-          >
-            {(
-              [
-                { id: 'rate', label: 'Throughput' },
-                { id: 'transfer', label: 'Transfer' },
-              ] as const
-            ).map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                aria-pressed={mode === option.id}
-                onClick={() => setMode(option.id)}
-                className={cn(
-                  'rounded px-2 py-1 text-[11px] font-medium',
-                  mode === option.id ? 'bg-accent text-on-accent' : 'text-text-dim hover:text-text',
-                )}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
+          <BandwidthViewToggle view={view} onViewChange={setView} label="Chart reading" />
         </div>
         <div className="flex gap-3 font-mono text-[11px] text-text-dim">
           <span>
@@ -1554,20 +1648,10 @@ export function ConnectionTraffic({
       ) : (
         <div className="rounded-xl border border-border bg-bg-card p-3.5">
           <TimeSeriesChart
-            title={`Connection ${mode === 'rate' ? 'throughput' : 'transfer per bucket'} — ${rangeLabel}`}
+            title={`Connection ${TRAFFIC_VIEW_TITLE[view]} — ${rangeLabel}`}
             timestamps={chart.timestamps}
-            series={
-              mode === 'rate'
-                ? [
-                    { label: 'Inbound', color: 'var(--fwmon-series-1)', values: chart.inbound },
-                    { label: 'Outbound', color: 'var(--fwmon-series-3)', values: chart.outbound },
-                  ]
-                : [
-                    { label: 'Inbound', color: 'var(--fwmon-series-1)', values: chart.inBytes },
-                    { label: 'Outbound', color: 'var(--fwmon-series-3)', values: chart.outBytes },
-                  ]
-            }
-            kind={mode === 'rate' ? 'bps' : 'bytes'}
+            series={drawn.series}
+            kind={drawn.kind}
             isLoading={isLoading || switching}
             emptyMessage="No traffic data for this range."
             onCancelLoad={() => void queryClient.cancelQueries({ queryKey })}

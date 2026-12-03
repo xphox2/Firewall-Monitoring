@@ -6,7 +6,9 @@ import {
   formatAxisValue,
   formatBitsPerSecond,
   formatValue,
+  legendClick,
   numOrNull,
+  percentRange,
   seriesKind,
   toBitsPerSecond,
   zeroAnchoredRange,
@@ -74,6 +76,45 @@ describe('formatters', () => {
     expect(zeroAnchoredRange(100)).toEqual([0, 110]);
     expect(zeroAnchoredRange(0)).toEqual([0, 1]);
     expect(colorWithAlpha('#36c98a', 0.3)).toBe('rgba(54, 201, 138, 0.3)');
+  });
+});
+
+describe('percentRange', () => {
+  it('floors at zero and snaps the top to a round number', () => {
+    expect(percentRange(0)).toEqual([0, 5]);
+    expect(percentRange(3)).toEqual([0, 5]);
+    expect(percentRange(12)).toEqual([0, 15]);
+    expect(percentRange(40)).toEqual([0, 50]);
+    expect(percentRange(70)).toEqual([0, 90]);
+  });
+
+  it('shows a full axis near saturation and with no visible series', () => {
+    expect(percentRange(86)).toEqual([0, 100]);
+    expect(percentRange(100)).toEqual([0, 100]);
+    expect(percentRange(-Infinity)).toEqual([0, 100]);
+    expect(percentRange(null)).toEqual([0, 100]);
+  });
+
+  it('does not clip a value above 100', () => {
+    expect(percentRange(143)).toEqual([0, 150]);
+  });
+});
+
+describe('legendClick', () => {
+  it('isolates the clicked series, and a second click brings all back', () => {
+    const all = [true, true, true];
+    const isolated = legendClick(all, 1, false);
+    expect(isolated).toEqual([false, true, false]);
+    expect(legendClick(isolated, 1, false)).toEqual([true, true, true]);
+    // Clicking another series while one is isolated isolates that one.
+    expect(legendClick(isolated, 2, false)).toEqual([false, false, true]);
+  });
+
+  it('toggles one series with the modifier but never hides the last one', () => {
+    expect(legendClick([true, true], 0, true)).toEqual([false, true]);
+    expect(legendClick([false, true], 0, true)).toEqual([true, true]);
+    expect(legendClick([false, true], 1, true)).toEqual([false, true]);
+    expect(legendClick([true], 5, true)).toEqual([true]);
   });
 });
 

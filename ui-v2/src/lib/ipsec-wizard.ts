@@ -357,3 +357,219 @@ export function capabilitySummary(allowed: {
   ].filter(Boolean);
   return parts.join(' · ');
 }
+
+// ---------------------------------------------------------------------------
+// Findings on the field they are about
+// ---------------------------------------------------------------------------
+
+/** The fields of one end a finding can be shown on. */
+export type EndSlot = 'peer' | 'egress' | 'inside' | 'id' | 'subnets' | 'gateway';
+
+/**
+ * The field each finding code is about, as the classic wizard's ANCHOR map
+ * had it (cmd/api/static/js/admin-ipsec.js), from the codes the server emits
+ * (internal/ipsec/validation.go). Two end-scoped subnet codes the server
+ * gained since are added. A code that is not here stays in the end's (or the
+ * tunnel's) own list - a finding is never lost.
+ */
+const FINDING_SLOT: Record<string, EndSlot | 'psk'> = {
+  lan_missing: 'inside',
+  lan_subnet_mismatch: 'inside',
+  egress_missing: 'egress',
+  peer_ip_invalid: 'peer',
+  peer_unroutable: 'peer',
+  peer_private: 'peer',
+  id_missing: 'id',
+  id_too_long: 'id',
+  id_fqdn_is_ip: 'id',
+  id_fqdn_is_range: 'id',
+  id_fqdn_charset: 'id',
+  id_ip_invalid: 'id',
+  subnet_invalid: 'subnets',
+  too_many_subnets: 'subnets',
+  selectors_missing: 'subnets',
+  default_route_over_vti: 'subnets',
+  self_lockout: 'subnets',
+  subnet_duplicate_within_end: 'subnets',
+  subnet_all_paths_disabled: 'subnets',
+  gateway_invalid: 'gateway',
+  psk_invalid: 'psk',
+};
+
+/**
+ * The field a finding belongs on, or null when it has none.
+ *
+ * `reserved_token` is raised for the PSK (tunnel-wide) AND for an identity
+ * (one end): the same code on two fields, told apart by whether the finding
+ * names an end. Every other end field needs an end; the PSK is the tunnel's.
+ */
+export function findingSlot(finding: Finding): EndSlot | 'psk' | null {
+  const onEnd = findingScope(finding) !== 'tunnel';
+  if (finding.code === 'reserved_token') return onEnd ? 'id' : 'psk';
+  const slot = FINDING_SLOT[finding.code];
+  if (!slot) return null;
+  if (slot === 'psk') return 'psk';
+  return onEnd ? slot : null;
+}
+
+export interface EndFindings {
+  /** The findings shown on one field. */
+  fields: Partial<Record<EndSlot, Finding[]>>;
+  /** The findings about this end that belong to no one field. */
+  other: Finding[];
+}
+
+export interface AnchoredFindings {
+  ends: [EndFindings, EndFindings];
+  /** Shown on the pre-shared key field. */
+  psk: Finding[];
+  /** Tunnel-wide findings that belong to no field (crypto, mode, overlap). */
+  tunnel: Finding[];
+}
+
+/** Every blocking or warning finding, on the field it is about. */
+export function anchorFindings(findings: Finding[] | null | undefined): AnchoredFindings {
+  const out: AnchoredFindings = {
+    ends: [
+      { fields: {}, other: [] },
+      { fields: {}, other: [] },
+    ],
+    psk: [],
+    tunnel: [],
+  };
+  for (const finding of findings ?? []) {
+    if (finding.severity !== 'block' && finding.severity !== 'warn') continue;
+    const scope = findingScope(finding);
+    const slot = findingSlot(finding);
+    if (slot === 'psk') {
+      out.psk.push(finding);
+      continue;
+    }
+    if (scope === 'tunnel') {
+      out.tunnel.push(finding);
+      continue;
+    }
+    const end = out.ends[scope === 'A' ? 0 : 1];
+    if (slot) (end.fields[slot] ??= []).push(finding);
+    else end.other.push(finding);
+  }
+  return out;
+}
+
+/** The worst severity in a list: a block outranks a warning. */
+export function worstSeverity(
+  findings: Array<Pick<Finding, 'severity'>> | null | undefined,
+): 'block' | 'warn' | null {
+  let worst: 'block' | 'warn' | null = null;
+  for (const finding of findings ?? []) {
+    if (finding.severity === 'block') return 'block';
+    if (finding.severity === 'warn') worst = 'warn';
+  }
+  return worst;
+}
+
+/** A tab's badge: how many findings it holds and whether one of them blocks. */
+export interface PhaseBadge {
+  count: number;
+  tone: 'block' | 'warn';
+}
+
+/**
+ * The Design tab's badge: every blocking or warning finding, since each is
+ * shown on that tab (on its field, on its end, or on the tunnel card).
+ */
+export function designBadge(findings: Finding[] | null | undefined): PhaseBadge | null {
+  const shown = (findings ?? []).filter((f) => f.severity === 'block' || f.severity === 'warn');
+  const tone = worstSeverity(shown);
+  return tone ? { count: shown.length, tone } : null;
+}
+
+/**
+ * The Paths tab's badge: the paths a finding is drawn on. Route-based draws
+ * no per-path rows, so it gets none - a badge there would send the operator
+ * to a screen with nothing on it. A blocking path badge is red, not amber:
+ * `default_route_over_vti` blocks, and the Design tab shows it red.
+ */
+export function pathsBadge(matrix: TrafficMatrix, flags: Record<string, Finding>): PhaseBadge | null {
+  if (matrix.routed) return null;
+  const flagged = matrix.lanes
+    .map((lane) => laneFlagFor(flags, lane))
+    .filter((flag): flag is Finding => flag !== null);
+  const tone = worstSeverity(flagged);
+  return tone ? { count: flagged.length, tone } : null;
+}
+
+// ---------------------------------------------------------------------------
+// A list of the device's own values, or a value of the operator's
+// ---------------------------------------------------------------------------
+
+/** The select value of the "Custom…" entry. */
+export const CUSTOM_CHOICE = '__custom__';
+
+/**
+ * Which entry of a "detected values + Custom…" select shows a value.
+ *
+ * - a value the device reported is selected as itself;
+ * - any other value - a stored one the device no longer reports, a NAT
+ *   address, an interface not yet polled - shows as "Custom…" with the value
+ *   in the text field, so it is kept, never dropped or replaced;
+ * - nothing chosen shows "— select —", or "Custom…" straight away when the
+ *   device reported nothing to choose from;
+ * - `customOpen` is the operator's own pick of "Custom…": it holds even when
+ *   the typed text happens to match a listed value, so the field does not
+ *   jump away while it is being typed in.
+ */
+export function selectChoice(
+  value: string,
+  options: readonly string[],
+  customOpen: boolean,
+): string {
+  if (customOpen) return CUSTOM_CHOICE;
+  if (value === '') return options.length === 0 ? CUSTOM_CHOICE : '';
+  return options.includes(value) ? value : CUSTOM_CHOICE;
+}
+
+// ---------------------------------------------------------------------------
+// The link diagram
+// ---------------------------------------------------------------------------
+
+export interface LinkNodeModel {
+  vendor: string;
+  name: string;
+  /** The peer address, or what stands in for it. */
+  address: string;
+  /** "out via wan1", "behind NAT · dials out". */
+  meta: string[];
+}
+
+/**
+ * One end's card on the wizard's link diagram (V1's `nodeHtml`): the vendor,
+ * the device, the address it is reached on and how it leaves.
+ */
+export function linkNode(
+  end: { peerIp: string; egressIface: string; dynamic: boolean; vendor?: string },
+  device: { name?: string; vendor?: string } | null | undefined,
+): LinkNodeModel {
+  const meta: string[] = [];
+  const egress = end.egressIface.trim();
+  if (egress) meta.push(`out via ${egress}`);
+  if (end.dynamic) meta.push('behind NAT · dials out');
+  const address = end.peerIp.trim();
+  return {
+    vendor: device?.vendor || end.vendor || 'unknown vendor',
+    name: device?.name || 'unnamed device',
+    address: address || (end.dynamic ? 'no fixed address' : '—'),
+    meta,
+  };
+}
+
+/** The label over the link: "ikev2 · route-based". */
+export function linkSpanLabel(ikeVersion: string | null | undefined, mode: string): string {
+  return `${ikeVersion || 'ikev2'} · ${mode === 'route-based' ? 'route-based' : 'policy-based'}`;
+}
+
+/** A phase badge in words, for a screen reader and the tooltip. */
+export function phaseBadgeLabel(badge: PhaseBadge, noun: string): string {
+  const plural = badge.count === 1 ? noun : `${noun}s`;
+  return `${badge.count} ${plural}, ${badge.tone === 'block' ? 'at least one blocking' : 'warnings only'}`;
+}

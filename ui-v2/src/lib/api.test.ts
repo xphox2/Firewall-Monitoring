@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { unwrapEnvelope } from './api';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ApiError,
+  TRANSIENT_MAX_ATTEMPTS,
+  apiFetch,
+  isIdempotentMethod,
+  isTransientStatus,
+  transientRetryDelayMs,
+  unwrapEnvelope,
+} from './api';
 
 describe('unwrapEnvelope', () => {
   it('keeps the sibling keys the old unwrap dropped', () => {
@@ -60,5 +68,111 @@ describe('unwrapEnvelope', () => {
 
   it('returns null data untouched', () => {
     expect(unwrapEnvelope<null>({ success: true, data: null })).toBeNull();
+  });
+});
+
+describe('apiFetch transient retry', () => {
+  const jsonResponse = (status: number, body: unknown = {}) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('retries a GET up to three attempts in all, then succeeds', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(502))
+      .mockResolvedValueOnce(jsonResponse(503))
+      .mockResolvedValueOnce(jsonResponse(200, { ok: 1 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = apiFetch<{ ok: number }>('/api/thing');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(pending).resolves.toEqual({ ok: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up after the third attempt and surfaces the error', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(504, { error: 'gateway' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = apiFetch('/api/thing').catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const err = await pending;
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(504);
+    expect(fetchMock).toHaveBeenCalledTimes(TRANSIENT_MAX_ATTEMPTS);
+  });
+
+  it('never repeats a POST', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(502, { error: 'bad gateway' }));
+    vi.stubGlobal('fetch', fetchMock);
+    // A path outside /admin needs no CSRF token.
+    await expect(apiFetch('/api/thing', { method: 'POST', body: {} })).rejects.toBeInstanceOf(ApiError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a 404 on a retried DELETE as the first attempt having succeeded', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(502))
+      .mockResolvedValueOnce(jsonResponse(404, { error: 'not found' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = apiFetch('/api/thing/7', { method: 'DELETE' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(pending).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('still reports a 404 on a DELETE that was not retried', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(404, { error: 'not found' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(apiFetch('/api/thing/7', { method: 'DELETE' })).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it('stops waiting when the request is cancelled', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(503));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const pending = apiFetch('/api/thing', { signal: controller.signal }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    const err = await pending;
+    expect((err as Error).name).toBe('AbortError');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('retry helpers', () => {
+  it('only idempotent methods are retried', () => {
+    expect(isIdempotentMethod('get')).toBe(true);
+    expect(isIdempotentMethod('PUT')).toBe(true);
+    expect(isIdempotentMethod('DELETE')).toBe(true);
+    expect(isIdempotentMethod('POST')).toBe(false);
+    expect(isIdempotentMethod('PATCH')).toBe(false);
+  });
+
+  it('treats only the gateway errors as transient', () => {
+    expect([500, 501, 502, 503, 504, 429].map(isTransientStatus)).toEqual([
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it('backs off exponentially with bounded jitter', () => {
+    expect(transientRetryDelayMs(1, () => 0)).toBe(200);
+    expect(transientRetryDelayMs(2, () => 0)).toBe(400);
+    expect(transientRetryDelayMs(2, () => 0.999)).toBe(549);
   });
 });

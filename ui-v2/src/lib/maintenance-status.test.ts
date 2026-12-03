@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   isMaintenanceActive,
+  isMaintenanceUpcoming,
   maintenanceStatus,
   MAINTENANCE_STATUS_LABEL,
   MAINTENANCE_STATUS_HINT,
@@ -216,15 +217,39 @@ describe('maintenanceStatus', () => {
     expect(maintenanceStatus(window, new Date('2026-12-01T13:00:00Z'), NY)).toBe('expired');
   });
 
-  it('keeps a recurring window scheduled when it is not running', () => {
+  it('reads a started recurring window between occurrences as recurring', () => {
     const recurring = { ...window, recurring: true, recur_rule: 'daily' };
-    expect(maintenanceStatus(recurring, new Date('2026-12-03T13:00:00Z'), NY)).toBe('scheduled');
+    expect(maintenanceStatus(recurring, new Date('2026-12-03T13:00:00Z'), NY)).toBe('recurring');
+    // Running again on a later day: active, as the server's ActiveAt says.
+    expect(maintenanceStatus(recurring, new Date('2026-12-03T11:00:00Z'), NY)).toBe('active');
+  });
+
+  it('reads a recurring window whose first occurrence is ahead as scheduled', () => {
+    const recurring = { ...window, recurring: true, recur_rule: 'weekly', recur_days: 'tue' };
+    expect(maintenanceStatus(recurring, new Date('2026-11-30T09:00:00Z'), NY)).toBe('scheduled');
+  });
+
+  it('reads a recurring window with an unusable rule as recurring, never active', () => {
+    // The server's ActiveAt never activates it; the classic console still
+    // labelled it by its recurring flag.
+    const broken = { ...window, recurring: true, recur_rule: 'yearly' };
+    expect(maintenanceStatus(broken, new Date('2026-12-01T11:00:00Z'), NY)).toBe('recurring');
+  });
+
+  it('counts scheduled and recurring windows as upcoming, not active or expired ones', () => {
+    expect(isMaintenanceUpcoming('scheduled')).toBe(true);
+    expect(isMaintenanceUpcoming('recurring')).toBe(true);
+    expect(isMaintenanceUpcoming('active')).toBe(false);
+    expect(isMaintenanceUpcoming('expired')).toBe(false);
   });
 
   it('labels every status', () => {
-    expect(MAINTENANCE_STATUS_LABEL.active).toBe('Active');
-    expect(MAINTENANCE_STATUS_LABEL.scheduled).toBe('Scheduled');
-    expect(MAINTENANCE_STATUS_LABEL.expired).toBe('Expired');
+    expect(MAINTENANCE_STATUS_LABEL).toEqual({
+      active: 'Active',
+      scheduled: 'Scheduled',
+      recurring: 'Recurring',
+      expired: 'Expired',
+    });
   });
 
   it('says that the server decides the suppression', () => {

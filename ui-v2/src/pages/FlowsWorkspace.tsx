@@ -138,6 +138,10 @@ export function FlowsWorkspace() {
         hours={hours}
         isFetching={stats.isFetching}
         partialBadge={partials.panels.bandwidth}
+        onCancel={stats.cancel}
+        isCancelled={stats.isCancelled}
+        isError={stats.showError}
+        onRetry={stats.retry}
       />
 
       <FlowRankings

@@ -227,6 +227,9 @@ func (h *Handler) UpdateDevice(c *gin.Context) {
 	h.writeDeviceUpdates(c, db, id, device, filteredUpdates)
 }
 
+// maxWanSpeedMbps bounds the WAN speed an edit may store (1 Tbps).
+const maxWanSpeedMbps = 1_000_000
+
 // prepareDeviceUpdates applies the UpdateDevice contract to a raw JSON body:
 // allow-list filtering, length/port/IP/enabled/vendor validation, probe and
 // site existence checks, and the secret handling (mask or empty = "leave
@@ -279,6 +282,10 @@ func prepareDeviceUpdates(c *gin.Context, db database.Store, device *models.Devi
 		"api_token":         true,
 		"api_port":          true,
 		"api_insecure_tls":  true,
+		// The WAN link speed the dashboard sizes utilisation against. Create
+		// always stored it (it binds the whole model); without it here an
+		// edit silently dropped the operator's choice.
+		"wan_speed_mbps": true,
 	}
 
 	filteredUpdates := httputil.FilterAllowedFields(updates, allowedFields)
@@ -326,6 +333,14 @@ func prepareDeviceUpdates(c *gin.Context, db database.Store, device *models.Devi
 		s, isStr := v.(string)
 		if !isStr || (s != "1" && s != "2c" && s != "3") {
 			c.JSON(http.StatusBadRequest, response.Error("Invalid SNMP version (must be '1', '2c', or '3')"))
+			return nil, false
+		}
+	}
+	// 0 means auto-detect; the top is far above any link a firewall has.
+	if v, ok := filteredUpdates["wan_speed_mbps"]; ok {
+		n, isNum := v.(float64) // JSON numbers decode as float64
+		if !isNum || n < 0 || n > maxWanSpeedMbps || n != float64(int(n)) {
+			c.JSON(http.StatusBadRequest, response.Error("Invalid WAN speed"))
 			return nil, false
 		}
 	}

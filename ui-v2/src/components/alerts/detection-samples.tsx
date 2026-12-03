@@ -1,8 +1,11 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
 import { formatBytes, formatDateTime, formatNumber } from '@/lib/utils';
 import { protocolName } from '@/lib/flow-view';
 import { buildDetectionSamplesQuery, type FlowSampleRow } from '@/lib/detection-samples';
+import { lookupGeoEntry, useGeoLookup } from '@/lib/use-geo-lookup';
+import { IpRef } from '@/components/ui/ip-ref';
 
 export interface DetectionSamplesProps {
   srcAddr: string;
@@ -24,7 +27,11 @@ export function DetectionSamples({ srcAddr, dstAddr, dstPort }: DetectionSamples
     queryFn: () => apiFetch<FlowSampleRow[] | null>(`/admin/api/flows?${query}`),
     staleTime: 60_000,
   });
-  const rows = data ?? [];
+  const rows = useMemo(() => data ?? [], [data]);
+  // The same enrichment as the Flows sample table (V1's shared
+  // flowSamplesTable): a country flag and the ASN beside each address.
+  const addresses = useMemo(() => rows.flatMap((row) => [row.src_addr, row.dst_addr]), [rows]);
+  const geoMap = useGeoLookup(addresses);
 
   if (isLoading) {
     return <p className="py-1.5 text-[11px] text-text-dim">Loading sampled packets…</p>;
@@ -74,12 +81,24 @@ export function DetectionSamples({ srcAddr, dstAddr, dstPort }: DetectionSamples
                 {formatDateTime(row.timestamp)}
               </td>
               <td className="whitespace-nowrap px-1.5 py-1 text-text">
-                {row.src_addr}
-                {row.src_port ? <span className="text-text-faint">:{row.src_port}</span> : null}
+                <IpRef
+                  ip={row.src_addr}
+                  port={row.src_port}
+                  country={row.src_country}
+                  asn={row.src_asn}
+                  asnOrg={row.src_asn_org}
+                  geo={lookupGeoEntry(geoMap, row.src_addr)}
+                />
               </td>
               <td className="whitespace-nowrap px-1.5 py-1 text-text">
-                {row.dst_addr}
-                {row.dst_port ? <span className="text-text-faint">:{row.dst_port}</span> : null}
+                <IpRef
+                  ip={row.dst_addr}
+                  port={row.dst_port}
+                  country={row.dst_country}
+                  asn={row.dst_asn}
+                  asnOrg={row.dst_asn_org}
+                  geo={lookupGeoEntry(geoMap, row.dst_addr)}
+                />
               </td>
               <td className="px-1.5 py-1 text-text-dim">{protocolName(row.protocol)}</td>
               <td className="px-1.5 py-1 text-right text-text-dim">{formatBytes(row.bytes)}</td>

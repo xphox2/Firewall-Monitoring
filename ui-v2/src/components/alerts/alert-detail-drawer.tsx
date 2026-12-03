@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BellOff, Check, Clock, SlidersHorizontal, VolumeX } from 'lucide-react';
@@ -27,11 +27,14 @@ import { detectionFlowsLink } from '@/lib/detection-samples';
 import { SlideOverDrawer } from '@/components/ui/slide-over-drawer';
 import { ParsedSyslogFields } from '@/components/alerts/parsed-syslog-fields';
 import { DetectionSamples } from '@/components/alerts/detection-samples';
+import { IpRef } from '@/components/ui/ip-ref';
+import { lookupGeoEntry, useGeoLookup } from '@/lib/use-geo-lookup';
 import { useAlertRoles } from '@/components/alerts/use-alert-roles';
 import { isSyslogAlertType } from '@/lib/syslog-parse';
 import { useToast } from '@/components/ui/toast';
 import { Field } from '@/components/ui/field';
 import { Input, Textarea } from '@/components/ui/input';
+import { retiredSuffix } from '@/lib/device-label';
 
 const SEVERITY_STYLE: Record<string, string> = {
   critical: 'bg-sig-crit/15 text-sig-crit-text',
@@ -51,6 +54,9 @@ const STATE_STYLE: Record<string, string> = {
 const EVENT_RULES_PATH = '/configuration/alerting?tab=event-rules';
 
 type RuleMode = 'suppress' | 'customize';
+
+/** A stable empty list, so the address memo below does not rerun every render. */
+const NO_DETECTIONS: LinkedDetection[] = [];
 
 export interface AlertDetailDrawerProps {
   /** The alert being shown. Null while the deep link is still loading. */
@@ -78,7 +84,7 @@ export function AlertDetailDrawer({
   alert,
   alertId,
   loading = false,
-  detections = [],
+  detections = NO_DETECTIONS,
   onClose,
   onOpenIncident,
 }: AlertDetailDrawerProps) {
@@ -96,6 +102,13 @@ export function AlertDetailDrawer({
   );
   // The detections whose sampled packets are open.
   const [openSamples, setOpenSamples] = useState<Set<number>>(new Set());
+  // A detection row stores bare addresses; the country flag and ASN come from
+  // the shared GeoIP lookup, as the classic console enriched the same rows.
+  const detectionAddresses = useMemo(
+    () => detections.flatMap((detection) => [detection.src_addr, detection.dst_addr]),
+    [detections],
+  );
+  const detectionGeo = useGeoLookup(detectionAddresses);
 
   // The drawer starts from the notes the alert already carries and only
   // changes them when the operator edits them.
@@ -257,9 +270,10 @@ export function AlertDetailDrawer({
   const incidentId = alert ? alertIncidentId(alert) : null;
   const state = alert ? alertState(alert) : 'open';
   const device = alert ? alertDeviceLabel(alert) : null;
-  const deviceRetired =
-    device?.deviceId != null &&
-    Boolean((devices ?? []).find((d) => d.id === device.deviceId)?.retired_at);
+  const deviceRetiredAt =
+    device?.deviceId != null
+      ? ((devices ?? []).find((d) => d.id === device.deviceId)?.retired_at ?? null)
+      : null;
   const suppressible = isSuppressibleAlertType(alert?.alert_type);
   const isDigest = isDigestAlertType(alert?.alert_type);
   const isOpen = state === 'open' || state === 'snoozed';
@@ -382,7 +396,9 @@ export function AlertDetailDrawer({
                 ) : (
                   (device?.text ?? '—')
                 )}
-                {deviceRetired ? <span className="ml-1 text-text-faint">(retired)</span> : null}
+                {deviceRetiredAt ? (
+                  <span className="ml-1 text-text-faint">{retiredSuffix(deviceRetiredAt).trim()}</span>
+                ) : null}
               </dd>
             </div>
             <div className="rounded-lg border border-border bg-bg-panel p-2.5">
@@ -494,9 +510,23 @@ export function AlertDetailDrawer({
                           {formatDateTime(detection.detected_at)}
                         </span>
                       </div>
-                      <div className="mt-1 font-mono text-[11px] text-text-dim">
-                        {src || '?'} → {detection.dst_addr || 'many'}
-                        {detection.dst_addr && detection.dst_port ? `:${detection.dst_port}` : ''}
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-text-dim">
+                        {src ? (
+                          <IpRef ip={src} geo={lookupGeoEntry(detectionGeo, src)} />
+                        ) : (
+                          <span>?</span>
+                        )}
+                        <span aria-hidden="true">→</span>
+                        <span className="sr-only">to</span>
+                        {detection.dst_addr ? (
+                          <IpRef
+                            ip={detection.dst_addr}
+                            port={detection.dst_port}
+                            geo={lookupGeoEntry(detectionGeo, detection.dst_addr)}
+                          />
+                        ) : (
+                          <span>many</span>
+                        )}
                       </div>
                       {detection.message && (
                         <div className="text-[11px] text-text-dim">{detection.message}</div>

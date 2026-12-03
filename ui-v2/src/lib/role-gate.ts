@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch, hasMinRole, type AdminRole, type MeResponse } from './api';
+import { requiredRoleFor } from './route-roles';
 
 /**
  * Role gating for controls.
@@ -57,4 +58,23 @@ export function useSession() {
 export function useRoleGate(minRole: AdminRole): RoleGate {
   const { data: me } = useSession();
   return roleGate(me?.role, minRole);
+}
+
+/**
+ * The gate for a control that calls `method path`: the role is the one the
+ * server's RequireRole maps name for that route (lib/route-roles.ts), so the
+ * control asks for exactly what the server will check.
+ *
+ * ```
+ * const gate = useRouteGate('DELETE', '/admin/api/users/:id');
+ * <Button {...gate.props} onClick={remove}>Delete</Button>
+ * ```
+ */
+export function routeGate(role: AdminRole | undefined, method: string, path: string): RoleGate {
+  return roleGate(role, requiredRoleFor(method, path));
+}
+
+export function useRouteGate(method: string, path: string): RoleGate {
+  const { data: me } = useSession();
+  return routeGate(me?.role, method, path);
 }

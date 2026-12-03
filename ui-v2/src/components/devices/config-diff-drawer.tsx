@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -16,18 +17,30 @@ import {
   attributionLabel,
   changeOpenByDefault,
   diffVerdict,
-  filterLineRows,
   filterObjectChanges,
   filterSplitPairs,
+  foldDiff,
+  groupObjectChanges,
   lineDiffWithheld,
+  lineFoldKind,
+  pairFoldKind,
   pairSplitRows,
   severityCounts,
   sortObjectChanges,
+  unifiedWordHighlights,
+  volatileChipText,
   volatileLegend,
   withheldReason,
+  wordDiff,
+  type ChangeGrouping,
   type ConfigDiffData,
   type DiffSeverity,
+  type FoldedItem,
+  type LineRow,
+  type ObjectChange,
   type RevisionMeta,
+  type SplitPair,
+  type WordToken,
 } from '@/lib/config-diff';
 import { Button } from '@/components/ui/button';
 
@@ -53,12 +66,134 @@ const LINE_STYLE: Record<string, string> = {
   equal: 'text-text-dim',
 };
 
+/** A group header, tinted to the worst severity in it. */
+const GROUP_STYLE: Record<string, string> = {
+  critical: 'border-sig-crit/50 text-sig-crit-text',
+  high: 'border-sig-warn/50 text-sig-warn-text',
+  medium: 'border-accent/50 text-accent-text',
+  info: 'border-border text-text-dim',
+};
+
+/**
+ * A line, or one side of a modified line, with its changed words marked. The
+ * mark is a tint AND an underline, so it survives colour blindness and a
+ * low-contrast screen (V1's cfgdiff-tok).
+ */
+function Words({ tokens, side }: { tokens: WordToken[]; side: 'old' | 'new' }) {
+  return (
+    <>
+      {tokens.map((token, idx) =>
+        token.changed ? (
+          <mark
+            key={idx}
+            className={cn(
+              'rounded-sm underline decoration-1 underline-offset-2',
+              side === 'old' ? 'bg-sig-crit/25 text-sig-crit-text' : 'bg-sig-ok/25 text-sig-ok-text',
+            )}
+          >
+            {token.text}
+          </mark>
+        ) : (
+          <span key={idx}>{token.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+/** The old → new cells of a changed attribute, with the changed words marked. */
+function AttrValues({ oldValue, newValue }: { oldValue: string; newValue: string }) {
+  const pair = wordDiff(oldValue, newValue);
+  return (
+    <>
+      <td className="py-1 pr-3 font-mono text-sig-crit-text">
+        {pair ? <Words tokens={pair.old} side="old" /> : oldValue || '—'}
+      </td>
+      <td className="py-1 font-mono text-sig-ok-text">
+        {pair ? <Words tokens={pair.new} side="new" /> : newValue || '—'}
+      </td>
+    </>
+  );
+}
+
 const LINE_PREFIX: Record<string, string> = {
   insert: '+',
   delete: '-',
   volatile: '~',
   equal: ' ',
 };
+
+/** One row of the unified diff; a modified line carries its changed words. */
+function UnifiedLine({ row, marks }: { row: LineRow; marks?: WordToken[] }) {
+  return (
+    <div
+      className={cn(
+        'flex items-start gap-2 whitespace-pre-wrap break-all px-2 py-0.5 font-mono text-[11px]',
+        LINE_STYLE[row.op] ?? LINE_STYLE['equal'],
+      )}
+    >
+      <span className="w-10 shrink-0 select-none text-right text-text-faint">{row.a || ''}</span>
+      <span className="w-10 shrink-0 select-none text-right text-text-faint">{row.b || ''}</span>
+      <span className="w-3 shrink-0 select-none">{LINE_PREFIX[row.op] ?? ' '}</span>
+      <span className="min-w-0 flex-1">
+        {marks ? <Words tokens={marks} side={row.op === 'delete' ? 'old' : 'new'} /> : row.text}
+      </span>
+      {row.vname && (
+        <span className="shrink-0 rounded bg-accent/10 px-1 text-[9px] uppercase text-accent-text">
+          {row.vname}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** One side-by-side row of the split diff; a modified pair carries its changed words. */
+function SplitLine({ pair }: { pair: SplitPair }) {
+  const volatile = pair.right?.op === 'volatile';
+  const words =
+    pair.left?.op === 'delete' && pair.right?.op === 'insert'
+      ? wordDiff(pair.left.text, pair.right.text)
+      : null;
+  return (
+    <div className="grid grid-cols-2 border-b border-border/40">
+      <div
+        className={cn(
+          'flex items-start gap-2 whitespace-pre-wrap break-all px-2 py-0.5',
+          pair.left?.op === 'delete'
+            ? LINE_STYLE['delete']
+            : volatile
+              ? LINE_STYLE['volatile']
+              : 'text-text-dim',
+        )}
+      >
+        <span className="w-8 shrink-0 select-none text-right text-text-faint">{pair.left?.line || ''}</span>
+        <span className="min-w-0 flex-1">
+          {words ? <Words tokens={words.old} side="old" /> : (pair.left?.text ?? '')}
+        </span>
+      </div>
+      <div
+        className={cn(
+          'flex items-start gap-2 whitespace-pre-wrap break-all border-l border-border/40 px-2 py-0.5',
+          pair.right?.op === 'insert'
+            ? LINE_STYLE['insert']
+            : volatile
+              ? LINE_STYLE['volatile']
+              : 'text-text-dim',
+        )}
+      >
+        <span className="w-8 shrink-0 select-none text-right text-text-faint">{pair.right?.line || ''}</span>
+        <span className="min-w-0 flex-1">
+          {words ? <Words tokens={words.new} side="new" /> : (pair.right?.text ?? '')}
+        </span>
+        {pair.vname && (
+          <span className="shrink-0 rounded bg-accent/10 px-1 text-[9px] uppercase text-accent-text">
+            {pair.vname}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export interface ConfigDiffDrawerProps {
   open: boolean;
@@ -89,6 +224,10 @@ export function ConfigDiffDrawer({
   const [query, setQuery] = useState('');
   const [severities, setSeverities] = useState<Set<DiffSeverity> | null>(null);
   const [hideEqual, setHideEqual] = useState(true);
+  // The object list's grouping (V1 grouped by kind first).
+  const [grouping, setGrouping] = useState<ChangeGrouping>('kind');
+  // The unchanged-line folds and volatile chips the operator opened.
+  const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
   const [lineView, setLineView] = useState<'unified' | 'split'>('unified');
   const [visibleRows, setVisibleRows] = useState(ROW_PAGE);
 
@@ -108,7 +247,10 @@ export function ConfigDiffDrawer({
   // first, not wherever the parser emitted it.
   const changes = useMemo(() => sortObjectChanges(data?.object_changes), [data]);
   const rows = data?.line_diff?.rows ?? [];
-  const tab: 'objects' | 'lines' = chosenTab ?? (data && changes.length === 0 ? 'lines' : 'objects');
+  // With no object change the Objects tab has nothing to show: it is
+  // disabled (V1's "Changes" tab was) and the line diff is shown.
+  const noObjects = Boolean(data) && changes.length === 0;
+  const tab: 'objects' | 'lines' = noObjects ? 'lines' : (chosenTab ?? 'objects');
   const counts = useMemo(() => severityCounts(changes), [changes]);
   const presentSeverities = DIFF_SEVERITIES.filter((severity) => counts[severity] > 0);
   // The server WITHHELD the line diff (it fails closed when it cannot verify
@@ -119,16 +261,44 @@ export function ConfigDiffDrawer({
     () => filterObjectChanges(changes, query, severities),
     [changes, query, severities],
   );
-  const filteredRows = useMemo(
-    () => filterLineRows(rows, query, hideEqual),
-    [rows, query, hideEqual],
+  const groups = useMemo(
+    () => groupObjectChanges(filteredChanges, grouping),
+    [filteredChanges, grouping],
   );
+  const wordMarks = useMemo(() => unifiedWordHighlights(rows), [rows]);
+  // The unified diff as drawn. A search shows the matching lines only (and
+  // "Hide unchanged" then drops the unchanged ones, as before); otherwise
+  // unchanged runs keep two lines of context around each change and fold
+  // the rest, and volatile-only runs collapse to one chip.
+  const unifiedItems = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    let indexed = rows.map((row, idx) => ({ row, idx }));
+    if (needle) {
+      indexed = indexed.filter(
+        ({ row }) => !(hideEqual && row.op === 'equal') && row.text.toLowerCase().includes(needle),
+      );
+    }
+    return foldDiff(
+      indexed,
+      ({ row }) => lineFoldKind(row),
+      ({ row }) => row.vname,
+      hideEqual && !needle,
+    );
+  }, [rows, query, hideEqual]);
   const pairedRows = useMemo(() => pairSplitRows(rows), [rows]);
-  const splitPairs = useMemo(
-    () => filterSplitPairs(pairedRows, query, hideEqual),
-    [pairedRows, query, hideEqual],
-  );
-  const lineCount = lineView === 'split' ? splitPairs.length : filteredRows.length;
+  const splitItems = useMemo(() => {
+    const needle = query.trim();
+    const pairs = needle ? filterSplitPairs(pairedRows, query, hideEqual) : pairedRows;
+    return foldDiff(pairs, pairFoldKind, (pair) => pair.vname, hideEqual && !needle);
+  }, [pairedRows, query, hideEqual]);
+  const lineCount = lineView === 'split' ? splitItems.length : unifiedItems.length;
+  const toggleFold = (id: string) =>
+    setOpenFolds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const verdict = data ? diffVerdict(data) : null;
 
   const toggleSeverity = (severity: DiffSeverity) => {
@@ -152,6 +322,39 @@ export function ConfigDiffDrawer({
     return changeOpenByDefault(change, changes.length);
   };
 
+  /**
+   * One drawn item of the line diff: a line, a fold of unchanged lines (a
+   * button that opens it in place), or the chip of a volatile-only run (which
+   * opens to show the suppressed lines).
+   */
+  function renderFolded<T>(item: FoldedItem<T>, idx: number, line: (item: T, at: string) => React.ReactNode) {
+    if (item.type === 'item') return line(item.item, String(idx));
+    const opened = openFolds.has(item.id);
+    const count = item.items.length;
+    const label =
+      item.type === 'fold'
+        ? `⋯ ${count} unchanged line${count === 1 ? '' : 's'}`
+        : `⌁ ${volatileChipText(count, item.names)}`;
+    return (
+      <div key={item.id}>
+        <button
+          type="button"
+          aria-expanded={opened}
+          onClick={() => toggleFold(item.id)}
+          className={cn(
+            'w-full px-2 py-0.5 text-left font-mono text-[10px] hover:text-text',
+            item.type === 'fold'
+              ? 'bg-bg-card text-text-faint'
+              : 'bg-accent/5 italic text-text-faint',
+          )}
+        >
+          {label} — {opened ? 'click to collapse' : 'click to expand'}
+        </button>
+        {opened ? item.items.map((inner, k) => line(inner, `${item.id}-${k}`)) : null}
+      </div>
+    );
+  }
+
   const sameRevision = !!from && !!to && from.id === to.id;
 
   return (
@@ -168,7 +371,13 @@ export function ConfigDiffDrawer({
       }
       size="2xl"
       tabs={[
-        { id: 'objects', label: 'Objects', badge: changes.length || undefined },
+        {
+          id: 'objects',
+          label: 'Objects',
+          badge: changes.length || undefined,
+          disabled: noObjects,
+          disabledReason: 'No object-level changes to show',
+        },
         {
           id: 'lines',
           label: 'Line diff',
@@ -297,6 +506,9 @@ export function ConfigDiffDrawer({
                 onChange={(e) => {
                   setQuery(e.target.value);
                   setVisibleRows(ROW_PAGE);
+                  // A fold is named by its place in the drawn list, which a
+                  // new filter changes.
+                  setOpenFolds(new Set());
                 }}
                 placeholder={
                   tab === 'objects' ? 'Filter objects or attributes…' : 'Filter diff lines…'
@@ -326,6 +538,26 @@ export function ConfigDiffDrawer({
                 })}
                 {changes.length > 0 ? (
                   <>
+                    <div
+                      role="group"
+                      aria-label="Group changes by"
+                      className="flex items-center gap-0.5 rounded border border-border bg-bg-panel p-0.5"
+                    >
+                      {(['kind', 'severity'] as const).map((by) => (
+                        <button
+                          key={by}
+                          type="button"
+                          aria-pressed={grouping === by}
+                          onClick={() => setGrouping(by)}
+                          className={cn(
+                            'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
+                            grouping === by ? 'bg-bg-card text-text shadow-xs' : 'text-text-dim',
+                          )}
+                        >
+                          {by}
+                        </button>
+                      ))}
+                    </div>
                     <button
                       type="button"
                       onClick={() => setExpansion({ mode: 'all', overrides: {} })}
@@ -354,7 +586,10 @@ export function ConfigDiffDrawer({
                       key={mode}
                       type="button"
                       aria-pressed={lineView === mode}
-                      onClick={() => setLineView(mode)}
+                      onClick={() => {
+                        setLineView(mode);
+                        setOpenFolds(new Set());
+                      }}
                       className={cn(
                         'rounded px-2 py-0.5 text-[10px] font-semibold uppercase',
                         lineView === mode ? 'bg-bg-card text-text shadow-xs' : 'text-text-dim',
@@ -368,7 +603,10 @@ export function ConfigDiffDrawer({
                   <input
                     type="checkbox"
                     checked={hideEqual}
-                    onChange={(e) => setHideEqual(e.target.checked)}
+                    onChange={(e) => {
+                      setHideEqual(e.target.checked);
+                      setOpenFolds(new Set());
+                    }}
                   />
                   Hide unchanged
                 </label>
@@ -410,7 +648,19 @@ export function ConfigDiffDrawer({
                     : 'No objects match the current filter.'}
                 </p>
               ) : (
-                filteredChanges.map((change, idx) => (
+                groups.map((group) => (
+                  <section key={group.key} aria-label={`${group.label}: ${group.changes.length} change(s)`} className="space-y-2">
+                    {/* The group header, tinted to the worst change in it. */}
+                    <h3
+                      className={cn(
+                        'sticky top-0 z-10 flex items-center justify-between gap-2 border-l-2 bg-bg-card px-2 py-1 text-[11px] font-semibold',
+                        GROUP_STYLE[group.worst] ?? GROUP_STYLE['info'],
+                      )}
+                    >
+                      <span className={grouping === 'severity' ? 'uppercase' : 'font-mono'}>{group.label}</span>
+                      <span className="font-mono text-[10px] text-text-faint">{group.changes.length}</span>
+                    </h3>
+                    {group.changes.map((change: ObjectChange, idx: number) => (
                   <details
                     key={`${change.path}-${change.op}-${idx}`}
                     open={isOpen(change)}
@@ -468,10 +718,7 @@ export function ConfigDiffDrawer({
                             {(change.attrs ?? []).map((attr) => (
                               <tr key={attr.key}>
                                 <td className="py-1 pr-3 font-mono text-text">{attr.key}</td>
-                                <td className="py-1 pr-3 font-mono text-sig-crit-text">
-                                  {attr.old || '—'}
-                                </td>
-                                <td className="py-1 font-mono text-sig-ok-text">{attr.new || '—'}</td>
+                                <AttrValues oldValue={attr.old} newValue={attr.new} />
                               </tr>
                             ))}
                           </tbody>
@@ -479,6 +726,8 @@ export function ConfigDiffDrawer({
                       )}
                     </div>
                   </details>
+                    ))}
+                  </section>
                 ))
               )}
             </div>
@@ -509,76 +758,17 @@ export function ConfigDiffDrawer({
                 <>
                   {lineView === 'unified' ? (
                     <div className="max-h-[60vh] overflow-auto">
-                      {filteredRows.slice(0, visibleRows).map((row, idx) => (
-                        <div
-                          key={idx}
-                          className={cn(
-                            'flex items-start gap-2 whitespace-pre-wrap break-all px-2 py-0.5 font-mono text-[11px]',
-                            LINE_STYLE[row.op] ?? LINE_STYLE['equal'],
-                          )}
-                        >
-                          <span className="w-10 shrink-0 select-none text-right text-text-faint">
-                            {row.a || ''}
-                          </span>
-                          <span className="w-10 shrink-0 select-none text-right text-text-faint">
-                            {row.b || ''}
-                          </span>
-                          <span className="w-3 shrink-0 select-none">
-                            {LINE_PREFIX[row.op] ?? ' '}
-                          </span>
-                          <span className="min-w-0 flex-1">{row.text}</span>
-                          {row.vname && (
-                            <span className="shrink-0 rounded bg-accent/10 px-1 text-[9px] uppercase text-accent-text">
-                              {row.vname}
-                            </span>
-                          )}
-                        </div>
-                      ))}
+                      {unifiedItems.slice(0, visibleRows).map((item, idx) =>
+                        renderFolded(item, idx, ({ row, idx: at }) => (
+                          <UnifiedLine key={`r${at}`} row={row} marks={wordMarks.get(at)} />
+                        )),
+                      )}
                     </div>
                   ) : (
                     <div className="max-h-[60vh] overflow-auto font-mono text-[11px]">
-                      {splitPairs.slice(0, visibleRows).map((pair, idx) => {
-                        const volatile = pair.right?.op === 'volatile';
-                        return (
-                          <div key={idx} className="grid grid-cols-2 border-b border-border/40">
-                            <div
-                              className={cn(
-                                'flex items-start gap-2 whitespace-pre-wrap break-all px-2 py-0.5',
-                                pair.left?.op === 'delete'
-                                  ? LINE_STYLE['delete']
-                                  : volatile
-                                    ? LINE_STYLE['volatile']
-                                    : 'text-text-dim',
-                              )}
-                            >
-                              <span className="w-8 shrink-0 select-none text-right text-text-faint">
-                                {pair.left?.line || ''}
-                              </span>
-                              <span className="min-w-0 flex-1">{pair.left?.text ?? ''}</span>
-                            </div>
-                            <div
-                              className={cn(
-                                'flex items-start gap-2 whitespace-pre-wrap break-all border-l border-border/40 px-2 py-0.5',
-                                pair.right?.op === 'insert'
-                                  ? LINE_STYLE['insert']
-                                  : volatile
-                                    ? LINE_STYLE['volatile']
-                                    : 'text-text-dim',
-                              )}
-                            >
-                              <span className="w-8 shrink-0 select-none text-right text-text-faint">
-                                {pair.right?.line || ''}
-                              </span>
-                              <span className="min-w-0 flex-1">{pair.right?.text ?? ''}</span>
-                              {pair.vname && (
-                                <span className="shrink-0 rounded bg-accent/10 px-1 text-[9px] uppercase text-accent-text">
-                                  {pair.vname}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                      {splitItems.slice(0, visibleRows).map((item, idx) =>
+                        renderFolded(item, idx, (pair, at) => <SplitLine key={`p${at}`} pair={pair} />),
+                      )}
                     </div>
                   )}
                   {lineCount > visibleRows && (
@@ -587,7 +777,7 @@ export function ConfigDiffDrawer({
                       onClick={() => setVisibleRows((n) => n + ROW_PAGE)}
                       className="w-full border-t border-border bg-bg-card px-3 py-2 text-xs font-medium text-accent hover:bg-bg-hover"
                     >
-                      Show {Math.min(ROW_PAGE, lineCount - visibleRows)} more rows (
+                      Show {Math.min(ROW_PAGE, lineCount - visibleRows)} more (
                       {lineCount - visibleRows} hidden)
                     </button>
                   )}

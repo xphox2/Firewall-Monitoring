@@ -55,9 +55,14 @@ func TestV2IpsecWizardCallsTheRightEndpoints(t *testing.T) {
 	// made after a clean preview was once saved on the old preview's
 	// strength - the intent the server stored was never validated.
 	code := wizard // already comment-stripped (readV2Code)
+	// Only further "||" disable conditions may follow the preview checks: an
+	// "&&" would let the role gate weaken the preview rule instead of adding to it.
+	saveGateRe := regexp.MustCompile(`disabled=\{saving \|\| !previewIsCurrent \|\| blocking\.length > 0(\s*\|\|[^}&]*)?\}`)
 	if !strings.Contains(code, "setPreviewedIntent(JSON.stringify(body))") ||
 		!strings.Contains(code, "previewedIntent === currentIntent") ||
-		!strings.Contains(code, "disabled={saving || !previewIsCurrent || blocking.length > 0}") {
+		// A trailing role gate may follow (`|| !ipsecGate.allowed`); the
+		// preview conditions must lead.
+		!saveGateRe.MatchString(code) {
 		t.Error("the IPSec wizard's Save is not gated on a preview of the CURRENT intent — a stale preview can stand in for a changed design")
 	}
 	if !regexp.MustCompile(`method:\s*'PUT',\s*body\s*\}`).MatchString(wizard) {

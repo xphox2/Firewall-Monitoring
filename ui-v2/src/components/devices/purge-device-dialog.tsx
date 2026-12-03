@@ -4,7 +4,9 @@ import { TriangleAlert, Loader2 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { StepUpAuthDialog } from '@/components/ui/step-up-auth-dialog';
+import { useRouteGate } from '@/lib/role-gate';
 import { useToast } from '@/components/ui/toast';
+import { existingPurgeJobId } from '@/lib/device-purge';
 
 export interface PurgeEstimateTable {
   table: string;
@@ -57,6 +59,11 @@ export interface PurgeDeviceDialogProps {
   /** True when the operator's account has 2FA, so the TOTP code is required. */
   totpEnabled?: boolean;
   onPurged?: () => void;
+  /**
+   * The device already had a purge queued or running (the request raced
+   * another one). The dialog is closed and the existing job shown instead.
+   */
+  onExistingJob?: (jobId: number) => void;
 }
 
 /**
@@ -85,6 +92,7 @@ export function PurgeDeviceDialog({
   deviceName,
   totpEnabled = false,
   onPurged,
+  onExistingJob,
 }: PurgeDeviceDialogProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -92,6 +100,8 @@ export function PurgeDeviceDialog({
   // True while the purge POST is in flight: the name is locked so a
   // half-typed value cannot be sent.
   const [starting, setStarting] = useState(false);
+  // The purge is admin-only end to end on the server.
+  const purgeGate = useRouteGate('POST', '/admin/api/devices/:id/purge');
 
   const { data: estimate, isLoading: estimateLoading } = useQuery({
     queryKey: ['device-purge-estimate', deviceId],
@@ -109,6 +119,14 @@ export function PurgeDeviceDialog({
     setStarting(false);
   };
 
+  // Every view of the purge state: the device page's banner and Lifecycle
+  // panel, the fleet list's badges and running-jobs panel.
+  const refreshJobs = () => {
+    void queryClient.invalidateQueries({ queryKey: ['device-detail', deviceId] });
+    void queryClient.invalidateQueries({ queryKey: ['device-purge-job', deviceId] });
+    void queryClient.invalidateQueries({ queryKey: ['purge-jobs'] });
+  };
+
   return (
     <StepUpAuthDialog
       open={open}
@@ -119,11 +137,13 @@ export function PurgeDeviceDialog({
       danger
       title="Permanently Purge Retired Device"
       description="This irreversibly deletes this device and all of its historical telemetry. It cannot be undone."
-      confirmLabel="Permanently Purge"
+      confirmLabel={purgeGate.allowed ? 'Permanently Purge' : `Permanently Purge (${purgeGate.reason})`}
       totpEnabled={totpEnabled}
       // The name has to match before the purge can be armed, and a purge
       // the server would refuse right now is not armed either.
-      confirmDisabled={!nameMatches || (estimate?.blockers ?? []).length > 0}
+      confirmDisabled={
+        !purgeGate.allowed || !nameMatches || (estimate?.blockers ?? []).length > 0
+      }
       onConfirm={async ({ password, totp_code }) => {
         setStarting(true);
         try {
@@ -138,13 +158,30 @@ export function PurgeDeviceDialog({
             },
           });
           toast({ title: 'Device purge job started', variant: 'info' });
-          queryClient.invalidateQueries({ queryKey: ['device-detail', deviceId] });
-          queryClient.invalidateQueries({ queryKey: ['purge-jobs'] });
+          refreshJobs();
           onOpenChange(false);
           reset();
           onPurged?.();
         } catch (err) {
-          // The dialog shows the error; the job is NOT started.
+          // A job is already queued or running for this device (another
+          // admin, or a second tab, got there between the estimate and this
+          // click). There is nothing to retry in the dialog: close it and
+          // show the job that exists, as V1 did.
+          const jobId = existingPurgeJobId(err);
+          if (jobId !== null) {
+            toast({
+              title: 'A purge is already under way for this device',
+              description: err instanceof Error ? err.message : undefined,
+              variant: 'info',
+            });
+            refreshJobs();
+            onOpenChange(false);
+            reset();
+            onExistingJob?.(jobId);
+            return;
+          }
+          // Every other failure (wrong password or code, name mismatch, a
+          // tunnel still deploying) stays in the dialog for a retry.
           throw err;
         } finally {
           setStarting(false);

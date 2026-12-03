@@ -90,13 +90,19 @@ describe('flow-url', () => {
     expect(apiQuery.get('service_port')).toBe('0');
   });
 
-  it('accepts non-preset integer hours 1..2160 and falls back to 24 otherwise', () => {
+  it('accepts what the server accepts — whole hours 1..8760 — and falls back to 24 otherwise', () => {
     expect(parseFlowUrl('?hours=36').hours).toBe(36);
     expect(parseFlowUrl('?hours=1').hours).toBe(1);
     expect(parseFlowUrl('?hours=2160').hours).toBe(2160);
+    // 180 days and a year: windows httputil.ParseHours accepts.
+    expect(parseFlowUrl('?hours=4320').hours).toBe(4320);
+    expect(parseFlowUrl('?hours=8760').hours).toBe(8760);
+    expect(parseFlowUrl('?hours=%2B48').hours).toBe(48);
     expect(parseFlowUrl('?hours=0').hours).toBe(24);
     expect(parseFlowUrl('?hours=-5').hours).toBe(24);
-    expect(parseFlowUrl('?hours=2161').hours).toBe(24);
+    expect(parseFlowUrl('?hours=8761').hours).toBe(24);
+    // A fraction is not a window the server can use (Atoi refuses it).
+    expect(parseFlowUrl('?hours=0.5').hours).toBe(24);
     expect(parseFlowUrl('?hours=1.5').hours).toBe(24);
     expect(parseFlowUrl('?hours=abc').hours).toBe(24);
     expect(parseFlowUrl('').hours).toBe(24);

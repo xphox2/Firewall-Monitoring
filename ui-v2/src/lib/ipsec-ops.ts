@@ -16,6 +16,8 @@
  * folds every frame into one run state with explicit "sticky" rules instead.
  */
 
+import type { Finding } from './ipsec';
+
 export type IpsecOp = 'preflight' | 'deploy' | 'rollback' | 'recheck';
 
 // ---------------------------------------------------------------------------
@@ -89,6 +91,57 @@ export function deployRefusalBlockers(err: unknown): DeployBlocker[] {
   if (typeof data !== 'object' || data === null) return [];
   const list = (data as { blockers?: unknown }).blockers;
   return Array.isArray(list) ? (list.filter((b) => b && typeof b === 'object') as DeployBlocker[]) : [];
+}
+
+/**
+ * The stored tunnel as `GET /admin/api/ipsec/tunnels/:id` returns it
+ * (GetIPSecTunnel), with its findings as `validation` (omitted when none).
+ */
+export interface DeployCheck {
+  status?: string;
+  validation?: Finding[] | null;
+}
+
+function blockingOnly(list: readonly Finding[] | null | undefined): Finding[] {
+  return (list ?? []).filter(
+    (finding) => finding && typeof finding === 'object' && finding.severity === 'block',
+  );
+}
+
+/**
+ * The stored tunnel's blocking findings, shown in the Deploy confirmation as
+ * information only.
+ *
+ * They are NOT the deploy's gate: the deploy first coerces each IKE identity
+ * type to one both vendors render, then validates, so it can fix a finding
+ * listed here or raise one not listed here. Holding Deploy back on this list
+ * could refuse a tunnel the server would deploy, so the server decides and its
+ * refusal names its own findings (deployRefusalFindings).
+ */
+export function deployBlockingFindings(check: DeployCheck | null | undefined): Finding[] {
+  return blockingOnly(check?.validation);
+}
+
+/**
+ * deployRefusalFindings pulls the validation findings out of a deploy the
+ * server refused (HTTP 409, body `{ data: { validation: [...] } }`, kept on
+ * ApiError.details): exactly the findings the deploy decided on. Only the
+ * blocking ones are returned - they are why nothing was written. Anything else
+ * (another status, no body, a null list) yields [].
+ */
+export function deployRefusalFindings(err: unknown): Finding[] {
+  const e = err as { status?: unknown; details?: unknown } | null;
+  if (!e || e.status !== 409 || typeof e.details !== 'object' || e.details === null) return [];
+  const data = (e.details as { data?: unknown }).data;
+  if (typeof data !== 'object' || data === null) return [];
+  const list = (data as { validation?: unknown }).validation;
+  return Array.isArray(list) ? blockingOnly(list as Finding[]) : [];
+}
+
+/** "End A", "End B" or "Tunnel": whom a finding is about. */
+export function findingOwner(finding: Pick<Finding, 'end'>): string {
+  if (finding.end === null || finding.end === undefined) return 'Tunnel';
+  return finding.end === 0 ? 'End A' : 'End B';
 }
 
 /**

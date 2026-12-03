@@ -26,7 +26,7 @@
 import { parseRecurDays } from '@/lib/maintenance';
 import { getDisplayTimezone } from '@/lib/utils';
 
-export type MaintenanceStatus = 'active' | 'scheduled' | 'expired';
+export type MaintenanceStatus = 'active' | 'scheduled' | 'recurring' | 'expired';
 
 export interface MaintenanceWindowLike {
   start_time: string;
@@ -242,10 +242,12 @@ export function isMaintenanceActive(
 }
 
 /**
- * The window's status.
+ * The window's status, by the classic console's rule.
  *
- * `active` — it is suppressing right now. `scheduled` — it has not started
- * yet, or it repeats (so it will come back). `expired` — it is over.
+ * `active` — it is suppressing right now. `scheduled` — its first occurrence
+ * has not started yet (one-off or recurring). `recurring` — a repeating
+ * window between occurrences: the series has started and will come back.
+ * `expired` — a one-off that is over.
  */
 export function maintenanceStatus(
   window: MaintenanceWindowLike,
@@ -256,13 +258,22 @@ export function maintenanceStatus(
   const start = new Date(window.start_time);
   const startMs = Number.isNaN(start.getTime()) ? 0 : start.getTime();
   if (now.getTime() < startMs) return 'scheduled';
-  if (window.recurring) return 'scheduled';
+  if (window.recurring) return 'recurring';
   return 'expired';
+}
+
+/**
+ * Whether the window counts on the "Scheduled" tile: it is not running now
+ * but will run (a first occurrence still ahead, or a series that repeats).
+ */
+export function isMaintenanceUpcoming(status: MaintenanceStatus): boolean {
+  return status === 'scheduled' || status === 'recurring';
 }
 
 export const MAINTENANCE_STATUS_LABEL: Record<MaintenanceStatus, string> = {
   active: 'Active',
   scheduled: 'Scheduled',
+  recurring: 'Recurring',
   expired: 'Expired',
 };
 

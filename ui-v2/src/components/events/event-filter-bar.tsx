@@ -3,9 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { FilterBar, FilterButton, FilterInput, FilterSelect } from '@/components/ui/filter-bar';
-import { ACTIVITY_NAMES } from '@/lib/events';
+import { ACTIVITY_NAMES, actionLabel, activityLabel, classLabel } from '@/lib/events';
+import { FilterChips, type FilterChip } from '@/components/ui/filter-chips';
 import { isIpOrCidr, type EventFilters } from '@/lib/event-filters';
 import { useDebouncedText } from '@/lib/use-debounced-text';
+import { deviceOptionLabel } from '@/lib/device-label';
 
 interface DeviceOption {
   id: number;
@@ -53,6 +55,18 @@ function DebouncedFilterInput({
     />
   );
 }
+
+/** The chip name of a text filter. */
+const CHIP_NAMES: Partial<Record<keyof EventFilters, string>> = {
+  severity: 'Severity',
+  adminUser: 'Admin user',
+  sigName: 'Signature',
+  tunnelName: 'Tunnel',
+  wanName: 'WAN',
+  ruleKey: 'Rule',
+  srcIp: 'Source',
+  dstIp: 'Destination',
+};
 
 interface ProbeOption {
   id: number;
@@ -105,6 +119,11 @@ export interface EventFilterBarProps {
    * appear while such a filter is the only one set.
    */
   extraActiveCount?: number;
+  /**
+   * Chips for the filters the PAGE holds outside `filters` (a severity, a
+   * search), shown after the bar's own in the active-filter strip.
+   */
+  extraChips?: FilterChip[];
   testId?: string;
   /**
    * Called when the operator clears the bar.
@@ -143,6 +162,7 @@ export function EventFilterBar({
   search,
   trailing,
   extraActiveCount = 0,
+  extraChips = [],
   testId,
   onClear,
   className,
@@ -217,107 +237,149 @@ export function EventFilterBar({
       </option>
     ) : null;
 
+  const clearAll = () => {
+    setClearCount((count) => count + 1);
+    onChange({});
+    onClear?.();
+  };
+
+  // The active-filter strip: one removable chip per filter, named the way
+  // the operator picked it (the device's name, not its id).
+  const chipLabel = (key: keyof EventFilters, value: string): string => {
+    const find = (list: Array<{ id: number; name: string }>) =>
+      list.find((item) => String(item.id) === value);
+    switch (key) {
+      case 'deviceId': {
+        const device = deviceList.find((d) => String(d.id) === value);
+        return `Device: ${device ? deviceOptionLabel(device) : `#${value}`}`;
+      }
+      case 'probeId':
+        return `Probe: ${find(probeList)?.name ?? `#${value}`}`;
+      case 'siteId':
+        return `Site: ${find(siteList)?.name ?? `#${value}`}`;
+      case 'activity':
+        return `Activity: ${activityLabel(Number(value))}`;
+      case 'action':
+        return `Action: ${actionLabel(Number(value))}`;
+      case 'class':
+        return `Class: ${classLabel(Number(value))}`;
+      default:
+        return `${CHIP_NAMES[key] ?? key}: ${value}`;
+    }
+  };
+  const ownChips: FilterChip[] = (Object.keys(filters) as Array<keyof EventFilters>)
+    .filter((key) => {
+      const value = filters[key];
+      return value !== undefined && value !== null && String(value).trim() !== '';
+    })
+    .map((key) => ({
+      key,
+      label: chipLabel(key, String(filters[key])),
+      onRemove: () => set({ [key]: '' } as Partial<EventFilters>),
+    }));
+  const chips = [...ownChips, ...extraChips];
+
   /*
    * The order is the one the operator already knows from the old console:
    * the selects, then the page's own controls, then the free-text boxes,
    * then Clear, and the refresh at the far end of the row.
    */
   return (
-    <FilterBar testId={testId} className={className}>
-      {leading}
+    <>
+      <FilterBar testId={testId} className={className}>
+        {leading}
 
-      {withSite ? (
+        {withSite ? (
+          <FilterSelect
+            value={filters.siteId ?? ''}
+            onChange={(e) => set({ siteId: e.target.value })}
+            aria-label="Filter by site"
+          >
+            <option value="">All sites</option>
+            {unknownOption(filters.siteId, siteList, 'Site')}
+            {siteList.map((s) => (
+              <option key={s.id} value={String(s.id)}>
+                {s.name}
+              </option>
+            ))}
+          </FilterSelect>
+        ) : null}
+
         <FilterSelect
-          value={filters.siteId ?? ''}
-          onChange={(e) => set({ siteId: e.target.value })}
-          aria-label="Filter by site"
+          value={filters.deviceId ?? ''}
+          onChange={(e) => set({ deviceId: e.target.value })}
+          aria-label="Filter by device"
         >
-          <option value="">All sites</option>
-          {unknownOption(filters.siteId, siteList, 'Site')}
-          {siteList.map((s) => (
-            <option key={s.id} value={String(s.id)}>
-              {s.name}
+          <option value="">All devices</option>
+          {unknownOption(filters.deviceId, deviceList, 'Device')}
+          {deviceList.map((d) => (
+            <option key={d.id} value={String(d.id)}>
+              {deviceOptionLabel(d)}
             </option>
           ))}
         </FilterSelect>
-      ) : null}
 
-      <FilterSelect
-        value={filters.deviceId ?? ''}
-        onChange={(e) => set({ deviceId: e.target.value })}
-        aria-label="Filter by device"
-      >
-        <option value="">All devices</option>
-        {unknownOption(filters.deviceId, deviceList, 'Device')}
-        {deviceList.map((d) => (
-          <option key={d.id} value={String(d.id)}>
-            {d.name}
-            {d.retired_at ? ' (retired)' : ''}
-          </option>
-        ))}
-      </FilterSelect>
+        {withProbe ? (
+          <FilterSelect
+            value={filters.probeId ?? ''}
+            onChange={(e) => set({ probeId: e.target.value })}
+            aria-label="Filter by probe"
+          >
+            <option value="">All probes</option>
+            {unknownOption(filters.probeId, probeList, 'Probe')}
+            {probeList.map((p) => (
+              <option key={p.id} value={String(p.id)}>
+                {p.name}
+              </option>
+            ))}
+          </FilterSelect>
+        ) : null}
 
-      {withProbe ? (
-        <FilterSelect
-          value={filters.probeId ?? ''}
-          onChange={(e) => set({ probeId: e.target.value })}
-          aria-label="Filter by probe"
-        >
-          <option value="">All probes</option>
-          {unknownOption(filters.probeId, probeList, 'Probe')}
-          {probeList.map((p) => (
-            <option key={p.id} value={String(p.id)}>
-              {p.name}
-            </option>
-          ))}
-        </FilterSelect>
-      ) : null}
+        {withActivity ? (
+          <FilterSelect
+            value={filters.activity ?? ''}
+            onChange={(e) => set({ activity: e.target.value })}
+            aria-label="Filter by activity"
+          >
+            <option value="">Any activity</option>
+            {Object.entries(ACTIVITY_NAMES).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </FilterSelect>
+        ) : null}
 
-      {withActivity ? (
-        <FilterSelect
-          value={filters.activity ?? ''}
-          onChange={(e) => set({ activity: e.target.value })}
-          aria-label="Filter by activity"
-        >
-          <option value="">Any activity</option>
-          {Object.entries(ACTIVITY_NAMES).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </FilterSelect>
-      ) : null}
+        {children}
+        {search}
 
-      {children}
-      {search}
+        {withDestination
+          ? text('Filter by destination address', 'dstIp', 'dst IP or CIDR', true)
+          : null}
+        {withRuleKey ? text('Filter by rule key', 'ruleKey', 'rule key') : null}
+        {withSecText ? (
+          <>
+            {text('Filter by admin user', 'adminUser', 'admin user')}
+            {text('Filter by signature', 'sigName', 'signature')}
+            {text('Filter by tunnel', 'tunnelName', 'tunnel')}
+            {text('Filter by WAN interface', 'wanName', 'wan')}
+          </>
+        ) : null}
 
-      {withDestination
-        ? text('Filter by destination address', 'dstIp', 'dst IP or CIDR', true)
-        : null}
-      {withRuleKey ? text('Filter by rule key', 'ruleKey', 'rule key') : null}
-      {withSecText ? (
-        <>
-          {text('Filter by admin user', 'adminUser', 'admin user')}
-          {text('Filter by signature', 'sigName', 'signature')}
-          {text('Filter by tunnel', 'tunnelName', 'tunnel')}
-          {text('Filter by WAN interface', 'wanName', 'wan')}
-        </>
-      ) : null}
+        {total > 0 ? (
+          <FilterButton onClick={clearAll}>
+            <X className="h-3 w-3" aria-hidden="true" />
+            Clear {total}
+          </FilterButton>
+        ) : null}
 
-      {total > 0 ? (
-        <FilterButton
-          onClick={() => {
-            setClearCount((count) => count + 1);
-            onChange({});
-            onClear?.();
-          }}
-        >
-          <X className="h-3 w-3" aria-hidden="true" />
-          Clear {total}
-        </FilterButton>
-      ) : null}
-
-      {trailing ? <div className="ml-auto flex items-center gap-1.5">{trailing}</div> : null}
-    </FilterBar>
+        {trailing ? <div className="ml-auto flex items-center gap-1.5">{trailing}</div> : null}
+      </FilterBar>
+      <FilterChips
+        chips={chips}
+        onClearAll={clearAll}
+        testId={testId ? `${testId}-chips` : undefined}
+      />
+    </>
   );
 }

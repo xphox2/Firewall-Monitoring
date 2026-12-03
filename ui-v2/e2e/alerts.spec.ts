@@ -149,3 +149,68 @@ test('clearing the filters drops the cross-page selection', async ({ page }) => 
   expect(idAcks).toEqual([{ ids: [1] }]);
   expect(filterAcks).toEqual([]);
 });
+
+// The addresses behind a security alert carry the same enrichment as every
+// other address in the console: a country flag and the ASN.
+test('the detection addresses in the alert detail show the country and ASN', async ({ page }) => {
+  const geoRequests: string[] = [];
+  const alert = {
+    id: 9,
+    device_id: 1,
+    device_name: 'FW-1',
+    alert_type: 'SFLOW_SECURITY',
+    severity: 'critical',
+    message: 'Port scan from 192.0.2.10',
+    acknowledged: false,
+    resolved_at: null,
+    timestamp: '2026-10-22T12:00:00Z',
+  };
+  await installApiMocks(page, [
+    {
+      match: (url) => url.pathname === '/admin/api/alerts',
+      body: { alerts: [alert], total: 1 },
+    },
+    {
+      match: (url) => url.pathname === '/admin/api/alerts/stats',
+      body: { total: 1, by_severity: [], by_type: [], over_time: [] },
+    },
+    {
+      match: (url) => url.pathname === '/admin/api/alerts/9',
+      body: {
+        alert,
+        detections: [
+          {
+            id: 31,
+            detector: 'port_scan',
+            severity: 'critical',
+            src_addr: '192.0.2.10',
+            dst_addr: '198.51.100.25',
+            dst_port: 22,
+            detected_at: '2026-10-22T12:00:00Z',
+          },
+        ],
+      },
+    },
+    {
+      match: (url) => url.pathname === '/admin/api/geo/lookup',
+      onRequest: (request) => {
+        geoRequests.push(new URL(request.url()).searchParams.get('ips') ?? '');
+        return {
+          '192.0.2.10': { country: 'US', asn: 64500, asn_org: 'Example Transit', asn_prefix: '192.0.2.0/24' },
+          '198.51.100.25': { country: 'DE', asn: 64501, asn_org: 'Example Hosting', asn_prefix: '198.51.100.0/24' },
+        };
+      },
+    },
+    { match: (url) => url.pathname === '/admin/api/devices', body: [{ id: 1, name: 'FW-1' }] },
+    { match: (url) => url.pathname === '/admin/api/sites', body: [] },
+  ]);
+
+  await page.goto('/admin/v2/alerts?alert=9');
+  const drawer = page.getByRole('dialog');
+  await expect(drawer.getByText('Flows & detectors behind this alert (1)')).toBeVisible();
+  await expect(drawer.getByText('AS64500', { exact: true })).toBeVisible();
+  await expect(drawer.getByText('AS64501', { exact: true })).toBeVisible();
+  await expect(drawer.getByText('US', { exact: true })).toBeVisible();
+  await expect(drawer.getByText('DE', { exact: true })).toBeVisible();
+  expect(geoRequests.join(',')).toContain('192.0.2.10');
+});

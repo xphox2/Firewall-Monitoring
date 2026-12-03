@@ -466,18 +466,22 @@ export function AppShell() {
             stay on screen at every width - the strip scrolls sideways on a
             phone rather than dropping the collectors and the syslog count.
           */}
+          {/*
+            The whole strip is the live region, as V1's rail was (role=status
+            on the rail): a change in the verdict, the collector count or the
+            24 h syslog count is announced. Not atomic, so only the readout
+            that changed is read — and a 30-second poll that changes nothing
+            touches no text, so it is not announced at all.
+          */}
           <div
+            role="status"
+            aria-atomic="false"
             aria-label="Fleet Vitals"
             className="flex items-center gap-2 sm:gap-4 overflow-x-auto no-scrollbar py-1"
           >
-            {/*
-              The fleet verdict: ONE worst-severity readout. It is the live
-              region of the strip, so a screen reader hears "2 DOWN" when a
-              firewall drops and is not read every counter every 30 seconds.
-            */}
+            {/* The fleet verdict: ONE worst-severity readout. */}
             {verdict && (
               <span
-                role="status"
                 data-testid="fleet-verdict"
                 data-severity={verdict.severity}
                 title={verdict.detail}

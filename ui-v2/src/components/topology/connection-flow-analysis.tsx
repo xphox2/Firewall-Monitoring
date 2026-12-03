@@ -1,5 +1,8 @@
-import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useRef, useState } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useChartLoad } from '@/lib/use-chart-load';
+import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { LoadNotice } from '@/components/ui/load-notice';
 import { apiFetch } from '@/lib/api';
 import { cn, formatBytes, formatNumber } from '@/lib/utils';
 import {
@@ -50,9 +53,13 @@ export function ConnectionFlowAnalysis({
   const [range, setRange] = useState<ConnectionFlowRangeHours>(24);
   const hours = CONNECTION_FLOW_RANGES.find((option) => option.hours === range)?.hours ?? 24;
 
-  const { data, isLoading, isError, isFetching, refetch } = useQuery({
-    queryKey: ['connection-flows', connectionId, hours],
-    queryFn: () => apiFetch<unknown>(`/admin/api/connections/${connectionId}/flows?hours=${hours}`),
+  const flowsKey = ['connection-flows', connectionId, hours] as const;
+  const flowsQuery = useQuery({
+    queryKey: flowsKey,
+    queryFn: ({ signal }) =>
+      apiFetch<unknown>(`/admin/api/connections/${connectionId}/flows?hours=${hours}`, { signal }),
+    // A new range keeps the previous analysis under the overlay (Cancel).
+    placeholderData: keepPreviousData,
     // Not before the detail has said the connection HAS flow telemetry: the
     // drawer opens before the detail answers, and a connection without sFlow
     // would be asked for an analysis that is then hidden.
@@ -60,6 +67,18 @@ export function ConnectionFlowAnalysis({
     // Re-read with the rest of the open detail (30 s, paused while hidden).
     refetchInterval: 30_000,
   });
+  const flowsLoad = useChartLoad({
+    query: flowsQuery,
+    queryKey: flowsKey,
+    what: 'flow analysis',
+    enabled: hasFlowData === true,
+  });
+  const data = flowsLoad.data;
+  const { isFetching, refetch } = flowsQuery;
+  const isLoading = flowsQuery.isLoading;
+  // Nothing to show and the request failed: say so, with Retry.
+  const isError = flowsQuery.isError && data === undefined;
+  const firstLoadHostRef = useRef<HTMLDivElement | null>(null);
 
   const stats = useMemo<ConnectionFlowStats>(
     () => parseConnectionFlowStats(data),
@@ -115,7 +134,7 @@ export function ConnectionFlowAnalysis({
             ))}
           </Select>
         </div>
-        {isFetching && !isLoading ? (
+        {isFetching && !isLoading && !flowsLoad.chartProps.isLoading ? (
           <span className="text-[11px] text-text-faint">Refreshing…</span>
         ) : null}
       </div>
@@ -135,9 +154,21 @@ export function ConnectionFlowAnalysis({
           </button>
         </div>
       ) : isLoading ? (
-        <div className="rounded-xl border border-border bg-bg-card p-6 text-center text-xs text-text-dim">
+        <div
+          ref={firstLoadHostRef}
+          className="fwmon-load-host rounded-xl border border-border bg-bg-card p-6 text-center text-xs text-text-dim"
+        >
           Loading the flow analysis…
+          <LoadingOverlay
+            active
+            label="Loading the flow analysis…"
+            dim={false}
+            hostRef={firstLoadHostRef}
+            onCancel={flowsLoad.chartProps.onCancelLoad}
+          />
         </div>
+      ) : data === undefined ? (
+        <LoadNotice notice={flowsLoad.chartProps.notice} />
       ) : !hasSamples ? (
         <div className="rounded-lg border border-accent/30 bg-accent/5 px-3 py-2.5 text-[11px] text-accent-text">
           sFlow is enabled but no traffic samples match this connection&rsquo;s tunnel interfaces
@@ -175,6 +206,7 @@ export function ConnectionFlowAnalysis({
                 kind="bps"
                 height={220}
                 emptyMessage="No throughput in this window."
+                {...flowsLoad.chartProps}
               />
             </div>
           </div>

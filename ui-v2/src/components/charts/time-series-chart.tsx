@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type React from 'react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import { useTheme } from '@/lib/theme';
@@ -6,6 +7,8 @@ import {
   colorWithAlpha,
   formatAxisValue,
   formatValue,
+  legendClick,
+  percentRange,
   seriesKind,
   zeroAnchoredRange,
   type ChartKind,
@@ -19,6 +22,7 @@ import {
 } from '@/lib/utils';
 import { isSupportedTimezone } from '@/lib/display-timezone';
 import { LoadingOverlay } from '@/components/ui/loading-overlay';
+import { LoadNotice } from '@/components/ui/load-notice';
 
 export interface TimeSeriesChartProps {
   /** Epoch milliseconds, one per point. */
@@ -47,6 +51,17 @@ export interface TimeSeriesChartProps {
    * does not lose their place.
    */
   notice?: { message: string; onRetry?: () => void; onDismiss?: () => void } | null;
+  /**
+   * Charts given the same key share one hover cursor: pointing at a time on
+   * one shows the same moment (and its readout) on the others. Charts with
+   * no key are independent, as before.
+   */
+  syncKey?: string;
+  /**
+   * The legend entries become buttons: a click shows only that series (a
+   * second click brings every series back), Ctrl/Cmd-click toggles one.
+   */
+  seriesToggle?: boolean;
 }
 
 /**
@@ -107,12 +122,19 @@ export function TimeSeriesChart({
   showHoverReadout = false,
   onCancelLoad,
   notice = null,
+  syncKey,
+  seriesToggle = false,
 }: TimeSeriesChartProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const loadHostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<uPlot | null>(null);
   const { theme } = useTheme();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  // Series hidden from the legend, by label: kept across a reload of the
+  // data (a poll, a new range), as the classic console's legend did.
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
   // Redraw when the display timezone changes, so the ticks follow the
   // setting without a reload.
   useSyncExternalStore(subscribeDisplayTimezone, getDisplayTimezoneVersion);
@@ -162,7 +184,9 @@ export function TimeSeriesChart({
       for (const sc of scaleKinds.keys()) {
         scales[sc] = barScales.has(sc)
           ? { auto: true, range: (_u, _min, max) => zeroAnchoredRange(max) }
-          : { auto: true };
+          : scaleKinds.get(sc) === 'percent'
+            ? { auto: true, range: (_u, _min, max) => percentRange(max) }
+            : { auto: true };
       }
 
       const leftKind = scaleKinds.get('y') ?? kind;
@@ -215,6 +239,7 @@ export function TimeSeriesChart({
             ? { tzDate: (ts: number) => uPlot.tzDate(new Date(ts * 1e3), axisTimezone) }
             : {}),
           cursor: {
+            ...(syncKey ? { sync: { key: syncKey } } : {}),
             // No drag-zoom yet: a local zoom with no refetch would look like a
             // date-range change and silently stop following the pills.
             drag: { x: false, y: false },
@@ -254,8 +279,10 @@ export function TimeSeriesChart({
             ...series.map((s) => {
               const resolved = resolveColour(s.color, '#4c8dff');
               const sc = s.scale || 'y';
+              const show = !(seriesToggle && hiddenRef.current.has(s.label));
               if (s.draw === 'bars' && barsBuilder) {
                 return {
+                  show,
                   label: s.label,
                   scale: sc,
                   stroke: resolved,
@@ -266,6 +293,7 @@ export function TimeSeriesChart({
                 };
               }
               return {
+                show,
                 label: s.label,
                 scale: sc,
                 stroke: resolved,
@@ -305,7 +333,38 @@ export function TimeSeriesChart({
       chartRef.current?.destroy();
       chartRef.current = null;
     };
-  }, [timestamps, series, kind, height, hasData, theme, spanGaps, showHoverReadout, axisTimezone]);
+  }, [
+    timestamps,
+    series,
+    kind,
+    height,
+    hasData,
+    theme,
+    spanGaps,
+    showHoverReadout,
+    axisTimezone,
+    syncKey,
+    seriesToggle,
+  ]);
+
+  // A legend click shows or hides series on the chart that is drawn, without
+  // a redraw: uPlot rescales to the shown series (so hiding a high series
+  // lets the low ones fill a percent chart).
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !seriesToggle) return;
+    series.forEach((s, i) => {
+      const show = !hidden.has(s.label);
+      if (chart.series[i + 1]?.show !== show) chart.setSeries(i + 1, { show });
+    });
+  }, [hidden, series, seriesToggle]);
+
+  const onLegendClick = (index: number, event: React.MouseEvent) => {
+    const shown = series.map((s) => !hidden.has(s.label));
+    const next = legendClick(shown, index, event.ctrlKey || event.metaKey);
+    setHidden(new Set(series.filter((_, i) => !next[i]).map((s) => s.label)));
+  };
+  const toggleable = seriesToggle && series.length > 1;
 
   const activeIdx =
     showHoverReadout && hoverIdx != null && hoverIdx >= 0 && hoverIdx < timestamps.length
@@ -326,7 +385,7 @@ export function TimeSeriesChart({
                 {formatShortDateTime(new Date(timestamps[activeIdx]!).toISOString())}
               </span>
             ) : null}
-            {series.map((s) => {
+            {series.map((s, i) => {
               const sKind = seriesKind(s, kind);
               const val =
                 activeIdx !== null
@@ -334,17 +393,38 @@ export function TimeSeriesChart({
                   : s.values.length
                     ? (s.values[s.values.length - 1] ?? null)
                     : null;
-              return (
-                <span key={s.label} className="inline-flex items-center gap-1.5 text-[11px] text-text-dim">
+              const off = toggleable && hidden.has(s.label);
+              const body = (
+                <>
                   <span
-                    className="h-2 w-2 rounded-full"
+                    className={off ? 'h-2 w-2 rounded-full opacity-30' : 'h-2 w-2 rounded-full'}
                     style={{ backgroundColor: resolveColour(s.color, '#4c8dff') }}
                     aria-hidden="true"
                   />
-                  {s.label}
+                  <span className={off ? 'line-through' : undefined}>{s.label}</span>
                   <span className="font-mono text-text-faint tabular-nums">
                     {formatValue(val, sKind)}
                   </span>
+                </>
+              );
+              return toggleable ? (
+                <button
+                  key={s.label}
+                  type="button"
+                  aria-pressed={!off}
+                  title="Click to show only this series (click again for all); Ctrl/Cmd-click to hide or show it"
+                  onClick={(event) => onLegendClick(i, event)}
+                  className={
+                    off
+                      ? 'inline-flex items-center gap-1.5 rounded px-1 text-[11px] text-text-faint hover:text-text-dim'
+                      : 'inline-flex items-center gap-1.5 rounded px-1 text-[11px] text-text-dim hover:text-text'
+                  }
+                >
+                  {body}
+                </button>
+              ) : (
+                <span key={s.label} className="inline-flex items-center gap-1.5 text-[11px] text-text-dim">
+                  {body}
                 </span>
               );
             })}
@@ -363,17 +443,10 @@ export function TimeSeriesChart({
         */}
       <div className="fwmon-load-host" ref={loadHostRef}>
         {isLoading && !hasData ? (
+          // The first load: the overlay below carries Cancel (and Escape)
+          // once it shows, exactly as it does for a refresh.
           <div className="chart-loading" style={{ height }}>
             <span>Loading chart…</span>
-            {onCancelLoad ? (
-              <button
-                type="button"
-                onClick={onCancelLoad}
-                className="ml-2 rounded-md border border-border bg-bg-card px-2.5 py-1 text-xs font-medium text-text-dim hover:text-text"
-              >
-                Cancel
-              </button>
-            ) : null}
           </div>
         ) : !hasData ? (
           <div className="chart-loading" style={{ height }}>
@@ -388,38 +461,14 @@ export function TimeSeriesChart({
           />
         )}
         <LoadingOverlay
-          active={isLoading && hasData}
-          label="Refreshing chart…"
+          active={isLoading}
+          label={hasData ? 'Refreshing chart…' : 'Loading chart…'}
+          dim={hasData}
           hostRef={loadHostRef}
           onCancel={onCancelLoad}
         />
       </div>
-      {notice ? (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-sig-warn/40 bg-sig-warn/10 px-3 py-1.5 text-[11px] text-sig-warn-text"
-        >
-          <span className="min-w-0 flex-1">{notice.message}</span>
-          {notice.onRetry ? (
-            <button
-              type="button"
-              onClick={notice.onRetry}
-              className="rounded border border-sig-warn/40 bg-bg-panel px-2 py-0.5 font-semibold"
-            >
-              Retry
-            </button>
-          ) : null}
-          {notice.onDismiss ? (
-            <button
-              type="button"
-              onClick={notice.onDismiss}
-              className="rounded border border-sig-warn/40 bg-bg-panel px-2 py-0.5 font-semibold"
-            >
-              Dismiss
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <LoadNotice notice={notice} />
     </div>
   );
 }
